@@ -984,3 +984,47 @@ export interface WebImportTranslationResponse {
   title_updated?: boolean
   marker_parsed?: boolean
 }
+
+// ---------- Batch H: Centralized Background Jobs & Hán-Việt Standardization ----------
+
+export type BackgroundJobType =
+  | 'glossary_translate'
+  | 'glossary_translate_selected'
+  | 'glossary_fix_han_viet'
+  | 'continuity_map'
+  | 'continuity_reduce'
+  | 'translate_volume'
+
+export type BackgroundJobStatus = 'running' | 'completed' | 'failed' | 'stopped'
+
+export interface BackgroundJobItem {
+  job_id: string
+  job_type: BackgroundJobType
+  title: string
+  series_id: number | null
+  volume_id: number | null
+  status: BackgroundJobStatus
+  progress_current: number
+  progress_total: number
+  message: string
+  started_at: number
+  finished_at: number | null
+  error: string | null
+  result: Record<string, unknown> | null
+}
+
+export interface ActiveJobsResponse {
+  running: BackgroundJobItem[]
+  recent: BackgroundJobItem[]
+  total_running: number
+}
+
+export interface FixHanVietResponse {
+  series_id: number
+  total_scanned: number
+  title_cased_count: number
+  cjk_found_count: number
+  cjk_fixed_count: number
+  cjk_cleared_count: number
+  used_slots: string[]
+}

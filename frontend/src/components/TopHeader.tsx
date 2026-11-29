@@ -1,14 +1,21 @@
 import {
+  Activity,
+  AlertCircle,
+  ArrowUpRight,
   BookOpen,
+  CheckCircle2,
   HelpCircle,
   Layers,
+  Loader2,
   Menu,
   Moon,
   Sun,
   Wifi,
   WifiOff,
+  X,
 } from 'lucide-react'
-import type { Series, Volume } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import type { BackgroundJobItem, Series, Volume } from '../types'
 import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
 
 interface TopHeaderProps {
@@ -23,6 +30,9 @@ interface TopHeaderProps {
   isDark: boolean
   onToggleTheme: () => void
   backendOnline: boolean
+  runningJobs: BackgroundJobItem[]
+  recentJobs: BackgroundJobItem[]
+  onNavigateToJob: (job: BackgroundJobItem) => void
 }
 
 export function TopHeader({
@@ -37,13 +47,185 @@ export function TopHeader({
   isDark,
   onToggleTheme,
   backendOnline,
+  runningJobs,
+  recentJobs,
+  onNavigateToJob,
 }: TopHeaderProps) {
+  const [jobsOpen, setJobsOpen] = useState(false)
+  const jobsPopoverRef = useRef<HTMLDivElement | null>(null)
+
+  useEffect(() => {
+    if (!jobsOpen) return
+    const onDocClick = (e: MouseEvent) => {
+      if (
+        jobsPopoverRef.current &&
+        !jobsPopoverRef.current.contains(e.target as Node)
+      ) {
+        setJobsOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [jobsOpen])
+
   const themeTooltip = isDark
     ? 'Chuyển sang nền Sáng'
     : 'Chuyển sang nền Tối'
   const serverTooltip = backendOnline
     ? 'Máy chủ xử lý: Sẵn sàng'
     : 'Máy chủ xử lý: Mất kết nối'
+
+  const renderJobIndicator = () => {
+    if (runningJobs.length === 0 && !jobsOpen) return null
+    const firstJob = runningJobs[0]
+    const label =
+      runningJobs.length === 1 && firstJob.progress_total > 0
+        ? `${firstJob.progress_current}/${firstJob.progress_total}`
+        : `${runningJobs.length} tác vụ`
+
+    return (
+      <div ref={jobsPopoverRef} className="relative">
+        <button
+          type="button"
+          onClick={() => setJobsOpen((o) => !o)}
+          aria-label="Xem tiến trình đang chạy nền"
+          title="Tiến trình AI đang chạy nền — bấm để xem chi tiết"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors shrink-0 cursor-pointer"
+        >
+          {runningJobs.length > 0 ? (
+            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          ) : (
+            <Activity className="w-3.5 h-3.5 shrink-0" />
+          )}
+          <span className="whitespace-nowrap">{label}</span>
+        </button>
+
+        {jobsOpen && (
+          <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl z-50 overflow-hidden">
+            <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
+              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-zinc-100">
+                <Activity className="w-4 h-4 text-indigo-500" />
+                <span>Tiến trình nền ({runningJobs.length} đang chạy)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setJobsOpen(false)}
+                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
+              {runningJobs.length === 0 ? (
+                <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
+                  Hiện không có tiến trình nào đang chạy.
+                </div>
+              ) : (
+                runningJobs.map((job) => {
+                  const pct =
+                    job.progress_total > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            (job.progress_current / job.progress_total) * 100,
+                          ),
+                        )
+                      : null
+                  return (
+                    <div key={job.job_id} className="p-3.5 space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-zinc-100">
+                            <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin shrink-0" />
+                            <span className="truncate">{job.title}</span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
+                            {job.message || 'Đang xử lý...'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setJobsOpen(false)
+                            onNavigateToJob(job)
+                          }}
+                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-zinc-700 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 shrink-0 cursor-pointer"
+                        >
+                          Mở
+                          <ArrowUpRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                      <div className="space-y-1">
+                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full bg-indigo-600 transition-all duration-300 ${
+                              pct === null ? 'w-1/2 animate-pulse' : ''
+                            }`}
+                            style={
+                              pct !== null ? { width: `${pct}%` } : undefined
+                            }
+                          />
+                        </div>
+                        {job.progress_total > 0 && (
+                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
+                            <span>
+                              {job.progress_current}/{job.progress_total}
+                            </span>
+                            <span>{pct}%</span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })
+              )}
+
+              {recentJobs.length > 0 && (
+                <div className="p-3 bg-slate-50/70 dark:bg-zinc-950/60 space-y-2">
+                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Vừa hoàn tất gần đây
+                  </div>
+                  {recentJobs.slice(0, 4).map((job) => (
+                    <div
+                      key={job.job_id}
+                      className="flex items-start justify-between gap-2 text-xs"
+                    >
+                      <div className="flex items-start gap-1.5 min-w-0">
+                        {job.status === 'failed' ? (
+                          <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
+                        ) : (
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="font-medium text-slate-800 dark:text-zinc-200 truncate">
+                            {job.title}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                            {job.error || job.message || 'Hoàn tất'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setJobsOpen(false)
+                          onNavigateToJob(job)
+                        }}
+                        className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Xem
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }
 
   const compactUtilityIcons = (
     <>
@@ -170,8 +352,9 @@ export function TopHeader({
           </div>
         </div>
 
-        {/* Mobile Right controls: Help + 2 compact icon buttons */}
+        {/* Mobile Right controls: Job indicator + Help + 2 compact icon buttons */}
         <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+          {renderJobIndicator()}
           <button
             type="button"
             onClick={onOpenHelp}
@@ -223,7 +406,7 @@ export function TopHeader({
         )}
       </div>
 
-      {/* Desktop Right metadata pills + Contextual Help + 2 compact icon buttons */}
+      {/* Desktop Right metadata pills + Job indicator + Contextual Help + 2 compact icon buttons */}
       <div className="hidden lg:flex items-center gap-2 shrink-0">
         {selectedSeries && (
           <div className="flex items-center gap-1.5">
@@ -239,6 +422,8 @@ export function TopHeader({
             </span>
           </div>
         )}
+
+        {renderJobIndicator()}
 
         <button
           type="button"

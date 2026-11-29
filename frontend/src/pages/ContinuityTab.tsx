@@ -40,6 +40,7 @@ import {
   upsertVolumeCharacterState,
 } from '../lib/api'
 import type {
+  BackgroundJobItem,
   CharacterAppearance,
   CharacterWithState,
   ContinuityStatus,
@@ -57,6 +58,9 @@ interface ContinuityTabProps {
   selectedSeries: Series | null
   selectedVolume: Volume | null
   onBackToDashboard: () => void
+  runningJobs?: BackgroundJobItem[]
+  recentJobs?: BackgroundJobItem[]
+  onRefreshJobs?: () => Promise<void> | void
 }
 
 type ContinuitySubTab = 'roster' | 'review' | 'xml'
@@ -66,6 +70,9 @@ export function ContinuityTab({
   selectedSeries,
   selectedVolume,
   onBackToDashboard,
+  runningJobs = [],
+  recentJobs = [],
+  onRefreshJobs,
 }: ContinuityTabProps) {
   const [subTab, setSubTab] = useState<ContinuitySubTab>('review')
 
@@ -76,10 +83,33 @@ export function ContinuityTab({
   const [loading, setLoading] = useState(false)
   const loadSeqRef = useRef(0)
 
-  // Pipeline buttons
+  // Pipeline buttons — derived from centralized BackgroundJobManager so switching tabs preserves state!
   const [modelOverride, setModelOverride] = useState('')
-  const [runningMap, setRunningMap] = useState(false)
-  const [runningReduce, setRunningReduce] = useState(false)
+  const [submittingMap, setSubmittingMap] = useState(false)
+  const [submittingReduce, setSubmittingReduce] = useState(false)
+  const handledJobIdsRef = useRef<Set<string>>(new Set())
+  const mountedAtSecRef = useRef<number>(Date.now() / 1000)
+
+  const activeMapJob = useMemo(
+    () =>
+      runningJobs.find(
+        (j) =>
+          j.job_type === 'continuity_map' &&
+          j.volume_id === (selectedVolume?.id ?? -1),
+      ) ?? null,
+    [runningJobs, selectedVolume?.id],
+  )
+  const activeReduceJob = useMemo(
+    () =>
+      runningJobs.find(
+        (j) =>
+          j.job_type === 'continuity_reduce' &&
+          j.volume_id === (selectedVolume?.id ?? -1),
+      ) ?? null,
+    [runningJobs, selectedVolume?.id],
+  )
+  const runningMap = submittingMap || activeMapJob !== null
+  const runningReduce = submittingReduce || activeReduceJob !== null
 
   // Review Queue filters & drafts
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('needs_review')
@@ -186,47 +216,78 @@ export function ContinuityTab({
     })
   }, [relationships, reviewFilter])
 
+  // Auto-refresh continuity data when a background MAP or REDUCE job for this volume completes
+  useEffect(() => {
+    if (!volumeId) return
+    const finished = recentJobs.find(
+      (j) =>
+        (j.job_type === 'continuity_map' || j.job_type === 'continuity_reduce') &&
+        j.volume_id === volumeId &&
+        (j.finished_at ?? 0) >= mountedAtSecRef.current - 1 &&
+        !handledJobIdsRef.current.has(j.job_id),
+    )
+    if (!finished) return
+    handledJobIdsRef.current.add(finished.job_id)
+    if (finished.status === 'failed') {
+      setErrorMsg(finished.error || finished.message || 'Tiến trình phân tích bị lỗi.')
+      return
+    }
+    if (finished.status === 'completed') {
+      const res = (finished.result ?? {}) as Record<string, unknown>
+      if (finished.job_type === 'continuity_map') {
+        notify(
+          `Phân tích từng chương hoàn tất: ${res.processed_chapters ?? 0} chương mới, dùng lại cache ${res.skipped_cached ?? 0} chương.`,
+        )
+      } else {
+        notify(
+          `Tổng hợp cả tập xong: ${res.actual_characters ?? 0} nhân vật xuất hiện, +${res.relationships_added ?? 0} cặp xưng hô mới, bảo toàn ${res.locked_preserved ?? 0} cặp đã khóa.`,
+        )
+      }
+      void loadAll()
+    }
+  }, [recentJobs, volumeId, loadAll])
+
   // ---------- Pipeline Handlers ----------
 
   const handleRunMap = async (forceRerun = false) => {
-    if (!selectedVolume) return
-    setRunningMap(true)
+    if (!selectedVolume || runningMap || runningReduce) return
+    setSubmittingMap(true)
     setErrorMsg(null)
     try {
-      const res = await runMapPhaseApi(
+      const job = await runMapPhaseApi(
         selectedVolume.id,
         forceRerun,
         modelOverride || null,
       )
       notify(
-        `MAP PHASE hoàn tất: đã phân tích ${res.processed_chapters} chương mới, dùng lại cache ${res.skipped_cached} chương.`,
+        `Đã khởi chạy nền “${job.title}”. Bạn có thể chuyển sang tab khác mà không bị mất tiến độ.`,
       )
-      await loadAll()
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
-      setRunningMap(false)
+      setSubmittingMap(false)
     }
   }
 
   const handleRunReduce = async () => {
-    if (!selectedVolume) return
-    setRunningReduce(true)
+    if (!selectedVolume || runningMap || runningReduce) return
+    setSubmittingReduce(true)
     setErrorMsg(null)
     try {
-      const res = await runReducePhaseApi(
+      const job = await runReducePhaseApi(
         selectedVolume.id,
         false,
         modelOverride || null,
       )
       notify(
-        `REDUCE & MERGE xong: ${res.actual_characters} nhân vật ACTUAL, +${res.relationships_added} cặp xưng hô mới, +${res.missing_reverse_created} cảnh báo thiếu chiều ngược, bảo toàn ${res.locked_preserved} cặp đã khóa.`,
+        `Đã khởi chạy nền “${job.title}”. Dữ liệu sẽ tự cập nhật khi hoàn tất.`,
       )
-      await loadAll()
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
-      setRunningReduce(false)
+      setSubmittingReduce(false)
     }
   }
 
@@ -473,24 +534,36 @@ export function ContinuityTab({
           />
           <button
             type="button"
-            disabled={runningMap || (statusInfo?.total_chapters ?? 0) === 0}
+            disabled={runningMap || runningReduce || (statusInfo?.total_chapters ?? 0) === 0}
             onClick={() => void handleRunMap(false)}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white disabled:opacity-45 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5" />
-            {runningMap ? 'Đang phân tích từng chương...' : 'Phân tích từng chương'}
+            {activeMapJob
+              ? activeMapJob.progress_total > 0
+                ? `Đang phân tích ${activeMapJob.progress_current}/${activeMapJob.progress_total}...`
+                : 'Đang phân tích từng chương...'
+              : runningMap
+                ? 'Đang khởi chạy...'
+                : 'Phân tích từng chương'}
           </button>
 
           <button
             type="button"
             disabled={
-              runningReduce || (statusInfo?.summarized_chapters ?? 0) === 0
+              runningReduce ||
+              runningMap ||
+              (statusInfo?.summarized_chapters ?? 0) === 0
             }
             onClick={() => void handleRunReduce()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer"
           >
             <GitMerge className="w-3.5 h-3.5" />
-            {runningReduce ? 'Đang tổng hợp cả tập...' : 'Tổng hợp cả tập'}
+            {activeReduceJob
+              ? activeReduceJob.message || 'Đang tổng hợp cả tập...'
+              : runningReduce
+                ? 'Đang khởi chạy...'
+                : 'Tổng hợp cả tập'}
           </button>
 
           <ActionMenu

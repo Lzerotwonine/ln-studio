@@ -1126,3 +1126,53 @@ class VolumeMediaItem(BaseModel):
     filename: str
     url: str
     size_bytes: int
+
+
+# ---------- Batch H: Centralized Background Jobs & Hán-Việt Fix ----------
+
+BackgroundJobType = Literal[
+    "glossary_translate",
+    "glossary_translate_selected",
+    "glossary_fix_han_viet",
+    "continuity_map",
+    "continuity_reduce",
+    "translate_volume",
+]
+
+BackgroundJobStatus = Literal["running", "completed", "failed", "stopped"]
+
+
+class BackgroundJobResponse(BaseModel):
+    job_id: str
+    job_type: BackgroundJobType
+    title: str
+    series_id: int | None = None
+    volume_id: int | None = None
+    status: BackgroundJobStatus
+    progress_current: int = 0
+    progress_total: int = 0
+    message: str = ""
+    started_at: float
+    finished_at: float | None = None
+    error: str | None = None
+    result: dict | None = None
+
+
+class ActiveJobsResponse(BaseModel):
+    running: list[BackgroundJobResponse] = Field(default_factory=list)
+    recent: list[BackgroundJobResponse] = Field(default_factory=list)
+    total_running: int = 0
+
+
+class FixHanVietRequest(BaseModel):
+    model_override: str | None = None
+
+
+class FixHanVietResponse(BaseModel):
+    series_id: int
+    total_scanned: int
+    title_cased_count: int
+    cjk_found_count: int
+    cjk_fixed_count: int
+    cjk_cleared_count: int
+    used_slots: list[str] = Field(default_factory=list)

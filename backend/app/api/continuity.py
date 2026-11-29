@@ -10,15 +10,15 @@ from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from app.core.database import db_session
 from app.core.gemini_pool import NoAvailableSlotsError
+from app.core.job_manager import DuplicateJobError, background_job_manager
 from app.models.schemas import (
+    BackgroundJobResponse,
     CharacterCreate,
     CharacterUpdate,
     CharacterWithStateResponse,
     ContinuityStatusResponse,
     MapPhaseRequest,
-    MapPhaseResponse,
     ReducePhaseRequest,
-    ReducePhaseResponse,
     RelationshipApproveRequest,
     RelationshipBulkApproveRequest,
     RelationshipCreate,
@@ -92,21 +92,78 @@ def continuity_status(volume_id: int) -> ContinuityStatusResponse:
     return ContinuityStatusResponse(**data)
 
 
+def _resolve_volume_meta(volume_id: int) -> tuple[int, str]:
+    with db_session() as conn:
+        row = conn.execute(
+            """
+            SELECT v.series_id, v.volume_number, v.title, s.title AS series_title
+            FROM volumes v JOIN series s ON s.id = v.series_id
+            WHERE v.id = ?
+            """,
+            (volume_id,),
+        ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy tập truyện.")
+        vol_label = (row["title"] or "").strip() or f"Tập {row['volume_number']}"
+        return int(row["series_id"]), f"{row['series_title']} · {vol_label}"
+
+
 @router.post(
     "/volumes/{volume_id}/continuity/map",
-    response_model=MapPhaseResponse,
+    response_model=BackgroundJobResponse,
 )
 def trigger_map_phase(
-    volume_id: int, payload: MapPhaseRequest | None = None
-) -> MapPhaseResponse:
+    volume_id: int,
+    payload: MapPhaseRequest | None = None,
+    background: bool = Query(default=True),
+) -> BackgroundJobResponse:
     req = payload or MapPhaseRequest()
-    try:
-        res = run_map_phase(
+    series_id, label = _resolve_volume_meta(volume_id)
+    title = f"Phân tích từng chương · {label}"
+
+    def _worker(progress_cb):
+        return run_map_phase(
             volume_id,
             force_rerun=req.force_rerun,
             chapter_ids=req.chapter_ids,
             model_override=req.model_override,
+            progress_cb=progress_cb,
         )
+
+    try:
+        if background:
+            job = background_job_manager.submit_background(
+                job_type="continuity_map",
+                series_id=series_id,
+                volume_id=volume_id,
+                title=title,
+                worker_fn=_worker,
+                initial_message="Đang chuẩn bị phân tích hội thoại từng chương...",
+            )
+            return BackgroundJobResponse(**job)
+        result = background_job_manager.run_sync_tracked(
+            job_type="continuity_map",
+            series_id=series_id,
+            volume_id=volume_id,
+            title=title,
+            worker_fn=_worker,
+        )
+        return BackgroundJobResponse(
+            job_id="sync",
+            job_type="continuity_map",
+            title=title,
+            series_id=series_id,
+            volume_id=volume_id,
+            status="completed",
+            progress_current=int(result.get("total_chapters", 0)),
+            progress_total=int(result.get("total_chapters", 0)),
+            message="Hoàn tất.",
+            started_at=0.0,
+            finished_at=0.0,
+            result=result,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -114,24 +171,64 @@ def trigger_map_phase(
     except NoAvailableSlotsError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Lỗi khi chạy MAP PHASE: {exc}")
-    return MapPhaseResponse(**res)
+        raise HTTPException(status_code=502, detail=f"Lỗi khi chạy Phân tích từng chương: {exc}")
 
 
 @router.post(
     "/volumes/{volume_id}/continuity/reduce",
-    response_model=ReducePhaseResponse,
+    response_model=BackgroundJobResponse,
 )
 def trigger_reduce_phase(
-    volume_id: int, payload: ReducePhaseRequest | None = None
-) -> ReducePhaseResponse:
+    volume_id: int,
+    payload: ReducePhaseRequest | None = None,
+    background: bool = Query(default=True),
+) -> BackgroundJobResponse:
     req = payload or ReducePhaseRequest()
-    try:
-        res = run_reduce_and_merge(
+    series_id, label = _resolve_volume_meta(volume_id)
+    title = f"Tổng hợp nhân vật & xưng hô · {label}"
+
+    def _worker(progress_cb):
+        return run_reduce_and_merge(
             volume_id,
             skip_ai_summary=req.skip_ai_summary,
             model_override=req.model_override,
+            progress_cb=progress_cb,
         )
+
+    try:
+        if background:
+            job = background_job_manager.submit_background(
+                job_type="continuity_reduce",
+                series_id=series_id,
+                volume_id=volume_id,
+                title=title,
+                worker_fn=_worker,
+                initial_message="Đang tổng hợp nhân vật và cặp xưng hô của cả tập...",
+            )
+            return BackgroundJobResponse(**job)
+        result = background_job_manager.run_sync_tracked(
+            job_type="continuity_reduce",
+            series_id=series_id,
+            volume_id=volume_id,
+            title=title,
+            worker_fn=_worker,
+        )
+        return BackgroundJobResponse(
+            job_id="sync",
+            job_type="continuity_reduce",
+            title=title,
+            series_id=series_id,
+            volume_id=volume_id,
+            status="completed",
+            progress_current=1,
+            progress_total=1,
+            message="Hoàn tất.",
+            started_at=0.0,
+            finished_at=0.0,
+            result=result,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -139,8 +236,7 @@ def trigger_reduce_phase(
     except NoAvailableSlotsError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Lỗi khi chạy REDUCE & MERGE: {exc}")
-    return ReducePhaseResponse(**res)
+        raise HTTPException(status_code=502, detail=f"Lỗi khi chạy Tổng hợp cả tập: {exc}")
 
 
 # ---------- Characters & Volume Sub-Arc States ----------

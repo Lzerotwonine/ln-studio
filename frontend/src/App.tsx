@@ -1,8 +1,13 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { HelpDrawer } from './components/HelpDrawer'
 import { Sidebar } from './components/Sidebar'
 import { TopHeader } from './components/TopHeader'
-import { fetchHealth, fetchSeriesList, fetchVolumes } from './lib/api'
+import {
+  fetchActiveJobs,
+  fetchHealth,
+  fetchSeriesList,
+  fetchVolumes,
+} from './lib/api'
 import {
   type AppearanceSettings,
   applyAppearanceToDom,
@@ -18,23 +23,204 @@ import { GuidePage } from './pages/GuidePage'
 import { ProofreadTab } from './pages/ProofreadTab'
 import { SettingsPage } from './pages/SettingsPage'
 import { TranslateTab } from './pages/TranslateTab'
-import type { NavSection, Series, Volume } from './types'
+import type {
+  BackgroundJobItem,
+  NavSection,
+  Series,
+  Volume,
+} from './types'
 
-const STORAGE_SERIES_KEY = 'ln-studio-active-series-id'
-const STORAGE_VOLUME_KEY = 'ln-studio-active-volume-id'
+const WORKSPACE_STORAGE_KEY = 'ln-studio-workspace-state'
+const LEGACY_SERIES_KEY = 'ln-studio-active-series-id'
+const LEGACY_VOLUME_KEY = 'ln-studio-active-volume-id'
+const SESSION_ALIVE_KEY = 'ln-studio-session-alive'
+
+const VALID_TABS: readonly NavSection[] = [
+  'dashboard',
+  'chapters',
+  'glossary',
+  'characters',
+  'translate',
+  'proofread',
+  'settings',
+  'guide',
+]
+
+interface PersistedWorkspaceState {
+  activeTab: NavSection
+  selectedSeriesId: number | null
+  selectedVolumeId: number | null
+  proofreadChapterByVolume: Record<string, number>
+}
+
+function isValidNavSection(val: unknown): val is NavSection {
+  return typeof val === 'string' && (VALID_TABS as readonly string[]).includes(val)
+}
+
+function readHashTab(): NavSection | null {
+  try {
+    const raw = window.location.hash.replace(/^#\/?/, '').trim()
+    return isValidNavSection(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+function loadPersistedWorkspace(): PersistedWorkspaceState {
+  const fallback: PersistedWorkspaceState = {
+    activeTab: 'dashboard',
+    selectedSeriesId: null,
+    selectedVolumeId: null,
+    proofreadChapterByVolume: {},
+  }
+  try {
+    const raw = window.localStorage.getItem(WORKSPACE_STORAGE_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceState>
+      return {
+        activeTab: isValidNavSection(parsed.activeTab)
+          ? parsed.activeTab
+          : 'dashboard',
+        selectedSeriesId:
+          typeof parsed.selectedSeriesId === 'number' &&
+          parsed.selectedSeriesId > 0
+            ? parsed.selectedSeriesId
+            : null,
+        selectedVolumeId:
+          typeof parsed.selectedVolumeId === 'number' &&
+          parsed.selectedVolumeId > 0
+            ? parsed.selectedVolumeId
+            : null,
+        proofreadChapterByVolume:
+          parsed.proofreadChapterByVolume &&
+          typeof parsed.proofreadChapterByVolume === 'object'
+            ? parsed.proofreadChapterByVolume
+            : {},
+      }
+    }
+    // Migrate legacy keys seamlessly if present
+    const legacySeries = Number(
+      window.localStorage.getItem(LEGACY_SERIES_KEY) || 0,
+    )
+    const legacyVol = Number(
+      window.localStorage.getItem(LEGACY_VOLUME_KEY) || 0,
+    )
+    return {
+      ...fallback,
+      selectedSeriesId: legacySeries > 0 ? legacySeries : null,
+      selectedVolumeId: legacyVol > 0 ? legacyVol : null,
+    }
+  } catch {
+    return fallback
+  }
+}
+
+function savePersistedWorkspace(state: PersistedWorkspaceState): void {
+  try {
+    window.localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(state))
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function resolveInitialTab(persisted: PersistedWorkspaceState): NavSection {
+  const hashTab = readHashTab()
+  if (hashTab) return hashTab
+
+  // sessionStorage survives F5 reload in the same tab, but clears when the browser/tab is closed & reopened
+  let isReloadInSameSession = false
+  try {
+    isReloadInSameSession =
+      window.sessionStorage.getItem(SESSION_ALIVE_KEY) === '1'
+    if (!isReloadInSameSession && typeof performance !== 'undefined') {
+      const navEntries = performance.getEntriesByType(
+        'navigation',
+      ) as PerformanceNavigationTiming[]
+      if (navEntries[0]?.type === 'reload') {
+        isReloadInSameSession = true
+      }
+    }
+  } catch {
+    isReloadInSameSession = false
+  }
+
+  return isReloadInSameSession ? persisted.activeTab : 'dashboard'
+}
 
 export function App() {
-  const [activeSection, setActiveSection] = useState<NavSection>('dashboard')
+  const initialPersistedRef = useRef<PersistedWorkspaceState | null>(null)
+  if (initialPersistedRef.current === null) {
+    initialPersistedRef.current = loadPersistedWorkspace()
+  }
+  const initialPersisted = initialPersistedRef.current
+
+  const [activeSection, setActiveSection] = useState<NavSection>(() =>
+    resolveInitialTab(initialPersisted),
+  )
   const [seriesList, setSeriesList] = useState<Series[]>([])
   const [volumes, setVolumes] = useState<Volume[]>([])
   const [selectedSeries, setSelectedSeries] = useState<Series | null>(null)
   const [selectedVolume, setSelectedVolume] = useState<Volume | null>(null)
+  const [proofreadChapterByVolume, setProofreadChapterByVolume] = useState<
+    Record<string, number>
+  >(() => ({ ...initialPersisted.proofreadChapterByVolume }))
+
+  // Hydration flags: NEVER overwrite localStorage until initial series/volumes hydration completes!
+  const seriesHydratedRef = useRef(false)
+  const volumeHydratedRef = useRef(false)
+  const preferredStoredRef = useRef<{
+    seriesId: number | null
+    volumeId: number | null
+  }>({
+    seriesId: initialPersisted.selectedSeriesId,
+    volumeId: initialPersisted.selectedVolumeId,
+  })
+
+  // Centralized BackgroundJobManager state
+  const [runningJobs, setRunningJobs] = useState<BackgroundJobItem[]>([])
+  const [recentJobs, setRecentJobs] = useState<BackgroundJobItem[]>([])
+
   const [backendOnline, setBackendOnline] = useState(true)
   const [helpOpen, setHelpOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceSettings(),
   )
+
+  // Mark this browser tab session alive so F5 reload restores activeTab cleanly
+  useEffect(() => {
+    try {
+      window.sessionStorage.setItem(SESSION_ALIVE_KEY, '1')
+    } catch {
+      // ignore
+    }
+  }, [])
+
+  // Sync URL hash <-> activeSection for Back/Forward navigation (including empty hash -> dashboard)
+  useEffect(() => {
+    const syncFromLocation = () => {
+      const next = readHashTab()
+      setActiveSection(next ?? 'dashboard')
+    }
+    window.addEventListener('hashchange', syncFromLocation)
+    window.addEventListener('popstate', syncFromLocation)
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation)
+      window.removeEventListener('popstate', syncFromLocation)
+    }
+  }, [])
+
+  const navigateToSection = useCallback((next: NavSection) => {
+    setActiveSection(next)
+    try {
+      const targetHash = `#${next}`
+      if (window.location.hash !== targetHash) {
+        window.history.pushState(null, '', targetHash)
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
 
   useEffect(() => {
     applyAppearanceToDom(appearance)
@@ -50,44 +236,101 @@ export function App() {
     }))
   }
 
-  // Load global series catalog
+  // Persist workspace snapshot ONLY after initial hydration completes
+  const persistWorkspaceSnapshot = useCallback(
+    (overrides?: Partial<PersistedWorkspaceState>) => {
+      if (!seriesHydratedRef.current) return
+      const current = loadPersistedWorkspace()
+      const next: PersistedWorkspaceState = {
+        activeTab: overrides?.activeTab ?? activeSection,
+        selectedSeriesId:
+          overrides && 'selectedSeriesId' in overrides
+            ? (overrides.selectedSeriesId ?? null)
+            : (selectedSeries?.id ?? current.selectedSeriesId),
+        selectedVolumeId:
+          overrides && 'selectedVolumeId' in overrides
+            ? (overrides.selectedVolumeId ?? null)
+            : volumeHydratedRef.current
+              ? (selectedVolume?.id ?? null)
+              : current.selectedVolumeId,
+        proofreadChapterByVolume:
+          overrides?.proofreadChapterByVolume ?? proofreadChapterByVolume,
+      }
+      savePersistedWorkspace(next)
+    },
+    [
+      activeSection,
+      selectedSeries?.id,
+      selectedVolume?.id,
+      proofreadChapterByVolume,
+    ],
+  )
+
+  // Save activeTab & proofreadChapterByVolume changes cleanly without clobbering series/volume before hydration
+  useEffect(() => {
+    const current = loadPersistedWorkspace()
+    savePersistedWorkspace({
+      ...current,
+      activeTab: activeSection,
+      proofreadChapterByVolume,
+    })
+  }, [activeSection, proofreadChapterByVolume])
+
+  // Load global series catalog (hydrate from persisted seriesId before allowing writes)
   const refreshSeries = useCallback(async (preferredSeriesId?: number | null) => {
     try {
       const list = await fetchSeriesList()
       setSeriesList(list)
       setSelectedSeries((prev) => {
-        if (list.length === 0) return null
-        const storedId = Number(
-          window.localStorage.getItem(STORAGE_SERIES_KEY) || 0,
-        )
-        const targetId = preferredSeriesId ?? prev?.id ?? storedId
-        return list.find((s) => s.id === targetId) ?? list[0]
+        if (list.length === 0) {
+          seriesHydratedRef.current = true
+          return null
+        }
+        const targetId =
+          preferredSeriesId ?? prev?.id ?? preferredStoredRef.current.seriesId
+        const matched =
+          (targetId ? list.find((s) => s.id === targetId) : undefined) ??
+          list[0]
+        seriesHydratedRef.current = true
+        return matched
       })
     } catch {
       // handled via backendOnline banner
     }
   }, [])
 
-  // Load volumes whenever selectedSeries changes
+  // Load volumes whenever selectedSeries changes (hydrate from persisted volumeId before allowing writes)
   const refreshVolumes = useCallback(
     async (seriesId: number | null, preferredVolumeId?: number | null) => {
       if (!seriesId) {
         setVolumes([])
         setSelectedVolume(null)
+        if (seriesHydratedRef.current) {
+          volumeHydratedRef.current = true
+        }
         return
       }
       try {
         const vList = await fetchVolumes(seriesId)
         setVolumes(vList)
         setSelectedVolume((prev) => {
-          if (vList.length === 0) return null
-          const storedVolId = Number(
-            window.localStorage.getItem(STORAGE_VOLUME_KEY) || 0,
-          )
+          if (vList.length === 0) {
+            volumeHydratedRef.current = true
+            return null
+          }
           const sameSeriesPrev =
             prev && prev.series_id === seriesId ? prev.id : null
+          const storedVolId =
+            !volumeHydratedRef.current &&
+            preferredStoredRef.current.seriesId === seriesId
+              ? preferredStoredRef.current.volumeId
+              : null
           const targetId = preferredVolumeId ?? sameSeriesPrev ?? storedVolId
-          return vList.find((v) => v.id === targetId) ?? vList[0]
+          const matched =
+            (targetId ? vList.find((v) => v.id === targetId) : undefined) ??
+            vList[0]
+          volumeHydratedRef.current = true
+          return matched
         })
       } catch {
         setVolumes([])
@@ -101,25 +344,29 @@ export function App() {
     void refreshSeries()
   }, [refreshSeries])
 
+  // Fetch volumes & persist selectedSeriesId ONLY after series hydration
   useEffect(() => {
+    if (!seriesHydratedRef.current) return
     if (selectedSeries) {
-      window.localStorage.setItem(STORAGE_SERIES_KEY, String(selectedSeries.id))
+      persistWorkspaceSnapshot({ selectedSeriesId: selectedSeries.id })
       void refreshVolumes(selectedSeries.id)
     } else {
-      window.localStorage.removeItem(STORAGE_SERIES_KEY)
+      persistWorkspaceSnapshot({
+        selectedSeriesId: null,
+        selectedVolumeId: null,
+      })
       setVolumes([])
       setSelectedVolume(null)
     }
-  }, [selectedSeries?.id, refreshVolumes])
+  }, [selectedSeries?.id, refreshVolumes, persistWorkspaceSnapshot])
 
+  // Persist selectedVolumeId ONLY after volume hydration completes
   useEffect(() => {
-    if (selectedVolume) {
-      window.localStorage.setItem(STORAGE_VOLUME_KEY, String(selectedVolume.id))
-    } else {
-      window.localStorage.removeItem(STORAGE_VOLUME_KEY)
-    }
-  }, [selectedVolume])
+    if (!seriesHydratedRef.current || !volumeHydratedRef.current) return
+    persistWorkspaceSnapshot({ selectedVolumeId: selectedVolume?.id ?? null })
+  }, [selectedVolume?.id, persistWorkspaceSnapshot])
 
+  // Health check
   useEffect(() => {
     let active = true
     const check = async () => {
@@ -138,6 +385,29 @@ export function App() {
     }
   }, [])
 
+  // Centralized BackgroundJobManager polling (check once on startup, poll every 2s ONLY while jobs are running)
+  const refreshActiveJobs = useCallback(async () => {
+    try {
+      const data = await fetchActiveJobs()
+      setRunningJobs(data.running)
+      setRecentJobs(data.recent)
+    } catch {
+      // backend offline banner handles network failure
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshActiveJobs()
+  }, [refreshActiveJobs])
+
+  useEffect(() => {
+    if (runningJobs.length === 0) return
+    const timer = window.setInterval(() => {
+      void refreshActiveJobs()
+    }, 2000)
+    return () => window.clearInterval(timer)
+  }, [runningJobs.length, refreshActiveJobs])
+
   const handleSelectSeries = (series: Series | null) => {
     if (series?.id !== selectedSeries?.id) {
       setSelectedVolume(null)
@@ -153,11 +423,70 @@ export function App() {
     setSelectedSeries((prev) => (prev?.id === updated.id ? updated : prev))
   }
 
+  const handleProofreadChapterChange = useCallback(
+    (volumeId: number, chapterId: number | null) => {
+      setProofreadChapterByVolume((prev) => {
+        const key = String(volumeId)
+        if (chapterId === null) {
+          if (!(key in prev)) return prev
+          const copy = { ...prev }
+          delete copy[key]
+          return copy
+        }
+        if (prev[key] === chapterId) return prev
+        return { ...prev, [key]: chapterId }
+      })
+    },
+    [],
+  )
+
+  const handleNavigateToJob = useCallback(
+    (job: BackgroundJobItem) => {
+      if (job.series_id && job.series_id !== selectedSeries?.id) {
+        const foundSeries = seriesList.find((s) => s.id === job.series_id)
+        if (foundSeries) {
+          setSelectedSeries(foundSeries)
+          void refreshVolumes(foundSeries.id, job.volume_id ?? undefined)
+        }
+      } else if (job.volume_id && job.volume_id !== selectedVolume?.id) {
+        const foundVol = volumes.find((v) => v.id === job.volume_id)
+        if (foundVol) setSelectedVolume(foundVol)
+      }
+
+      if (
+        job.job_type === 'glossary_translate' ||
+        job.job_type === 'glossary_translate_selected' ||
+        job.job_type === 'glossary_fix_han_viet'
+      ) {
+        navigateToSection('glossary')
+      } else if (
+        job.job_type === 'continuity_map' ||
+        job.job_type === 'continuity_reduce'
+      ) {
+        navigateToSection('characters')
+      } else if (job.job_type === 'translate_volume') {
+        navigateToSection('translate')
+      }
+    },
+    [
+      selectedSeries?.id,
+      selectedVolume?.id,
+      seriesList,
+      volumes,
+      refreshVolumes,
+      navigateToSection,
+    ],
+  )
+
+  const activeProofreadChapterId = selectedVolume
+    ? (proofreadChapterByVolume[String(selectedVolume.id)] ?? null)
+    : null
+
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
       <Sidebar
         activeSection={activeSection}
-        onSelectSection={setActiveSection}
+        onSelectSection={navigateToSection}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -175,6 +504,9 @@ export function App() {
           isDark={isDark}
           onToggleTheme={handleToggleDarkQuick}
           backendOnline={backendOnline}
+          runningJobs={runningJobs}
+          recentJobs={recentJobs}
+          onNavigateToJob={handleNavigateToJob}
         />
 
         <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
@@ -188,7 +520,7 @@ export function App() {
               onSelectVolume={setSelectedVolume}
               onRefreshSeries={refreshSeries}
               onRefreshVolumes={refreshVolumes}
-              onNavigate={setActiveSection}
+              onNavigate={navigateToSection}
             />
           )}
 
@@ -196,8 +528,8 @@ export function App() {
             <ChaptersPage
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
-              onBackToDashboard={() => setActiveSection('dashboard')}
-              onNavigate={setActiveSection}
+              onBackToDashboard={() => navigateToSection('dashboard')}
+              onNavigate={navigateToSection}
               onRefreshVolumes={refreshVolumes}
             />
           )}
@@ -206,7 +538,10 @@ export function App() {
             <GlossaryTab
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
-              onBackToDashboard={() => setActiveSection('dashboard')}
+              onBackToDashboard={() => navigateToSection('dashboard')}
+              runningJobs={runningJobs}
+              recentJobs={recentJobs}
+              onRefreshJobs={refreshActiveJobs}
             />
           )}
 
@@ -214,7 +549,10 @@ export function App() {
             <ContinuityTab
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
-              onBackToDashboard={() => setActiveSection('dashboard')}
+              onBackToDashboard={() => navigateToSection('dashboard')}
+              runningJobs={runningJobs}
+              recentJobs={recentJobs}
+              onRefreshJobs={refreshActiveJobs}
             />
           )}
 
@@ -222,8 +560,10 @@ export function App() {
             <TranslateTab
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
-              onBackToDashboard={() => setActiveSection('dashboard')}
+              onBackToDashboard={() => navigateToSection('dashboard')}
               onSeriesUpdated={handleSeriesUpdated}
+              runningJobs={runningJobs}
+              onRefreshJobs={refreshActiveJobs}
             />
           )}
 
@@ -231,7 +571,9 @@ export function App() {
             <ProofreadTab
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
-              onBackToDashboard={() => setActiveSection('dashboard')}
+              onBackToDashboard={() => navigateToSection('dashboard')}
+              initialChapterId={activeProofreadChapterId}
+              onActiveChapterChange={handleProofreadChapterChange}
             />
           )}
 
@@ -244,7 +586,7 @@ export function App() {
           )}
 
           {activeSection === 'guide' && (
-            <GuidePage onNavigate={setActiveSection} />
+            <GuidePage onNavigate={navigateToSection} />
           )}
         </main>
       </div>
@@ -253,7 +595,7 @@ export function App() {
         open={helpOpen}
         activeSection={activeSection}
         onClose={() => setHelpOpen(false)}
-        onOpenFullGuide={() => setActiveSection('guide')}
+        onOpenFullGuide={() => navigateToSection('guide')}
       />
     </div>
   )

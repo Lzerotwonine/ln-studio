@@ -15,15 +15,12 @@ import type {
   GlossaryListResponse,
   GlossaryStatus,
   GlossaryTerm,
-  GlossaryTranslateResponse,
   HealthInfo,
   HybridConfig,
-  MapPhaseResponse,
   ModelConfig,
   PromptPreset,
   PromptPresetPayload,
   QuotaStatusResponse,
-  ReducePhaseResponse,
   RelationshipItem,
   RetranslateSelectionResponse,
   SensitiveMaskItem,
@@ -350,8 +347,8 @@ export async function translateNewGlossaryTerms(
     max_rounds?: number
     model_override?: string | null
   },
-): Promise<GlossaryTranslateResponse> {
-  const { data } = await http.post<GlossaryTranslateResponse>(
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/series/${seriesId}/glossary/translate-new`,
     {
       volume_id: options?.volume_id ?? null,
@@ -359,6 +356,17 @@ export async function translateNewGlossaryTerms(
       max_rounds: options?.max_rounds ?? 3,
       model_override: options?.model_override || null,
     },
+  )
+  return data
+}
+
+export async function fixSeriesHanVietApi(
+  seriesId: number,
+  modelOverride?: string | null,
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
+    `/api/series/${seriesId}/glossary/fix-han-viet`,
+    { model_override: modelOverride || null },
   )
   return data
 }
@@ -496,8 +504,8 @@ export async function translateSelectedGlossaryTerms(
     max_rounds?: number
     model_override?: string | null
   },
-): Promise<GlossaryTranslateResponse> {
-  const { data } = await http.post<GlossaryTranslateResponse>(
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/series/${seriesId}/glossary/translate-selected`,
     {
       term_ids: payload.term_ids ?? [],
@@ -606,8 +614,8 @@ export async function runMapPhaseApi(
   volumeId: number,
   forceRerun = false,
   modelOverride?: string | null,
-): Promise<MapPhaseResponse> {
-  const { data } = await http.post<MapPhaseResponse>(
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/volumes/${volumeId}/continuity/map`,
     { force_rerun: forceRerun, model_override: modelOverride || null },
   )
@@ -618,10 +626,30 @@ export async function runReducePhaseApi(
   volumeId: number,
   skipAiSummary = false,
   modelOverride?: string | null,
-): Promise<ReducePhaseResponse> {
-  const { data } = await http.post<ReducePhaseResponse>(
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/volumes/${volumeId}/continuity/reduce`,
     { skip_ai_summary: skipAiSummary, model_override: modelOverride || null },
+  )
+  return data
+}
+
+// ---------- Batch H: Centralized Background Jobs ----------
+
+export async function fetchActiveJobs(): Promise<
+  import('../types').ActiveJobsResponse
+> {
+  const { data } = await http.get<import('../types').ActiveJobsResponse>(
+    '/api/jobs/active',
+  )
+  return data
+}
+
+export async function fetchJobDetail(
+  jobId: string,
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.get<import('../types').BackgroundJobItem>(
+    `/api/jobs/${jobId}`,
   )
   return data
 }

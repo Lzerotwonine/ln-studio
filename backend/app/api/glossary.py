@@ -10,7 +10,10 @@ from fastapi import APIRouter, File, Form, HTTPException, Query, Response, Uploa
 
 from app.core.database import db_session
 from app.core.gemini_pool import NoAvailableSlotsError
+from app.core.job_manager import DuplicateJobError, background_job_manager
 from app.models.schemas import (
+    BackgroundJobResponse,
+    FixHanVietRequest,
     GlossaryBulkDeleteRequest,
     GlossaryBulkStatusRequest,
     GlossaryBulkTypeRequest,
@@ -26,7 +29,6 @@ from app.models.schemas import (
     GlossaryTermResponse,
     GlossaryTermUpdate,
     GlossaryTranslateRequest,
-    GlossaryTranslateResponse,
     GlossaryTranslateSelectedRequest,
     SortDir,
 )
@@ -36,10 +38,12 @@ from app.services.glossary_service import (
     bulk_update_glossary_type_service,
     export_glossary_tabular,
     extract_volume_glossary,
+    fix_series_han_viet,
     import_glossary_tabular,
     list_glossary_terms,
     preview_glossary_tabular,
     render_glossary_xml,
+    sanitize_han_viet_for_save,
     translate_new_glossary_terms,
     translate_selected_glossary_terms,
 )
@@ -66,42 +70,94 @@ def extract_glossary_for_volume(
     return GlossaryExtractResponse(**res)
 
 
+def _resolve_series_title(series_id: int) -> str:
+    with db_session() as conn:
+        row = conn.execute("SELECT title FROM series WHERE id = ?", (series_id,)).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy bộ truyện.")
+        return str(row["title"])
+
+
 @router.post(
     "/series/{series_id}/glossary/translate-new",
-    response_model=GlossaryTranslateResponse,
+    response_model=BackgroundJobResponse,
 )
 def translate_new_terms(
     series_id: int,
     payload: GlossaryTranslateRequest | None = None,
-) -> GlossaryTranslateResponse:
+    background: bool = Query(default=True),
+) -> BackgroundJobResponse:
     req = payload or GlossaryTranslateRequest()
-    try:
-        res = translate_new_glossary_terms(
+    series_title = _resolve_series_title(series_id)
+    title = f"Dịch thuật ngữ mới · {series_title}"
+
+    def _worker(progress_cb):
+        return translate_new_glossary_terms(
             series_id=series_id,
             volume_id=req.volume_id,
             batch_size=req.batch_size,
             max_rounds=req.max_rounds,
             model_override=req.model_override,
+            progress_cb=progress_cb,
         )
+
+    try:
+        if background:
+            job = background_job_manager.submit_background(
+                job_type="glossary_translate",
+                series_id=series_id,
+                volume_id=req.volume_id,
+                title=title,
+                worker_fn=_worker,
+                initial_message="Đang chuẩn bị danh sách thuật ngữ mới...",
+            )
+            return BackgroundJobResponse(**job)
+        result = background_job_manager.run_sync_tracked(
+            job_type="glossary_translate",
+            series_id=series_id,
+            volume_id=req.volume_id,
+            title=title,
+            worker_fn=_worker,
+        )
+        return BackgroundJobResponse(
+            job_id="sync",
+            job_type="glossary_translate",
+            title=title,
+            series_id=series_id,
+            volume_id=req.volume_id,
+            status="completed",
+            progress_current=int(result.get("translated_count", 0)),
+            progress_total=int(result.get("total_new_found", 0)),
+            message="Hoàn tất.",
+            started_at=0.0,
+            finished_at=0.0,
+            result=result,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except NoAvailableSlotsError as exc:
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Lỗi khi gọi Gemini dịch thuật ngữ: {exc}")
-    return GlossaryTranslateResponse(**res)
 
 
 @router.post(
     "/series/{series_id}/glossary/translate-selected",
-    response_model=GlossaryTranslateResponse,
+    response_model=BackgroundJobResponse,
 )
 def translate_selected_terms(
     series_id: int,
     payload: GlossaryTranslateSelectedRequest,
-) -> GlossaryTranslateResponse:
-    try:
-        res = translate_selected_glossary_terms(
+    background: bool = Query(default=True),
+) -> BackgroundJobResponse:
+    series_title = _resolve_series_title(series_id)
+    vol_id = payload.filter.volume_id if (payload.apply_to_filter and payload.filter) else None
+    title = f"Dịch lại thuật ngữ · {series_title}"
+
+    def _worker(progress_cb):
+        return translate_selected_glossary_terms(
             series_id=series_id,
             term_ids=payload.term_ids,
             apply_to_filter=payload.apply_to_filter,
@@ -110,7 +166,43 @@ def translate_selected_terms(
             batch_size=payload.batch_size,
             max_rounds=payload.max_rounds,
             model_override=payload.model_override,
+            progress_cb=progress_cb,
         )
+
+    try:
+        if background:
+            job = background_job_manager.submit_background(
+                job_type="glossary_translate_selected",
+                series_id=series_id,
+                volume_id=vol_id,
+                title=title,
+                worker_fn=_worker,
+                initial_message="Đang chuẩn bị dịch lại các thuật ngữ đã chọn...",
+            )
+            return BackgroundJobResponse(**job)
+        result = background_job_manager.run_sync_tracked(
+            job_type="glossary_translate_selected",
+            series_id=series_id,
+            volume_id=vol_id,
+            title=title,
+            worker_fn=_worker,
+        )
+        return BackgroundJobResponse(
+            job_id="sync",
+            job_type="glossary_translate_selected",
+            title=title,
+            series_id=series_id,
+            volume_id=vol_id,
+            status="completed",
+            progress_current=int(result.get("translated_count", 0)),
+            progress_total=int(result.get("total_new_found", 0)),
+            message="Hoàn tất.",
+            started_at=0.0,
+            finished_at=0.0,
+            result=result,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -119,7 +211,68 @@ def translate_selected_terms(
         raise HTTPException(status_code=503, detail=str(exc))
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Lỗi khi gọi Gemini dịch lại thuật ngữ: {exc}")
-    return GlossaryTranslateResponse(**res)
+
+
+@router.post(
+    "/series/{series_id}/glossary/fix-han-viet",
+    response_model=BackgroundJobResponse,
+)
+def fix_glossary_han_viet(
+    series_id: int,
+    payload: FixHanVietRequest | None = None,
+    background: bool = Query(default=True),
+) -> BackgroundJobResponse:
+    req = payload or FixHanVietRequest()
+    series_title = _resolve_series_title(series_id)
+    title = f"Chuẩn hóa Hán-Việt · {series_title}"
+
+    def _worker(progress_cb):
+        return fix_series_han_viet(
+            series_id=series_id,
+            model_override=req.model_override,
+            progress_cb=progress_cb,
+        )
+
+    try:
+        if background:
+            job = background_job_manager.submit_background(
+                job_type="glossary_fix_han_viet",
+                series_id=series_id,
+                volume_id=None,
+                title=title,
+                worker_fn=_worker,
+                initial_message="Đang quét cột Hán-Việt toàn bộ truyện...",
+            )
+            return BackgroundJobResponse(**job)
+        result = background_job_manager.run_sync_tracked(
+            job_type="glossary_fix_han_viet",
+            series_id=series_id,
+            volume_id=None,
+            title=title,
+            worker_fn=_worker,
+        )
+        return BackgroundJobResponse(
+            job_id="sync",
+            job_type="glossary_fix_han_viet",
+            title=title,
+            series_id=series_id,
+            volume_id=None,
+            status="completed",
+            progress_current=int(result.get("total_scanned", 0)),
+            progress_total=int(result.get("total_scanned", 0)),
+            message="Hoàn tất.",
+            started_at=0.0,
+            finished_at=0.0,
+            result=result,
+        )
+    except DuplicateJobError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except NoAvailableSlotsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Lỗi khi chuẩn hóa cột Hán-Việt: {exc}")
 
 
 @router.get("/series/{series_id}/glossary", response_model=GlossaryListResponse)
@@ -192,7 +345,7 @@ def create_glossary_term(
                     norm,
                     payload.vi_term,
                     payload.reading,
-                    payload.han_viet,
+                    sanitize_han_viet_for_save(payload.han_viet),
                     payload.english_meaning,
                     payload.term_type,
                     payload.status,
@@ -228,6 +381,8 @@ def update_glossary_term(
     ):
         val = getattr(payload, field_name)
         if val is not None:
+            if field_name == "han_viet":
+                val = sanitize_han_viet_for_save(val)
             updates.append(f"{field_name} = ?")
             params.append(val)
 

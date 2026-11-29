@@ -14,6 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from app.api.chapters import router as chapters_router
 from app.api.continuity import router as continuity_router
 from app.api.glossary import router as glossary_router
+from app.api.jobs import router as jobs_router
 from app.api.masks import router as masks_router
 from app.api.media import router as media_router
 from app.api.presets import router as presets_router
@@ -74,6 +75,7 @@ def create_app(dist_dir: Path | None = None) -> FastAPI:
     app.include_router(presets_router)
     app.include_router(chapters_router)
     app.include_router(glossary_router)
+    app.include_router(jobs_router)
     app.include_router(continuity_router)
     app.include_router(masks_router)
     app.include_router(media_router)

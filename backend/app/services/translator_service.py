@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+import uuid
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
 from collections import deque
@@ -27,6 +28,7 @@ from app.core.database import (
     split_legacy_prompt_to_parts,
 )
 from app.core.gemini_pool import GeminiPool, NoAvailableSlotsError, gemini_pool
+from app.core.job_manager import background_job_manager
 from app.services.continuity_service import build_relevant_context
 from app.services.mask_service import apply_masks_to_chapter
 from app.services.reference_service import load_active_reference_block
@@ -667,9 +669,9 @@ def _strip_outer_code_fence(text: str) -> str:
     return stripped
 
 
-_WEB_TITLE_MARKER_RE = re.compile(r"###\s*TITLE\s*###", re.IGNORECASE)
-_WEB_CONTENT_MARKER_RE = re.compile(r"###\s*CONTENT\s*###", re.IGNORECASE)
-_WEB_END_MARKER_RE = re.compile(r"###\s*END\s*###", re.IGNORECASE)
+_WEB_TITLE_MARKER_RE = re.compile(r"(?:###|===)\s*TITLE\s*(?:###|===)", re.IGNORECASE)
+_WEB_CONTENT_MARKER_RE = re.compile(r"(?:###|===)\s*CONTENT\s*(?:###|===)", re.IGNORECASE)
+_WEB_END_MARKER_RE = re.compile(r"(?:###|===)\s*END\s*(?:###|===)", re.IGNORECASE)
 
 
 def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
@@ -1122,6 +1124,8 @@ def translate_single_chapter(
 @dataclass
 class VolumeJobState:
     volume_id: int
+    series_id: int | None = None
+    registry_job_id: str | None = None
     state: str = "idle"  # idle | running | paused | stopping | completed | stopped | error
     total_targets: int = 0
     done_in_run: int = 0
@@ -1199,7 +1203,8 @@ class TranslationJobManager:
         with db_session(db_path) as conn:
             vol = conn.execute(
                 """
-                SELECT v.id, v.series_id, s.translation_mode
+                SELECT v.id, v.series_id, v.volume_number, v.title AS volume_title,
+                       s.title AS series_title, s.translation_mode
                 FROM volumes v JOIN series s ON s.id = v.series_id
                 WHERE v.id = ?
                 """,
@@ -1208,6 +1213,9 @@ class TranslationJobManager:
             if vol is None:
                 raise LookupError("Không tìm thấy tập truyện.")
             effective_mode = opts.mode or str(vol["translation_mode"])
+            series_id = int(vol["series_id"])
+            vol_label = (vol["volume_title"] or "").strip() or f"Tập {vol['volume_number']}"
+            job_title = f"Dịch chương · {vol['series_title']} · {vol_label}"
 
             clauses = ["volume_id = ?"]
             params: list[Any] = [volume_id]
@@ -1244,12 +1252,24 @@ class TranslationJobManager:
             job.stop_event.clear()
             job.hard_stop_event.clear()
             job.resume_event.set()
+            job.series_id = series_id
+            job.registry_job_id = f"tr-{volume_id}-{uuid.uuid4().hex[:8]}"
             job.state = "running"
             job.total_targets = len(target_ids)
             job.done_in_run = 0
             job.current_chapter_index = int(target_rows[0]["chapter_index"])
             job.mode = effective_mode
             job.temperature = opts.temperature
+
+            background_job_manager.register_external(
+                job_id=job.registry_job_id,
+                job_type="translate_volume",
+                series_id=series_id,
+                volume_id=volume_id,
+                title=job_title,
+                progress_total=len(target_ids),
+                message=f"Đang dịch chương #{job.current_chapter_index} (0/{len(target_ids)})...",
+            )
 
             worker = threading.Thread(
                 target=self._run_worker,
@@ -1308,6 +1328,16 @@ class TranslationJobManager:
                 with self._lock:
                     job.done_in_run += 1
                     job.current_chapter_index = res["chapter_index"]
+                    reg_id = job.registry_job_id
+                    done_now = job.done_in_run
+                    tot_now = job.total_targets
+                if reg_id:
+                    background_job_manager.update_external(
+                        reg_id,
+                        progress_current=done_now,
+                        progress_total=tot_now,
+                        message=f"Đã dịch {done_now}/{tot_now} chương (gần nhất: chương #{res['chapter_index']}).",
+                    )
                 self._emit(
                     job,
                     "chapter_update",
@@ -1327,6 +1357,22 @@ class TranslationJobManager:
                 final_state = "stopped" if job.stop_event.is_set() else "completed"
                 job.state = final_state
                 job.current_chapter_index = None
+                reg_id = job.registry_job_id
+                done_now = job.done_in_run
+                tot_now = job.total_targets
+
+            if reg_id:
+                background_job_manager.update_external(
+                    reg_id,
+                    progress_current=done_now,
+                    progress_total=tot_now,
+                    status="stopped" if final_state == "stopped" else "completed",
+                    message=(
+                        f"Hoàn tất dịch {done_now}/{tot_now} chương."
+                        if final_state == "completed"
+                        else f"Đã dừng sau {done_now}/{tot_now} chương."
+                    ),
+                )
 
             # If all chapters in this volume are now completed, mark volume completed
             with db_session(db_path) as conn:
@@ -1356,6 +1402,14 @@ class TranslationJobManager:
             logger.exception("Translation worker crashed for volume %s", job.volume_id)
             with self._lock:
                 job.state = "error"
+                reg_id = job.registry_job_id
+            if reg_id:
+                background_job_manager.update_external(
+                    reg_id,
+                    status="failed",
+                    error=str(exc),
+                    message=f"Lỗi dịch chương: {exc}",
+                )
             self._emit_log(job, "error", f"Lỗi nghiêm trọng trong worker dịch: {exc}")
             self._emit(job, "job_status", {"state": "error", "error": str(exc)})
 
@@ -1365,6 +1419,11 @@ class TranslationJobManager:
             if job.state == "running":
                 job.resume_event.clear()
                 job.state = "paused"
+                if job.registry_job_id:
+                    background_job_manager.update_external(
+                        job.registry_job_id,
+                        message=f"Đang tạm dừng ({job.done_in_run}/{job.total_targets} chương).",
+                    )
                 self._emit_log(job, "warn", "Đã tạm dừng — sẽ dừng nghỉ sau khi xong chương hiện tại.")
                 self._emit(job, "job_status", {"state": "paused"})
         return self.get_status(volume_id)
@@ -1375,6 +1434,11 @@ class TranslationJobManager:
             if job.state == "paused":
                 job.state = "running"
                 job.resume_event.set()
+                if job.registry_job_id:
+                    background_job_manager.update_external(
+                        job.registry_job_id,
+                        message=f"Đang tiếp tục dịch ({job.done_in_run}/{job.total_targets} chương)...",
+                    )
                 self._emit_log(job, "info", "Tiếp tục phiên dịch...")
                 self._emit(job, "job_status", {"state": "running"})
         return self.get_status(volume_id)
@@ -1388,6 +1452,12 @@ class TranslationJobManager:
                 if force:
                     job.hard_stop_event.set()
                     job.state = "stopped"
+                    if job.registry_job_id:
+                        background_job_manager.update_external(
+                            job.registry_job_id,
+                            status="stopped",
+                            message=f"Đã dừng ngay ({job.done_in_run}/{job.total_targets} chương).",
+                        )
                     self._emit_log(
                         job,
                         "warn",
@@ -1396,6 +1466,11 @@ class TranslationJobManager:
                     self._emit(job, "job_status", {"state": "stopped"})
                 else:
                     job.state = "stopping"
+                    if job.registry_job_id:
+                        background_job_manager.update_external(
+                            job.registry_job_id,
+                            message="Đang dừng sau khi hoàn tất chương hiện tại...",
+                        )
                     self._emit_log(
                         job,
                         "warn",
@@ -1404,6 +1479,11 @@ class TranslationJobManager:
                     self._emit(job, "job_status", {"state": "stopping"})
             else:
                 job.state = "stopped"
+                if job.registry_job_id:
+                    background_job_manager.update_external(
+                        job.registry_job_id,
+                        status="stopped",
+                    )
         return self.get_status(volume_id)
 
     def get_status(

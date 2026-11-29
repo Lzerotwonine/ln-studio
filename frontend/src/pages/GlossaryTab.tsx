@@ -4,12 +4,15 @@ import {
   ArrowUpDown,
   Ban,
   BookMarked,
+  Check,
   CheckCheck,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Download,
   FileSpreadsheet,
   FilterX,
+  Loader2,
   MoreHorizontal,
   Plus,
   ScanSearch,
@@ -17,6 +20,7 @@ import {
   Sparkles,
   Trash2,
   Upload,
+  Wand2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -33,12 +37,14 @@ import {
   extractErrorMessage,
   extractVolumeGlossary,
   fetchGlossary,
+  fixSeriesHanVietApi,
   getGlossaryExportUrl,
   translateNewGlossaryTerms,
   translateSelectedGlossaryTerms,
   updateGlossaryTerm,
 } from '../lib/api'
 import type {
+  BackgroundJobItem,
   GlossaryBulkSelectionPayload,
   GlossaryFilterCriteria,
   GlossarySortBy,
@@ -59,6 +65,9 @@ interface GlossaryTabProps {
   selectedSeries: Series | null
   selectedVolume: Volume | null
   onBackToDashboard: () => void
+  runningJobs?: BackgroundJobItem[]
+  recentJobs?: BackgroundJobItem[]
+  onRefreshJobs?: () => Promise<void> | void
 }
 
 type ScopeMode = 'volume' | 'series'
@@ -72,6 +81,9 @@ export function GlossaryTab({
   selectedSeries,
   selectedVolume,
   onBackToDashboard,
+  runningJobs = [],
+  recentJobs = [],
+  onRefreshJobs,
 }: GlossaryTabProps) {
   // Scope & Filters
   const [scope, setScope] = useState<ScopeMode>(
@@ -126,12 +138,37 @@ export function GlossaryTab({
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(520)
 
-  // Operations & Modals
+  // Operations & Modals (job status derived from centralized BackgroundJobManager)
   const [modelOverride, setModelOverride] = useState('')
   const [extracting, setExtracting] = useState(false)
-  const [translating, setTranslating] = useState(false)
-  const [translatingSelected, setTranslatingSelected] = useState(false)
+  const [submittingTranslate, setSubmittingTranslate] = useState(false)
+  const [submittingSelected, setSubmittingSelected] = useState(false)
+  const [submittingFixHv, setSubmittingFixHv] = useState(false)
   const [bulkBusy, setBulkBusy] = useState(false)
+  const [copiedTermId, setCopiedTermId] = useState<number | null>(null)
+  const handledJobIdsRef = useRef<Set<string>>(new Set())
+  const mountedAtSecRef = useRef<number>(Date.now() / 1000)
+
+  const activeGlossaryJob = useMemo(
+    () =>
+      runningJobs.find(
+        (j) =>
+          (j.job_type === 'glossary_translate' ||
+            j.job_type === 'glossary_translate_selected' ||
+            j.job_type === 'glossary_fix_han_viet') &&
+          j.series_id === (selectedSeries?.id ?? -1),
+      ) ?? null,
+    [runningJobs, selectedSeries?.id],
+  )
+  const translating =
+    submittingTranslate || activeGlossaryJob?.job_type === 'glossary_translate'
+  const translatingSelected =
+    submittingSelected ||
+    activeGlossaryJob?.job_type === 'glossary_translate_selected'
+  const fixingHanViet =
+    submittingFixHv || activeGlossaryJob?.job_type === 'glossary_fix_han_viet'
+  const anyGlossaryJobRunning =
+    translating || translatingSelected || fixingHanViet
   const [importBookModalOpen, setImportBookModalOpen] = useState(false)
   const [importTsvModalOpen, setImportTsvModalOpen] = useState(false)
   const [addModalOpen, setAddModalOpen] = useState(false)
@@ -413,6 +450,10 @@ export function GlossaryTab({
     // Do not hijack clicks inside inline inputs, selects, buttons, or checkboxes
     if (target.closest('input, select, button, a, label')) return
 
+    // If the user highlighted/selected text (e.g., in the Từ gốc column), do not toggle row selection
+    const selectedText = window.getSelection()?.toString().trim() ?? ''
+    if (selectedText.length > 0) return
+
     const isCtrl = e.ctrlKey || e.metaKey
     const isShift = e.shiftKey
 
@@ -516,39 +557,106 @@ export function GlossaryTab({
     }
   }
 
+  // Auto-refresh glossary table when any background glossary job for this series finishes
+  useEffect(() => {
+    if (!seriesId) return
+    const finished = recentJobs.find(
+      (j) =>
+        (j.job_type === 'glossary_translate' ||
+          j.job_type === 'glossary_translate_selected' ||
+          j.job_type === 'glossary_fix_han_viet') &&
+        j.series_id === seriesId &&
+        (j.finished_at ?? 0) >= mountedAtSecRef.current - 1 &&
+        !handledJobIdsRef.current.has(j.job_id),
+    )
+    if (!finished) return
+    handledJobIdsRef.current.add(finished.job_id)
+
+    if (finished.status === 'failed') {
+      setErrorMsg(
+        finished.error || finished.message || 'Tiến trình xử lý thuật ngữ bị lỗi.',
+      )
+      return
+    }
+    if (finished.status === 'completed') {
+      const res = (finished.result ?? {}) as Record<string, unknown>
+      if (finished.job_type === 'glossary_fix_han_viet') {
+        notify(
+          `Chuẩn hóa Hán-Việt xong: viết hoa ${res.title_cased_count ?? 0} từ, sửa ${res.cjk_fixed_count ?? 0}/${res.cjk_found_count ?? 0} từ dính chữ Hán` +
+            (Number(res.cjk_cleared_count ?? 0) > 0
+              ? `, làm sạch ${res.cjk_cleared_count} từ.`
+              : '.'),
+        )
+      } else {
+        const total = Number(res.total_new_found ?? 0)
+        const translated = Number(res.translated_count ?? 0)
+        const missing = Number(res.missing_count ?? 0)
+        if (total === 0) {
+          notify('Không có từ nào cần dịch trong phạm vi hiện tại.')
+        } else {
+          notify(
+            `Đã dịch xong ${translated}/${total} thuật ngữ` +
+              (missing > 0 ? ` (còn thiếu ${missing} từ).` : '.'),
+          )
+        }
+      }
+      void loadGlossary()
+    }
+  }, [recentJobs, seriesId, loadGlossary])
+
+  const handleCopySourceTerm = async (
+    e: React.MouseEvent<HTMLButtonElement>,
+    term: GlossaryTerm,
+  ) => {
+    e.stopPropagation()
+    try {
+      await navigator.clipboard.writeText(term.source_term)
+    } catch {
+      const ta = document.createElement('textarea')
+      ta.value = term.source_term
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    setCopiedTermId(term.id)
+    window.setTimeout(() => {
+      setCopiedTermId((curr) => (curr === term.id ? null : curr))
+    }, 1500)
+  }
+
   const handleTranslateNew = async () => {
-    if (!selectedSeries) return
-    setTranslating(true)
+    if (!selectedSeries || anyGlossaryJobRunning) return
+    setSubmittingTranslate(true)
     setErrorMsg(null)
     try {
-      const res = await translateNewGlossaryTerms(selectedSeries.id, {
+      const job = await translateNewGlossaryTerms(selectedSeries.id, {
         volume_id: effectiveVolumeId,
         batch_size: 400,
         max_rounds: 3,
         model_override: modelOverride || null,
       })
-      if (res.total_new_found === 0) {
-        notify('Không có từ nào ở trạng thái "Chưa dịch" trong phạm vi hiện tại.')
-      } else {
-        notify(
-          `Đã dịch ${res.translated_count}/${res.total_new_found} từ mới qua ${res.rounds_used} vòng${res.missing_count > 0 ? ` (còn thiếu ${res.missing_count} từ)` : ''}.`,
-        )
-      }
-      await loadGlossary()
+      notify(
+        `Đã khởi chạy nền “${job.title}”. Bạn có thể chuyển tab tự do, bảng sẽ tự làm mới khi xong.`,
+      )
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
-      setTranslating(false)
+      setSubmittingTranslate(false)
     }
   }
 
   const handleTranslateSelected = async () => {
-    if (!selectedSeries || effectiveSelectedCount === 0) return
-    setTranslatingSelected(true)
+    if (!selectedSeries || effectiveSelectedCount === 0 || anyGlossaryJobRunning)
+      return
+    setSubmittingSelected(true)
     setErrorMsg(null)
     try {
       const sel = buildBulkSelectionPayload()
-      const res = await translateSelectedGlossaryTerms(selectedSeries.id, {
+      const job = await translateSelectedGlossaryTerms(selectedSeries.id, {
         term_ids: sel.term_ids,
         apply_to_filter: sel.apply_to_filter,
         filter: sel.filter,
@@ -558,14 +666,34 @@ export function GlossaryTab({
         model_override: modelOverride || null,
       })
       notify(
-        `Đã dịch lại bằng AI ${res.translated_count}/${res.total_new_found} thuật ngữ đã chọn qua ${res.rounds_used} vòng${res.missing_count > 0 ? ` (còn thiếu ${res.missing_count} từ)` : ''}.`,
+        `Đã khởi chạy nền “${job.title}” cho ${effectiveSelectedCount.toLocaleString('vi-VN')} từ đã chọn.`,
       )
       clearSelection()
-      await loadGlossary()
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
-      setTranslatingSelected(false)
+      setSubmittingSelected(false)
+    }
+  }
+
+  const handleFixHanViet = async () => {
+    if (!selectedSeries || anyGlossaryJobRunning) return
+    setSubmittingFixHv(true)
+    setErrorMsg(null)
+    try {
+      const job = await fixSeriesHanVietApi(
+        selectedSeries.id,
+        modelOverride || null,
+      )
+      notify(
+        `Đã khởi chạy nền “${job.title}” — tự viết hoa chữ cái đầu và sửa mọi ô Hán-Việt dính chữ Hán/Hanja.`,
+      )
+      void onRefreshJobs?.()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSubmittingFixHv(false)
     }
   }
 
@@ -843,14 +971,22 @@ export function GlossaryTab({
 
           <button
             type="button"
-            disabled={translating || statusCounts.new === 0}
+            disabled={anyGlossaryJobRunning || statusCounts.new === 0}
             onClick={() => void handleTranslateNew()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer"
           >
-            <Sparkles className="w-3.5 h-3.5" />
-            {translating
-              ? 'Đang dịch bằng Gemini...'
-              : `Dịch từ mới (${statusCounts.new.toLocaleString('vi-VN')})`}
+            {translating ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Sparkles className="w-3.5 h-3.5" />
+            )}
+            {activeGlossaryJob?.job_type === 'glossary_translate'
+              ? activeGlossaryJob.progress_total > 0
+                ? `Đang dịch ${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total} từ...`
+                : 'Đang dịch từ mới...'
+              : translating
+                ? 'Đang khởi chạy...'
+                : `Dịch từ mới (${statusCounts.new.toLocaleString('vi-VN')})`}
           </button>
 
           <ActionMenu
@@ -869,6 +1005,14 @@ export function GlossaryTab({
                   }))
                   setAddModalOpen(true)
                 },
+              },
+              {
+                label: fixingHanViet
+                  ? 'Đang chuẩn hóa Hán-Việt...'
+                  : 'Chuẩn hóa cột Hán-Việt (Viết hoa & sửa chữ Hán)',
+                icon: <Wand2 className="w-3.5 h-3.5 text-amber-500" />,
+                disabled: anyGlossaryJobRunning,
+                onClick: () => void handleFixHanViet(),
               },
               {
                 label: 'Nhập tệp truyện (.epub/.txt/.docx)',
@@ -904,6 +1048,39 @@ export function GlossaryTab({
           />
         </div>
       </div>
+
+      {/* Live Background Job Progress Banner (persists across tab switches!) */}
+      {activeGlossaryJob && (
+        <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Loader2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400 animate-spin shrink-0" />
+            <div className="min-w-0">
+              <div className="font-semibold text-indigo-900 dark:text-indigo-200 truncate">
+                {activeGlossaryJob.title}
+              </div>
+              <div className="text-[11px] text-indigo-700/80 dark:text-indigo-300/80">
+                {activeGlossaryJob.message || 'Đang xử lý nền...'}
+              </div>
+            </div>
+          </div>
+          {activeGlossaryJob.progress_total > 0 && (
+            <div className="flex items-center gap-2.5 shrink-0">
+              <div className="w-32 h-1.5 rounded-full bg-indigo-200/70 dark:bg-indigo-950 overflow-hidden">
+                <div
+                  className="h-full rounded-full bg-indigo-600 transition-all duration-300"
+                  style={{
+                    width: `${Math.min(100, Math.round((activeGlossaryJob.progress_current / activeGlossaryJob.progress_total) * 100))}%`,
+                  }}
+                />
+              </div>
+              <span className="font-mono font-semibold text-indigo-700 dark:text-indigo-300">
+                {activeGlossaryJob.progress_current}/
+                {activeGlossaryJob.progress_total}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Banners */}
       {errorMsg && (
@@ -1280,8 +1457,36 @@ export function GlossaryTab({
                           />
                         </td>
 
-                        <td className="px-3 py-1.5 font-semibold text-sm text-slate-900 dark:text-zinc-100 cursor-pointer">
-                          {term.source_term}
+                        <td className="group/src px-3 py-1.5 font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                          <div className="flex items-center justify-between gap-1.5 min-w-0">
+                            <span
+                              className="select-text cursor-text break-words"
+                              title="Bôi đen để sao chép từ gốc"
+                            >
+                              {term.source_term}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => void handleCopySourceTerm(e, term)}
+                              title={
+                                copiedTermId === term.id
+                                  ? 'Đã sao chép!'
+                                  : `Sao chép “${term.source_term}”`
+                              }
+                              aria-label={`Sao chép từ gốc ${term.source_term}`}
+                              className={`p-1 rounded-md transition-opacity shrink-0 cursor-pointer ${
+                                copiedTermId === term.id
+                                  ? 'opacity-100 text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-500/15'
+                                  : 'opacity-0 group-hover:opacity-100 group-hover/src:opacity-100 focus:opacity-100 text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                              }`}
+                            >
+                              {copiedTermId === term.id ? (
+                                <Check className="w-3.5 h-3.5" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                          </div>
                         </td>
 
                         <td className="px-2 py-1.5 text-center">
@@ -1569,12 +1774,21 @@ export function GlossaryTab({
             {/* Re-translate selected with AI */}
             <button
               type="button"
-              disabled={bulkBusy || translatingSelected}
+              disabled={bulkBusy || anyGlossaryJobRunning}
               onClick={() => void handleTranslateSelected()}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-45 cursor-pointer"
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              {translatingSelected ? 'Đang dịch AI...' : 'Dịch lại AI'}
+              {translatingSelected ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {activeGlossaryJob?.job_type === 'glossary_translate_selected' &&
+              activeGlossaryJob.progress_total > 0
+                ? `Đang dịch ${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
+                : translatingSelected
+                  ? 'Đang dịch AI...'
+                  : 'Dịch lại AI'}
             </button>
 
             {/* Bulk Delete */}

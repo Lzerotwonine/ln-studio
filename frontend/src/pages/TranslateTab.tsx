@@ -46,6 +46,7 @@ import {
   updateSeries,
 } from '../lib/api'
 import type {
+  BackgroundJobItem,
   HybridConfig,
   PromptPreset,
   Series,
@@ -68,6 +69,8 @@ interface TranslateTabProps {
   selectedVolume: Volume | null
   onBackToDashboard: () => void
   onSeriesUpdated?: (updated: Series) => void
+  runningJobs?: BackgroundJobItem[]
+  onRefreshJobs?: () => Promise<void> | void
 }
 
 type ExecutionChannel = 'api' | 'web'
@@ -95,6 +98,8 @@ export function TranslateTab({
   selectedVolume,
   onBackToDashboard,
   onSeriesUpdated,
+  runningJobs = [],
+  onRefreshJobs,
 }: TranslateTabProps) {
   const [execChannel, setExecChannel] = useState<ExecutionChannel>('api')
   const [statusData, setStatusData] = useState<TranslateStatusResponse | null>(
@@ -102,6 +107,10 @@ export function TranslateTab({
   )
   const [logs, setLogs] = useState<TranslateLogEvent[]>([])
   const [sseConnected, setSseConnected] = useState(false)
+  const [conflictModal, setConflictModal] = useState<{
+    onlyFailedOrBlocked: boolean
+    conflictingJobs: BackgroundJobItem[]
+  } | null>(null)
 
   // Primary Controls
   const [startChapter, setStartChapter] = useState<number>(1)
@@ -488,7 +497,30 @@ export function TranslateTab({
 
   // ---------- Action Handlers ----------
 
-  const handleStart = async (onlyFailedOrBlocked = false) => {
+  const findContextConflicts = (): BackgroundJobItem[] => {
+    if (!selectedSeries || !selectedVolume) return []
+    return runningJobs.filter((j) => {
+      if (j.status !== 'running') return false
+      if (
+        (j.job_type === 'continuity_map' || j.job_type === 'continuity_reduce') &&
+        j.volume_id === selectedVolume.id
+      ) {
+        return true
+      }
+      if (
+        (j.job_type === 'glossary_translate' ||
+          j.job_type === 'glossary_translate_selected' ||
+          j.job_type === 'glossary_fix_han_viet') &&
+        j.series_id === selectedSeries.id &&
+        (j.volume_id === null || j.volume_id === selectedVolume.id)
+      ) {
+        return true
+      }
+      return false
+    })
+  }
+
+  const executeStart = async (onlyFailedOrBlocked = false) => {
     if (!selectedVolume) return
     setErrorMsg(null)
     try {
@@ -505,6 +537,7 @@ export function TranslateTab({
         only_failed_or_blocked: onlyFailedOrBlocked,
       })
       setStatusData(res)
+      void onRefreshJobs?.()
       notify(
         onlyFailedOrBlocked
           ? `Đã khởi chạy dịch lại ${res.total_targets} chương lỗi hoặc bị chặn.`
@@ -515,10 +548,21 @@ export function TranslateTab({
     }
   }
 
+  const handleStart = async (onlyFailedOrBlocked = false) => {
+    if (!selectedVolume) return
+    const conflicts = findContextConflicts()
+    if (conflicts.length > 0) {
+      setConflictModal({ onlyFailedOrBlocked, conflictingJobs: conflicts })
+      return
+    }
+    await executeStart(onlyFailedOrBlocked)
+  }
+
   const handlePause = async () => {
     if (!selectedVolume) return
     try {
       setStatusData(await pauseTranslationJob(selectedVolume.id))
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -528,6 +572,7 @@ export function TranslateTab({
     if (!selectedVolume) return
     try {
       setStatusData(await resumeTranslationJob(selectedVolume.id))
+      void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -539,6 +584,7 @@ export function TranslateTab({
     try {
       const res = await stopTranslationJob(selectedVolume.id, force)
       setStatusData(res)
+      void onRefreshJobs?.()
       notify(
         force
           ? 'Đã gửi lệnh Dừng ngay — hủy tiến trình hiện tại lập tức.'
@@ -1802,6 +1848,68 @@ export function TranslateTab({
             </div>
             <div className="p-6 overflow-y-auto">
               <SensitiveMasksManager defaultSeries={selectedSeries} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Context Conflict Warning Modal */}
+      {conflictModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-zinc-900 border border-amber-300 dark:border-amber-500/40 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-amber-200/70 dark:border-amber-500/20 bg-amber-50/70 dark:bg-amber-500/10 flex items-center gap-2.5">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <h3 className="text-sm font-bold text-amber-950 dark:text-amber-200">
+                Cảnh báo xung đột ngữ cảnh đang chạy nền
+              </h3>
+            </div>
+            <div className="p-5 space-y-3 text-xs text-slate-700 dark:text-zinc-300 leading-relaxed">
+              <p>
+                Tập này đang chạy dịch thuật ngữ hoặc phân tích nhân vật — dịch
+                ngay có thể thiếu ngữ cảnh. Bạn muốn đợi xong hay vẫn chạy tiếp?
+              </p>
+              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60 divide-y divide-slate-200 dark:divide-zinc-800">
+                {conflictModal.conflictingJobs.map((j) => (
+                  <div
+                    key={j.job_id}
+                    className="px-3 py-2 flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                        {j.title}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
+                        {j.message || 'Đang xử lý...'}
+                      </div>
+                    </div>
+                    {j.progress_total > 0 && (
+                      <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400 shrink-0">
+                        {j.progress_current}/{j.progress_total}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="px-5 py-3.5 border-t border-slate-100 dark:border-zinc-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConflictModal(null)}
+                className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Đợi chạy xong
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const flag = conflictModal.onlyFailedOrBlocked
+                  setConflictModal(null)
+                  void executeStart(flag)
+                }}
+                className="px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white cursor-pointer"
+              >
+                Vẫn chạy tiếp
+              </button>
             </div>
           </div>
         </div>

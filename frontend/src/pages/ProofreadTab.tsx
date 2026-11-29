@@ -58,6 +58,8 @@ interface ProofreadTabProps {
   selectedSeries: Series | null
   selectedVolume: Volume | null
   onBackToDashboard: () => void
+  initialChapterId?: number | null
+  onActiveChapterChange?: (volumeId: number, chapterId: number | null) => void
 }
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
@@ -256,9 +258,13 @@ export function ProofreadTab({
   selectedSeries,
   selectedVolume,
   onBackToDashboard,
+  initialChapterId = null,
+  onActiveChapterChange,
 }: ProofreadTabProps) {
   const [chapters, setChapters] = useState<ChapterSummary[]>([])
   const [activeChapterId, setActiveChapterId] = useState<number | null>(null)
+  const initialChapterIdRef = useRef<number | null>(initialChapterId)
+  initialChapterIdRef.current = initialChapterId
   const [chapterData, setChapterData] = useState<ChapterProofreadData | null>(
     null,
   )
@@ -401,7 +407,13 @@ export function ProofreadTab({
       .then((list) => {
         if (cancelled) return
         setChapters(list)
-        setActiveChapterId(list.length > 0 ? list[0].id : null)
+        const preferred = initialChapterIdRef.current
+        const matched = preferred
+          ? list.find((ch) => ch.id === preferred)
+          : undefined
+        const nextId = matched ? matched.id : list.length > 0 ? list[0].id : null
+        setActiveChapterId(nextId)
+        onActiveChapterChange?.(volumeId, nextId)
       })
       .catch((err) => {
         if (!cancelled) setErrorMsg(extractErrorMessage(err))
@@ -410,7 +422,7 @@ export function ProofreadTab({
     return () => {
       cancelled = true
     }
-  }, [volumeId])
+  }, [volumeId, onActiveChapterChange])
 
   const loadChapterData = useCallback(async (chapterId: number) => {
     const seq = ++chapterLoadSeqRef.current
@@ -692,6 +704,9 @@ export function ProofreadTab({
       await commitSave(activeChapterId, draftText)
     }
     setActiveChapterId(nextChapterId)
+    if (volumeId !== null) {
+      onActiveChapterChange?.(volumeId, nextChapterId)
+    }
   }
 
   // Capture selection from CodeMirror 6 editor

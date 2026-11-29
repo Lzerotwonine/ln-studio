@@ -10,7 +10,7 @@ import unicodedata
 import xml.etree.ElementTree as ET
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, Field
 
@@ -207,6 +207,7 @@ def run_map_phase(
     model_override: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Run MAP PHASE per chapter using GeminiPool + structured JSON response_schema, caching in chapters.summary_json."""
     active_pool = pool or gemini_pool
@@ -293,8 +294,12 @@ def run_map_phase(
     skipped_cached = 0
     used_slots: list[str] = []
     chapter_results: list[dict[str, Any]] = []
+    total_chapters = len(chapters)
 
-    for ch in chapters:
+    if progress_cb:
+        progress_cb(0, total_chapters, f"Đang phân tích 0/{total_chapters} chương...")
+
+    for idx_in_run, ch in enumerate(chapters, start=1):
         ch_id = int(ch["id"])
         existing_json = ch["summary_json"]
         if not force_rerun and existing_json:
@@ -312,9 +317,22 @@ def run_map_phase(
                             "interactions_count": len(cached.get("dialogue_interactions") or []),
                         }
                     )
+                    if progress_cb:
+                        progress_cb(
+                            idx_in_run,
+                            total_chapters,
+                            f"Đã dùng cache chương #{ch['chapter_index']} ({idx_in_run}/{total_chapters})...",
+                        )
                     continue
             except (ValueError, TypeError):
                 pass
+
+        if progress_cb:
+            progress_cb(
+                idx_in_run - 1,
+                total_chapters,
+                f"Đang phân tích chương #{ch['chapter_index']} ({idx_in_run}/{total_chapters})...",
+            )
 
         prompt = (
             f"Bộ truyện: {series_title} (Ngôn ngữ gốc: {source_lang.upper()})\n"
@@ -373,10 +391,23 @@ def run_map_phase(
                 "interactions_count": len(validated.dialogue_interactions),
             }
         )
+        if progress_cb:
+            progress_cb(
+                idx_in_run,
+                total_chapters,
+                f"Đã phân tích xong chương #{ch['chapter_index']} ({idx_in_run}/{total_chapters})...",
+            )
+
+    if progress_cb:
+        progress_cb(
+            total_chapters,
+            total_chapters,
+            f"Hoàn tất: phân tích {processed} chương mới, dùng lại cache {skipped_cached} chương.",
+        )
 
     return {
         "volume_id": volume_id,
-        "total_chapters": len(chapters),
+        "total_chapters": total_chapters,
         "processed_chapters": processed,
         "skipped_cached": skipped_cached,
         "used_slots": used_slots,
@@ -393,9 +424,12 @@ def run_reduce_and_merge(
     model_override: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Reconcile MAP PHASE results in Python (characters, relationships, lock protection, symmetry check) + 1 compact AI summary call."""
     active_pool = pool or gemini_pool
+    if progress_cb:
+        progress_cb(0, 2, "Đang tổng hợp nhân vật và kiểm tra xưng hô hai chiều...")
 
     with db_session(db_path) as conn:
         vol_row = conn.execute(
@@ -837,6 +871,13 @@ def run_reduce_and_merge(
                 "UPDATE volumes SET status = 'continuity_done' WHERE id = ?",
                 (volume_id,),
             )
+
+    if progress_cb:
+        progress_cb(
+            2,
+            2,
+            f"Hoàn tất tổng hợp: {len(actual_char_ids)} nhân vật, {relationships_added} quan hệ mới, bảo toàn {locked_preserved} cặp đã khóa.",
+        )
 
     return {
         "volume_id": volume_id,

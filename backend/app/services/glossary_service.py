@@ -11,7 +11,7 @@ import sqlite3
 import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 from app.core.database import db_session
 from app.core.gemini_pool import GeminiPool, gemini_pool
@@ -27,10 +27,39 @@ logger = logging.getLogger(__name__)
 VALID_GLOSSARY_STATUSES = ("new", "translated", "approved", "ignored")
 _TERM_TYPE_LOOKUP = {t.lower(): t for t in VALID_TERM_TYPES}
 
+_CJK_KANA_HANGUL_RE = re.compile(
+    r"[\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF"
+    r"\u3040-\u309F\u30A0-\u30FF\uFF65-\uFF9F"
+    r"\u1100-\u11FF\u3130-\u318F\uAC00-\uD7AF]"
+)
+_HV_TOKEN_SPLIT_RE = re.compile(r"([\s\-/(),·]+)")
+
 _LANG_READING_LABEL = {
     "ja": "Romaji (Hepburn, chữ thường cho danh từ chung, viết hoa chữ cái đầu cho tên riêng)",
     "zh": "Pinyin (có dấu thanh hoặc không dấu chuẩn xác)",
     "ko": "Revised Romanization tiếng Hàn",
+}
+
+_LANG_HAN_VIET_EXAMPLES = {
+    "ko": (
+        "VÍ DỤ BẮT BUỘC CHO TIẾNG HÀN (KO) — trường `han_viet`:\n"
+        '- "교관" -> "han_viet": "Giáo Quan" (TUYỆT ĐỐI KHÔNG ghi "教官" hay "교관")\n'
+        '- "조각사" -> "han_viet": "Điêu Khắc Sư" (TUYỆT ĐỐI KHÔNG ghi "彫刻師")\n'
+        '- "제국" -> "han_viet": "Đế Quốc"\n'
+        '- Từ thuần Hàn hoặc từ mượn tiếng Anh ("스탯", "길드", "허수아비") -> "han_viet": ""'
+    ),
+    "ja": (
+        "VÍ DỤ BẮT BUỘC CHO TIẾNG NHẬT (JA) — trường `han_viet`:\n"
+        '- "魔術師" -> "han_viet": "Ma Thuật Sư" (TUYỆT ĐỐI KHÔNG ghi "魔術師")\n'
+        '- "無詠唱" -> "han_viet": "Vô Vịnh Xướng"\n'
+        '- Từ thuần Katakana/Hiragana không có Kanji ("ギルド", "ステータス", "スライム") -> "han_viet": ""'
+    ),
+    "zh": (
+        "VÍ DỤ BẮT BUỘC CHO TIẾNG TRUNG (ZH) — trường `han_viet`:\n"
+        '- "青云宗" -> "han_viet": "Thanh Vân Tông" (TUYỆT ĐỐI KHÔNG ghi lại chữ Hán)\n'
+        '- "筑基期" -> "han_viet": "Trúc Cơ Kỳ"\n'
+        '- "魔导士" -> "han_viet": "Ma Đạo Sĩ"'
+    ),
 }
 
 _GLOSSARY_SYSTEM_PROMPT = """Bạn là chuyên gia biên dịch thuật ngữ Light Novel / Web Novel sang tiếng Việt.
@@ -43,11 +72,65 @@ QUY TẮC BẮT BUỘC:
    - "source_term": từ gốc y hệt đầu vào
    - "reading": phiên âm (Romaji cho JA / Pinyin cho ZH / Romanization cho KO)
    - "english_meaning": nghĩa tiếng Anh ngắn gọn
-   - "han_viet": âm Hán-Việt (nếu có Hán tự/Kanji; để "" nếu là Katakana/thuần Hàn không có Hán tự)
+   - "han_viet": BẮT BUỘC viết bằng ÂM HÁN-VIỆT TIẾNG VIỆT (chữ Quốc ngữ Latin có dấu), LUÔN VIẾT HOA CHỮ CÁI ĐẦU MỖI TIẾNG (VD: "Giáo Quan", "Ma Thuật Sư", "Thanh Vân Tông"). TUYỆT ĐỐI KHÔNG được chứa chữ Hán, Kanji, Hanja, Hiragana, Katakana hay Hangul! Nếu từ gốc là từ thuần Hàn, từ mượn tiếng Anh hoặc thuần Katakana/Hiragana không có gốc Hán tự thì để chuỗi rỗng "".
    - "vi_term": bản dịch tiếng Việt tự nhiên, chuẩn văn phong truyện dịch
    - "term_type": MỘT trong các giá trị đúng chính tả sau:
      Character, Place, Skill, Item, Title, Organization, Race, Creature, Rank, Event, Concept, Language, Currency
 4. Tuyệt đối KHÔNG bỏ sót bất kỳ thuật ngữ nào trong danh sách."""
+
+_HAN_VIET_REPAIR_SYSTEM_PROMPT = """Bạn là chuyên gia âm Hán-Việt cho tiếng Nhật, tiếng Trung và tiếng Hàn.
+Nhiệm vụ: Chuyển danh sách thuật ngữ sang ÂM HÁN-VIỆT TIẾNG VIỆT chuẩn xác dưới dạng mảng JSON.
+
+QUY TẮC NGHIÊM NGẶT:
+1. Chỉ trả về một mảng JSON hợp lệ gồm các object có đúng 2 khóa: "source_term" và "han_viet".
+2. Giữ nguyên CHÍNH XÁC giá trị "source_term" như đầu vào.
+3. Giá trị "han_viet" BẮT BUỘC viết bằng chữ Quốc ngữ tiếng Việt có dấu, VIẾT HOA CHỮ CÁI ĐẦU MỖI TIẾNG (VD: "Giáo Quan", "Điêu Khắc Sư", "Ma Thuật Sư", "Thanh Vân Tông").
+4. TUYỆT ĐỐI CẤM chứa chữ Hán, Kanji, Hanja, Hiragana, Katakana hay Hangul trong trường "han_viet".
+5. Nếu từ gốc là từ thuần Hàn, từ mượn tiếng Anh hoặc thuần Kana không có âm Hán-Việt thì trả "han_viet": ""."""
+
+
+def has_cjk_or_kana_hangul(text: str | None) -> bool:
+    """Return True if text contains any CJK/Kanji/Hanja, Kana, or Hangul characters."""
+    if not text:
+        return False
+    return bool(_CJK_KANA_HANGUL_RE.search(str(text)))
+
+
+def format_han_viet_title_case(text: str | None) -> str:
+    """Format valid Vietnamese Hán-Việt text in Title Case per syllable, preserving hyphens/punctuation."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return ""
+    tokens = _HV_TOKEN_SPLIT_RE.split(cleaned)
+    formatted: list[str] = []
+    for tok in tokens:
+        if not tok:
+            continue
+        if _HV_TOKEN_SPLIT_RE.fullmatch(tok):
+            formatted.append(tok)
+        else:
+            # Capitalize first alphabetic char, lowercase the remainder (Unicode-safe for Vietnamese)
+            chars = list(tok)
+            out_chars: list[str] = []
+            first_alpha_done = False
+            for ch in chars:
+                if not first_alpha_done and ch.isalpha():
+                    out_chars.append(ch.upper())
+                    first_alpha_done = True
+                else:
+                    out_chars.append(ch.lower())
+            formatted.append("".join(out_chars))
+    return "".join(formatted).strip()
+
+
+def sanitize_han_viet_for_save(text: str | None, *, strip_cjk: bool = False) -> str:
+    """Normalize han_viet for storage: Title Case when valid; empty string if strip_cjk and CJK detected."""
+    raw = (text or "").strip()
+    if not raw:
+        return ""
+    if has_cjk_or_kana_hangul(raw):
+        return "" if strip_cjk else raw
+    return format_han_viet_title_case(raw)
 
 
 def _normalize_term_type(raw: str | None) -> str:
@@ -234,6 +317,7 @@ def _build_translation_prompt(
     round_num: int,
 ) -> str:
     reading_guide = _LANG_READING_LABEL.get(source_lang, "Phiên âm chuẩn")
+    hv_examples = _LANG_HAN_VIET_EXAMPLES.get(source_lang, _LANG_HAN_VIET_EXAMPLES["ja"])
     term_lines = [
         f'{idx}. "{t["source_term"]}" (freq={t["freq"]})'
         for idx, t in enumerate(terms, start=1)
@@ -246,11 +330,136 @@ def _build_translation_prompt(
     return (
         f"Bộ truyện: {series_title}\n"
         f"Ngôn ngữ gốc: {source_lang.upper()} — Hướng dẫn trường `reading`: {reading_guide}\n"
+        f"{hv_examples}\n"
         f"{retry_note}"
         f"Hãy dịch đủ {len(terms)} thuật ngữ sau sang mảng JSON gồm các object có 6 khóa "
         f"`source_term`, `reading`, `english_meaning`, `han_viet`, `vi_term`, `term_type`:\n\n"
         + "\n".join(term_lines)
     )
+
+
+def _repair_cjk_han_viet_terms(
+    bad_terms: list[dict[str, Any]],
+    *,
+    source_lang: str,
+    series_title: str,
+    model_override: str | None = None,
+    max_repair_rounds: int = 2,
+    pool: GeminiPool | None = None,
+    db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+    progress_offset: int = 0,
+    progress_total: int = 0,
+) -> dict[str, Any]:
+    """Run targeted Gemini repair rounds for terms whose han_viet mistakenly contained CJK/Kana/Hangul."""
+    if not bad_terms:
+        return {"fixed_count": 0, "cleared_count": 0, "used_slots": []}
+
+    active_pool = pool or gemini_pool
+    hv_examples = _LANG_HAN_VIET_EXAMPLES.get(source_lang, _LANG_HAN_VIET_EXAMPLES["ja"])
+    used_slots: list[str] = []
+    fixed_count = 0
+    cleared_count = 0
+    chunk_size = 200
+    done_so_far = 0
+
+    for offset in range(0, len(bad_terms), chunk_size):
+        chunk = bad_terms[offset : offset + chunk_size]
+        pending: dict[str, dict[str, Any]] = {
+            normalize_term_key(str(t["source_term"])): t for t in chunk
+        }
+        for round_num in range(1, max(1, max_repair_rounds) + 1):
+            if not pending:
+                break
+            pending_list = list(pending.values())
+            lines = []
+            for idx, item in enumerate(pending_list, start=1):
+                wrong_hv = str(item.get("wrong_han_viet") or "").strip()
+                vi_hint = str(item.get("vi_term") or "").strip()
+                extra = []
+                if wrong_hv:
+                    extra.append(f'han_viet_bị_lỗi="{wrong_hv}"')
+                if vi_hint:
+                    extra.append(f'vi_term="{vi_hint}"')
+                suffix = f" ({', '.join(extra)})" if extra else ""
+                lines.append(f'{idx}. "{item["source_term"]}"{suffix}')
+
+            prompt = (
+                f"Bộ truyện: {series_title} (Ngôn ngữ gốc: {source_lang.upper()})\n"
+                f"{hv_examples}\n\n"
+                f"Các thuật ngữ dưới đây đang bị ghi nhầm chữ Hán/Kanji/Hanja vào cột `han_viet` (vòng sửa #{round_num}).\n"
+                f"Hãy trả về mảng JSON gồm đúng {len(pending_list)} object với 2 trường `source_term` và `han_viet` "
+                f"(âm Hán-Việt viết bằng chữ Quốc ngữ tiếng Việt có dấu, Viết Hoa Chữ Cái Đầu Mỗi Tiếng; "
+                f"nếu không có gốc Hán tự thì trả \"\").\n\n"
+                + "\n".join(lines)
+            )
+            resp = active_pool.generate_content(
+                prompt,
+                system_instruction=_HAN_VIET_REPAIR_SYSTEM_PROMPT,
+                temperature=0.1,
+                task_type="glossary_translate",
+                models=[model_override] if model_override and model_override.strip() else None,
+            )
+            if resp.slot_id not in used_slots:
+                used_slots.append(resp.slot_id)
+
+            try:
+                parsed_items = _extract_json_array(resp.text)
+            except Exception as exc:
+                logger.warning("Hán-Việt repair JSON parse failed round %d: %s", round_num, exc)
+                continue
+
+            updates: list[tuple[str, int]] = []
+            for entry in parsed_items:
+                src = str(entry.get("source_term") or "").strip()
+                norm = normalize_term_key(src)
+                if not norm or norm not in pending:
+                    continue
+                raw_hv = str(entry.get("han_viet") or "").strip()
+                if has_cjk_or_kana_hangul(raw_hv):
+                    # Still invalid — keep in pending for next repair round
+                    pending[norm]["wrong_han_viet"] = raw_hv
+                    continue
+                clean_hv = format_han_viet_title_case(raw_hv)
+                meta = pending.pop(norm)
+                updates.append((clean_hv, int(meta["id"])))
+
+            if updates:
+                with db_session(db_path) as conn:
+                    for clean_hv, tid in updates:
+                        conn.execute(
+                            "UPDATE glossary_terms SET han_viet = ? WHERE id = ?",
+                            (clean_hv, tid),
+                        )
+                        if clean_hv:
+                            fixed_count += 1
+                        else:
+                            cleared_count += 1
+
+        # Any remaining terms that STILL had CJK after repair rounds -> strictly clear to ""
+        if pending:
+            with db_session(db_path) as conn:
+                for leftover in pending.values():
+                    conn.execute(
+                        "UPDATE glossary_terms SET han_viet = '' WHERE id = ?",
+                        (int(leftover["id"]),),
+                    )
+                    cleared_count += 1
+
+        done_so_far += len(chunk)
+        if progress_cb:
+            total_p = progress_total or len(bad_terms)
+            progress_cb(
+                progress_offset + done_so_far,
+                total_p,
+                f"Đang sửa Hán-Việt dính chữ Hán: {done_so_far}/{len(bad_terms)} từ...",
+            )
+
+    return {
+        "fixed_count": fixed_count,
+        "cleared_count": cleared_count,
+        "used_slots": used_slots,
+    }
 
 
 def _run_gemini_glossary_batches(
@@ -266,13 +475,17 @@ def _run_gemini_glossary_batches(
     model_override: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Shared batched Gemini translation + multi-round reconciliation for glossary terms."""
+    """Shared batched Gemini translation + multi-round reconciliation + Hán-Việt CJK guard."""
     batch_size = max(1, min(500, int(batch_size)))
     max_rounds = max(1, min(5, int(max_rounds)))
     active_pool = pool or gemini_pool
 
+    total_items = len(terms_to_translate)
     if not terms_to_translate:
+        if progress_cb:
+            progress_cb(0, 0, "Không có thuật ngữ nào cần dịch.")
         return {
             "series_id": series_id,
             "volume_id": volume_id,
@@ -285,6 +498,9 @@ def _run_gemini_glossary_batches(
             "used_slots": [],
         }
 
+    if progress_cb:
+        progress_cb(0, total_items, f"Đang dịch 0/{total_items} từ...")
+
     translated_count = 0
     missing_terms_all: list[str] = []
     used_slots: list[str] = []
@@ -292,16 +508,23 @@ def _run_gemini_glossary_batches(
     max_round_reached = 0
     status_guard = "AND status = 'new'" if only_status_new else ""
 
-    for offset in range(0, len(terms_to_translate), batch_size):
+    for offset in range(0, total_items, batch_size):
         batch = terms_to_translate[offset : offset + batch_size]
         batches_processed += 1
         pending: dict[str, dict[str, Any]] = {t["normalized_key"]: t for t in batch}
+        cjk_han_viet_retry: list[dict[str, Any]] = []
 
         for round_num in range(1, max_rounds + 1):
             if not pending:
                 break
             max_round_reached = max(max_round_reached, round_num)
             pending_list = list(pending.values())
+            if progress_cb:
+                progress_cb(
+                    translated_count,
+                    total_items,
+                    f"Đang dịch {translated_count}/{total_items} từ (lô {batches_processed}, vòng {round_num})...",
+                )
             prompt = _build_translation_prompt(
                 pending_list, source_lang, series_title, round_num
             )
@@ -337,11 +560,25 @@ def _run_gemini_glossary_batches(
                 if not vi_term:
                     continue
                 reading = str(entry.get("reading") or "").strip()
-                han_viet = str(entry.get("han_viet") or "").strip()
+                raw_han_viet = str(entry.get("han_viet") or "").strip()
                 english_meaning = str(entry.get("english_meaning") or "").strip()
                 term_type = _normalize_term_type(str(entry.get("term_type") or ""))
 
                 term_meta = pending.pop(norm)
+                if has_cjk_or_kana_hangul(raw_han_viet):
+                    # Reject CJK garbage immediately; queue for targeted Hán-Việt repair pass
+                    han_viet = ""
+                    cjk_han_viet_retry.append(
+                        {
+                            "id": int(term_meta["id"]),
+                            "source_term": str(term_meta["source_term"]),
+                            "vi_term": vi_term,
+                            "wrong_han_viet": raw_han_viet,
+                        }
+                    )
+                else:
+                    han_viet = format_han_viet_title_case(raw_han_viet)
+
                 matched_updates.append(
                     (
                         vi_term,
@@ -371,13 +608,48 @@ def _run_gemini_glossary_batches(
                         )
                         translated_count += cur.rowcount
 
+            if progress_cb:
+                progress_cb(
+                    translated_count,
+                    total_items,
+                    f"Đã dịch {translated_count}/{total_items} từ...",
+                )
+
+        # Auto-repair any entries whose han_viet contained CJK/Kana/Hangul
+        if cjk_han_viet_retry:
+            if progress_cb:
+                progress_cb(
+                    translated_count,
+                    total_items,
+                    f"Đang dịch bù Hán-Việt cho {len(cjk_han_viet_retry)} từ dính chữ Hán...",
+                )
+            repair_res = _repair_cjk_han_viet_terms(
+                cjk_han_viet_retry,
+                source_lang=source_lang,
+                series_title=series_title,
+                model_override=model_override,
+                max_repair_rounds=2,
+                pool=active_pool,
+                db_path=db_path,
+            )
+            for s in repair_res.get("used_slots", []):
+                if s not in used_slots:
+                    used_slots.append(s)
+
         for leftover in pending.values():
             missing_terms_all.append(str(leftover["source_term"]))
+
+    if progress_cb:
+        progress_cb(
+            total_items,
+            total_items,
+            f"Hoàn tất: đã dịch {translated_count}/{total_items} từ.",
+        )
 
     return {
         "series_id": series_id,
         "volume_id": volume_id,
-        "total_new_found": len(terms_to_translate),
+        "total_new_found": total_items,
         "translated_count": translated_count,
         "missing_count": len(missing_terms_all),
         "missing_terms": missing_terms_all[:50],
@@ -396,6 +668,7 @@ def translate_new_glossary_terms(
     model_override: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Translate only status='new' terms via Gemini Pool in 300-500 batches with up to 3 reconciliation rounds."""
     with db_session(db_path) as conn:
@@ -444,6 +717,7 @@ def translate_new_glossary_terms(
         model_override=model_override,
         pool=pool,
         db_path=db_path,
+        progress_cb=progress_cb,
     )
 
 
@@ -706,6 +980,7 @@ def translate_selected_glossary_terms(
     model_override: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Re-translate ONLY the explicitly selected (or filter-matched) terms via Gemini Pool."""
     with db_session(db_path) as conn:
@@ -755,7 +1030,123 @@ def translate_selected_glossary_terms(
         model_override=model_override,
         pool=pool,
         db_path=db_path,
+        progress_cb=progress_cb,
     )
+
+
+def fix_series_han_viet(
+    series_id: int,
+    *,
+    model_override: str | None = None,
+    pool: GeminiPool | None = None,
+    db_path: Path | str | None = None,
+    progress_cb: Callable[[int, int, str], None] | None = None,
+) -> dict[str, Any]:
+    """Scan all glossary terms of a series: Title-Case valid han_viet and AI-repair CJK/Hanja han_viet."""
+    with db_session(db_path) as conn:
+        series_row = conn.execute(
+            "SELECT id, title, source_lang FROM series WHERE id = ?",
+            (series_id,),
+        ).fetchone()
+        if series_row is None:
+            raise LookupError("Không tìm thấy bộ truyện.")
+
+        series_title = str(series_row["title"])
+        source_lang = str(series_row["source_lang"])
+        rows = conn.execute(
+            """
+            SELECT id, source_term, vi_term, han_viet
+            FROM glossary_terms
+            WHERE series_id = ? AND TRIM(COALESCE(han_viet, '')) != ''
+            ORDER BY id ASC
+            """,
+            (series_id,),
+        ).fetchall()
+
+    total_scanned = len(rows)
+    title_case_updates: list[tuple[str, int]] = []
+    cjk_bad_terms: list[dict[str, Any]] = []
+
+    for r in rows:
+        hv = str(r["han_viet"] or "").strip()
+        if not hv:
+            continue
+        if has_cjk_or_kana_hangul(hv):
+            cjk_bad_terms.append(
+                {
+                    "id": int(r["id"]),
+                    "source_term": str(r["source_term"]),
+                    "vi_term": str(r["vi_term"] or ""),
+                    "wrong_han_viet": hv,
+                }
+            )
+        else:
+            formatted = format_han_viet_title_case(hv)
+            if formatted != hv:
+                title_case_updates.append((formatted, int(r["id"])))
+
+    total_work = len(title_case_updates) + len(cjk_bad_terms)
+    if progress_cb:
+        progress_cb(
+            0,
+            total_work,
+            f"Đã quét {total_scanned} từ: {len(title_case_updates)} cần viết hoa, {len(cjk_bad_terms)} dính chữ Hán/Hanja...",
+        )
+
+    title_cased_count = 0
+    if title_case_updates:
+        with db_session(db_path) as conn:
+            for formatted, tid in title_case_updates:
+                cur = conn.execute(
+                    "UPDATE glossary_terms SET han_viet = ? WHERE id = ?",
+                    (formatted, tid),
+                )
+                title_cased_count += cur.rowcount
+
+    if progress_cb and title_cased_count > 0:
+        progress_cb(
+            title_cased_count,
+            total_work,
+            f"Đã viết hoa {title_cased_count} ô Hán-Việt...",
+        )
+
+    cjk_fixed_count = 0
+    cjk_cleared_count = 0
+    used_slots: list[str] = []
+    if cjk_bad_terms:
+        repair_res = _repair_cjk_han_viet_terms(
+            cjk_bad_terms,
+            source_lang=source_lang,
+            series_title=series_title,
+            model_override=model_override,
+            max_repair_rounds=2,
+            pool=pool,
+            db_path=db_path,
+            progress_cb=progress_cb,
+            progress_offset=title_cased_count,
+            progress_total=total_work,
+        )
+        cjk_fixed_count = int(repair_res["fixed_count"])
+        cjk_cleared_count = int(repair_res["cleared_count"])
+        used_slots = list(repair_res["used_slots"])
+
+    if progress_cb:
+        progress_cb(
+            total_work,
+            total_work,
+            f"Hoàn tất chuẩn hóa Hán-Việt: viết hoa {title_cased_count} từ, sửa {cjk_fixed_count} từ dính chữ Hán"
+            + (f", làm sạch {cjk_cleared_count} từ." if cjk_cleared_count else "."),
+        )
+
+    return {
+        "series_id": series_id,
+        "total_scanned": total_scanned,
+        "title_cased_count": title_cased_count,
+        "cjk_found_count": len(cjk_bad_terms),
+        "cjk_fixed_count": cjk_fixed_count,
+        "cjk_cleared_count": cjk_cleared_count,
+        "used_slots": used_slots,
+    }
 
 
 def list_glossary_terms(
@@ -1204,7 +1595,7 @@ def import_glossary_tabular(
 
             vi_term = _cell(row, "vi_term")
             reading = _cell(row, "reading")
-            han_viet = _cell(row, "han_viet")
+            han_viet = sanitize_han_viet_for_save(_cell(row, "han_viet"))
             english_meaning = _cell(row, "english_meaning")
             raw_type = _cell(row, "term_type")
             term_type = _normalize_term_type(raw_type)

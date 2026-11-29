@@ -174,6 +174,7 @@ class GeminiPool:
         self._clients: dict[str, Any] = {}
         self._session_disabled: dict[str, str] = {}
         self._rpm_windows: dict[str, deque[float]] = {}
+        self._in_flight: dict[str, int] = {}
 
     def _get_client(self, api_key: str) -> Any:
         with self._lock:
@@ -308,6 +309,8 @@ class GeminiPool:
         model_id: str,
         today: str,
         now: float,
+        *,
+        already_reserved: bool = False,
     ) -> None:
         conn.execute(
             """
@@ -328,9 +331,10 @@ class GeminiPool:
             """,
             (slot_id, key_name, model_id, today, now),
         )
-        with self._lock:
-            window = self._prune_rpm_window(slot_id, now)
-            window.append(now)
+        if not already_reserved:
+            with self._lock:
+                window = self._prune_rpm_window(slot_id, now)
+                window.append(now)
 
     def _record_slot_error(
         self,
@@ -469,9 +473,11 @@ class GeminiPool:
             if slot_id:
                 self._session_disabled.pop(slot_id, None)
                 self._rpm_windows.pop(slot_id, None)
+                self._in_flight.pop(slot_id, None)
             else:
                 self._session_disabled.clear()
                 self._rpm_windows.clear()
+                self._in_flight.clear()
 
         return affected
 
@@ -484,8 +490,8 @@ class GeminiPool:
         rpd_limit: int,
         now: float,
     ) -> list[dict[str, Any]]:
-        """Return active keys that are currently eligible for `model_id`, balanced by usage."""
-        candidates: list[tuple[tuple[int, float, int], dict[str, Any]]] = []
+        """Return active keys that are currently eligible for `model_id`, balanced by usage and in-flight load."""
+        candidates: list[tuple[tuple[int, int, float, int], dict[str, Any]]] = []
         with self._lock:
             for idx, key_info in enumerate(active_keys):
                 slot_id = make_slot_id(key_info["name"], model_id)
@@ -505,7 +511,8 @@ class GeminiPool:
                 if row["is_daily_exhausted"]:
                     continue
                 requests_today = int(row["requests_today"] or 0)
-                if requests_today >= rpd_limit:
+                in_flight = int(self._in_flight.get(slot_id, 0))
+                if requests_today + in_flight >= rpd_limit:
                     continue
                 cooldown_until = float(row["cooldown_until"] or 0.0)
                 if cooldown_until > now:
@@ -515,11 +522,54 @@ class GeminiPool:
                     continue
 
                 last_ts = float(row["last_request_ts"] or 0.0)
-                # Prefer least-used key today, then least-recently-used key, then DB order
-                candidates.append(((requests_today, last_ts, idx), key_info))
+                # Spread concurrent threads across least-busy keys first, then least-used today, then LRU
+                candidates.append(((in_flight, requests_today, last_ts, idx), key_info))
 
         candidates.sort(key=lambda item: item[0])
         return [item[1] for item in candidates]
+
+    def _reserve_next_slot(
+        self,
+        active_keys: list[dict[str, Any]],
+        target_models: list[str],
+        model_id: str,
+        rpm_limit: int,
+        rpd_limit: int,
+        tried_keys: set[str],
+    ) -> tuple[dict[str, Any], str] | None:
+        """Atomically select and reserve an eligible slot under self._lock to prevent multi-thread 429 bursts."""
+        with self._lock:
+            now = self._clock()
+            today = self._today_fn()
+            with db_session(self.db_path) as conn:
+                self._ensure_and_rollover_slots(conn, active_keys, target_models, today)
+                eligible_keys = self._select_ordered_keys_for_model(
+                    conn, active_keys, model_id, rpm_limit, rpd_limit, now
+                )
+                next_key = next(
+                    (k for k in eligible_keys if k["name"] not in tried_keys),
+                    None,
+                )
+                if next_key is None:
+                    return None
+
+                slot_id = make_slot_id(next_key["name"], model_id)
+                window = self._prune_rpm_window(slot_id, now)
+                window.append(now)
+                self._in_flight[slot_id] = self._in_flight.get(slot_id, 0) + 1
+                conn.execute(
+                    "UPDATE quota_slots SET last_request_ts = ? WHERE slot_id = ?",
+                    (now, slot_id),
+                )
+                return next_key, slot_id
+
+    def _release_in_flight(self, slot_id: str) -> None:
+        with self._lock:
+            cur = self._in_flight.get(slot_id, 0)
+            if cur <= 1:
+                self._in_flight.pop(slot_id, None)
+            else:
+                self._in_flight[slot_id] = cur - 1
 
     def generate_content(
         self,
@@ -581,25 +631,20 @@ class GeminiPool:
                     tried_keys_this_model.clear()
 
                 while True:
-                    now = self._clock()
-                    today = self._today_fn()
-                    with db_session(self.db_path) as conn:
-                        self._ensure_and_rollover_slots(conn, active_keys, target_models, today)
-                        eligible_keys = self._select_ordered_keys_for_model(
-                            conn, active_keys, model_id, rpm_limit, rpd_limit, now
-                        )
-
-                    # Filter out keys already tried in this round for this model
-                    next_key = next(
-                        (k for k in eligible_keys if k["name"] not in tried_keys_this_model),
-                        None,
+                    reserved = self._reserve_next_slot(
+                        active_keys,
+                        target_models,
+                        model_id,
+                        rpm_limit,
+                        rpd_limit,
+                        tried_keys_this_model,
                     )
-                    if next_key is None:
+                    if reserved is None:
                         break
 
+                    next_key, slot_id = reserved
                     key_name = next_key["name"]
                     tried_keys_this_model.add(key_name)
-                    slot_id = make_slot_id(key_name, model_id)
                     attempts += 1
 
                     try:
@@ -619,7 +664,13 @@ class GeminiPool:
                         success_today = self._today_fn()
                         with db_session(self.db_path) as conn:
                             self._record_success(
-                                conn, slot_id, key_name, model_id, success_today, success_now
+                                conn,
+                                slot_id,
+                                key_name,
+                                model_id,
+                                success_today,
+                                success_now,
+                                already_reserved=True,
                             )
 
                         return PoolResponse(
@@ -696,6 +747,8 @@ class GeminiPool:
                         with db_session(self.db_path) as conn:
                             self._record_slot_error(conn, slot_id, last_error=msg)
                         raise
+                    finally:
+                        self._release_in_flight(slot_id)
 
         summary = "; ".join(errors[-6:]) if errors else "Tất cả slot đều đang cooldown hoặc đã hết quota."
         raise NoAvailableSlotsError(f"Không còn slot Gemini khả dụng. Chi tiết: {summary}")
