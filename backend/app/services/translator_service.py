@@ -730,8 +730,9 @@ def translate_single_chapter(
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     log_cb: Callable[[str, str], None] | None = None,
+    cancel_event: threading.Event | None = None,
 ) -> dict[str, Any]:
-    """Translate one chapter synchronously with quality ratio guard (<0.3) and automatic <FICTION_CONTEXT> retry."""
+    """Translate one chapter synchronously with quality ratio guard (<0.3), <FICTION_CONTEXT> retry, and hard-cancel support."""
     opts = options or TranslationOptions()
     active_pool = pool or gemini_pool
 
@@ -739,15 +740,55 @@ def translate_single_chapter(
         if log_cb:
             log_cb(level, message)
 
+    def _is_cancelled() -> bool:
+        return bool(cancel_event is not None and cancel_event.is_set())
+
+    def _abort_chapter(ch_idx: int, prev_status: str) -> dict[str, Any]:
+        restore_st = prev_status if prev_status in ("completed", "summarized", "pending", "failed", "blocked") else "pending"
+        with db_session(db_path) as conn:
+            conn.execute(
+                """
+                UPDATE chapters
+                SET status = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (restore_st, chapter_id),
+            )
+        _log("warn", f"[Chương {ch_idx}] Đã hủy ngay theo yêu cầu Dừng ngay (không chạy thêm retry).")
+        return {
+            "chapter_id": chapter_id,
+            "chapter_index": ch_idx,
+            "status": restore_st,
+            "used_slot": None,
+            "char_ratio": 0.0,
+            "retried_with_fiction_context": False,
+            "error_message": "Đã dừng ngay theo yêu cầu người dùng.",
+        }
+
+    with db_session(db_path) as conn:
+        st_row = conn.execute(
+            "SELECT chapter_index, status FROM chapters WHERE id = ?", (chapter_id,)
+        ).fetchone()
+        if st_row is None:
+            raise LookupError("Không tìm thấy chương.")
+        prev_chapter_status = str(st_row["status"] or "pending")
+        quick_ch_idx = int(st_row["chapter_index"])
+
+    if _is_cancelled():
+        return _abort_chapter(quick_ch_idx, prev_chapter_status)
+
     if opts.pre_mask:
         pre_res = apply_masks_to_chapter(chapter_id, save_to_db=False, db_path=db_path)
         if pre_res.get("applied_count", 0) > 0:
             _log(
                 "info",
-                f"[Chương {chapter_id}] Pre-mask tự động thay thế {pre_res['applied_count']} cụm từ nhạy cảm (raw_text gốc giữ nguyên).",
+                f"[Chương {quick_ch_idx}] Tự che từ nhạy cảm: đã thay thế {pre_res['applied_count']} cụm từ (bản gốc giữ nguyên).",
             )
 
     ctx = _load_chapter_context(chapter_id, db_path=db_path)
+    if _is_cancelled():
+        return _abort_chapter(ctx.chapter_index, prev_chapter_status)
+
     effective_mode = opts.mode or ctx.series_mode
     strategy = get_translation_strategy(effective_mode)
 
@@ -764,7 +805,7 @@ def translate_single_chapter(
     _log(
         "info",
         f"[Chương {ctx.chapter_index}] Bắt đầu dịch (chế độ={effective_mode}, temp={opts.temperature}"
-        f"{', Mature/R19 BLOCK_NONE' if opts.mature_mode else ''}"
+        f"{', Chế độ 18+' if opts.mature_mode else ''}"
         f"{', đang dùng bản đã che từ nhạy cảm' if ctx.using_masked_text else ''})...",
     )
 
@@ -775,6 +816,8 @@ def translate_single_chapter(
     override_models = [opts.model_override] if opts.model_override and opts.model_override.strip() else None
 
     for attempt in (1, 2):
+        if _is_cancelled():
+            return _abort_chapter(ctx.chapter_index, prev_chapter_status)
         fiction_retry = attempt == 2
         if fiction_retry:
             _log(
@@ -793,6 +836,8 @@ def translate_single_chapter(
                 task_type="translate_main",
                 models=override_models,
             )
+            if _is_cancelled():
+                return _abort_chapter(ctx.chapter_index, prev_chapter_status)
             translated = (resp.text or "").strip()
             if ctx.protected_images and translated:
                 translated, dropped_imgs = restore_image_markers(
@@ -934,6 +979,7 @@ class VolumeJobState:
     temperature: float = 0.7
     logs: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=250))
     stop_event: threading.Event = field(default_factory=threading.Event)
+    hard_stop_event: threading.Event = field(default_factory=threading.Event)
     resume_event: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
     subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = field(
@@ -1045,6 +1091,7 @@ class TranslationJobManager:
             if job.thread is not None and job.thread.is_alive():
                 raise RuntimeError("Tập này đang có tiến trình dịch chạy nền. Hãy tạm dừng hoặc dừng trước.")
             job.stop_event.clear()
+            job.hard_stop_event.clear()
             job.resume_event.set()
             job.state = "running"
             job.total_targets = len(target_ids)
@@ -1103,7 +1150,10 @@ class TranslationJobManager:
                     pool=pool,
                     db_path=db_path,
                     log_cb=lambda lvl, msg: self._emit_log(job, lvl, msg),
+                    cancel_event=job.hard_stop_event,
                 )
+                if job.hard_stop_event.is_set():
+                    break
                 with self._lock:
                     job.done_in_run += 1
                     job.current_chapter_index = res["chapter_index"]
@@ -1178,15 +1228,29 @@ class TranslationJobManager:
                 self._emit(job, "job_status", {"state": "running"})
         return self.get_status(volume_id)
 
-    def stop_job(self, volume_id: int) -> dict[str, Any]:
+    def stop_job(self, volume_id: int, *, force: bool = False) -> dict[str, Any]:
         job = self._get_or_create_job(volume_id)
         with self._lock:
             if job.thread is not None and job.thread.is_alive():
-                job.state = "stopping"
                 job.stop_event.set()
                 job.resume_event.set()
-                self._emit_log(job, "warn", "Đang dừng tiến trình dịch...")
-                self._emit(job, "job_status", {"state": "stopping"})
+                if force:
+                    job.hard_stop_event.set()
+                    job.state = "stopped"
+                    self._emit_log(
+                        job,
+                        "warn",
+                        "Đã gửi lệnh Dừng ngay — hủy lập tức phiên dịch, không chạy thêm bước hay retry nào.",
+                    )
+                    self._emit(job, "job_status", {"state": "stopped"})
+                else:
+                    job.state = "stopping"
+                    self._emit_log(
+                        job,
+                        "warn",
+                        "Đã gửi lệnh Dừng sau chương này — sẽ hoàn tất và lưu chương hiện tại rồi dừng an toàn.",
+                    )
+                    self._emit(job, "job_status", {"state": "stopping"})
             else:
                 job.state = "stopped"
         return self.get_status(volume_id)

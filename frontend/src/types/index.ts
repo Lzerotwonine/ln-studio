@@ -32,20 +32,30 @@ export interface Series {
   source_lang: SourceLang
   translation_mode: TranslationMode
   system_prompt: string
+  role_prompt: string
+  task_prompt: string
+  style_prompt: string
   master_prompt_file: string
   hybrid_config: HybridConfig
   hybrid_config_json: string
   created_at: string
   volume_count: number
+  total_chapters: number
+  completed_chapters: number
+  approved_glossary_count: number
+  pending_relationships_count: number
 }
 
 export interface SeriesPayload {
   title: string
   source_lang: SourceLang
   translation_mode: TranslationMode
-  system_prompt: string
-  master_prompt_file: string
-  hybrid_config: HybridConfig
+  system_prompt?: string
+  role_prompt?: string
+  task_prompt?: string
+  style_prompt?: string
+  master_prompt_file?: string
+  hybrid_config?: HybridConfig
 }
 
 export interface Volume {
@@ -59,6 +69,9 @@ export interface Volume {
   rtas_drift: string
   status: VolumeStatus
   created_at: string
+  total_chapters: number
+  completed_chapters: number
+  glossary_count: number
 }
 
 export interface VolumePayload {
@@ -131,13 +144,53 @@ export interface PromptPreset {
   source_lang: PresetSourceLang
   mode: TranslationMode
   content: string
+  role_prompt: string
+  task_prompt: string
+  style_prompt: string
 }
 
 export interface PromptPresetPayload {
   name: string
   source_lang: PresetSourceLang
   mode: TranslationMode
-  content: string
+  content?: string
+  role_prompt?: string
+  task_prompt?: string
+  style_prompt?: string
+}
+
+export interface RecommendedModelItem {
+  id: string
+  label: string
+  tier: 'flagship' | 'balanced' | 'lite' | 'auto'
+}
+
+export const RECOMMENDED_MODELS: RecommendedModelItem[] = [
+  { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen', tier: 'flagship' },
+  { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash', tier: 'balanced' },
+  { id: 'gemini-3.6-flash', label: 'Gemini 3.6 Flash', tier: 'balanced' },
+  { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash-Lite', tier: 'lite' },
+  { id: 'gemini-3.1-flash-lite', label: 'Gemini 3.1 Flash Lite', tier: 'lite' },
+  { id: 'gemini-3-flash', label: 'Gemini 3 Flash', tier: 'balanced' },
+  {
+    id: 'gemini-flash-latest',
+    label: 'Gemini Flash (Tự động mới nhất)',
+    tier: 'auto',
+  },
+  {
+    id: 'gemini-flash-lite-latest',
+    label: 'Gemini Flash-Lite (Tự động mới nhất)',
+    tier: 'auto',
+  },
+]
+
+export const RECOMMENDED_MODEL_IDS: string[] = RECOMMENDED_MODELS.map(
+  (m) => m.id,
+)
+
+export function formatModelOptionLabel(modelId: string): string {
+  const found = RECOMMENDED_MODELS.find((m) => m.id === modelId)
+  return found ? `${found.label} · ${found.id}` : modelId
 }
 
 export interface HealthInfo {

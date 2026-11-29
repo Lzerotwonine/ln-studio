@@ -3,17 +3,31 @@ import {
   BookMarked,
   BookOpen,
   CheckCheck,
-  Cpu,
-  FileCode2,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Compass,
   FileStack,
   HelpCircle,
-  Image as ImageIcon,
+  Info,
   Languages,
-  Palette,
-  ShieldAlert,
+  Layers,
+  Lightbulb,
+  ListTree,
+  Search,
+  Settings,
+  Sparkles,
   Users,
+  X,
 } from 'lucide-react'
-import { GLOSSARY_OF_TERMS } from '../data/guides'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import {
+  CONTEXT_ARCHITECTURE_GUIDE,
+  GLOSSARY_OF_TERMS,
+  LANGUAGE_STYLE_GUIDES,
+  TAB_GUIDES,
+  TRANSLATION_MODES_COMPARISON,
+} from '../data/guides'
 import type { NavSection } from '../types'
 
 interface GuidePageProps {
@@ -26,237 +40,843 @@ const WORKFLOW_STEPS: Array<{
   title: string
   icon: typeof BookOpen
   summary: string
-  details: string[]
 }> = [
   {
     step: '01',
     section: 'dashboard',
     title: 'Quản lý truyện',
     icon: BookOpen,
-    summary: 'Tạo bộ truyện mới, chọn ngôn ngữ nguồn, phong cách dịch và thêm các tập hoặc quyển.',
-    details: [
-      'Hỗ trợ truyện tiếng Nhật, tiếng Trung và tiếng Hàn với nhãn tập đặt tự do theo nhu cầu.',
-      'Chọn sẵn Mẫu lệnh dịch phù hợp từng thể loại hoặc tự viết hướng dẫn văn phong riêng.',
-    ],
+    summary:
+      'Tạo bộ truyện, chọn ngôn ngữ gốc, tổ chức danh sách tập/quyển và theo dõi tiến độ tổng thể.',
   },
   {
     step: '02',
     section: 'chapters',
     title: 'Kho chương',
     icon: FileStack,
-    summary: 'Nhập tệp sách EPUB, TXT hoặc Word và sắp xếp lại danh sách chương trước khi dịch.',
-    details: [
-      'Với tệp EPUB, hệ thống tự động ưu tiên tên chương từ mục lục, trích xuất ảnh bìa và lưu ảnh minh họa gọn sạch.',
-      'Hỗ trợ dán thêm chương mới, đổi tên trực tiếp, tách chương dài tại vị trí con trỏ, gộp hai chương kề nhau hoặc xóa lẻ.',
-    ],
+    summary:
+      'Nhập tệp EPUB, TXT hoặc Word, giữ sạch ảnh minh họa, đổi tên, tách hoặc gộp chương trước khi dịch.',
   },
   {
     step: '03',
     section: 'glossary',
-    title: 'Kho thuật ngữ',
+    title: 'Thuật ngữ',
     icon: BookMarked,
-    summary: 'Đếm từ tự động, dịch hàng loạt bằng AI và giữ đồng nhất tên riêng xuyên suốt nhiều tập.',
-    details: [
-      'Lọc riêng thuật ngữ xuất hiện trong từng tập hoặc xem toàn bộ truyện, hỗ trợ danh sách hàng nghìn từ mượt mà.',
-      'Hỗ trợ nhập kho cũ từ bảng tính TSV/CSV có xem trước 3 dòng mẫu và xác nhận đúng cột Hán-Việt, Nghĩa tiếng Anh.',
-    ],
+    summary:
+      'Đếm từ theo đúng từng tập, dịch AI hàng loạt, nhập/xuất TSV/CSV có xem trước và chốt chuẩn tên riêng.',
   },
   {
     step: '04',
     section: 'characters',
     title: 'Nhân vật và Xưng hô',
     icon: Users,
-    summary: 'Phân tích từng chương rồi tổng hợp cả tập để khóa chặt cách xưng hô hai chiều giữa các nhân vật.',
-    details: [
-      'Tự động giữ lại toàn bộ cặp xưng hô đã khóa từ các tập trước và cảnh báo các cặp mới thiếu chiều ngược.',
-      'Đọc ngay trích dẫn câu thoại gốc để duyệt và khóa cặp đại từ chính xác.',
-    ],
+    summary:
+      'Phân tích từng chương và tổng hợp cả tập để khóa chặt cặp xưng hô hai chiều xuyên suốt nhiều tập.',
   },
   {
     step: '05',
     section: 'translate',
     title: 'Dịch thuật',
     icon: Languages,
-    summary: 'Dịch tự động nhiều chương qua API hoặc dùng chế độ Dịch qua Web với Gemini Web và Google AI Studio.',
-    details: [
-      'Hỗ trợ Tự che từ nhạy cảm trước khi gửi AI (bản gốc vẫn giữ nguyên) và Chế độ 18+ cho nội dung trưởng thành.',
-      'Tự động bảo vệ vị trí ảnh minh họa trong lúc dịch và khôi phục chính xác khi lưu kết quả.',
-    ],
+    summary:
+      'Chỉnh Prompt mẫu 3 phần, dịch hàng loạt qua API (có 2 nút dừng an toàn) hoặc sao chép gói sang Dịch qua Web.',
   },
   {
     step: '06',
     section: 'proofread',
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
-    summary: 'Đối chiếu Bản gốc – Bản dịch tiếng Việt, xem trước định dạng kèm ảnh và xuất Word hoặc EPUB.',
-    details: [
-      'Cột Bản gốc có chế độ Bản đọc giống sách điện tử, giữ phiên âm trên đầu chữ và tô sáng thuật ngữ khi rê chuột.',
-      'Hỗ trợ in đậm, in nghiêng, đổi kiểu dấu ngoặc, tìm thay thế toàn tập và tự động nhúng ảnh thật vào tệp Word / EPUB.',
-    ],
+    summary:
+      'Đối chiếu Bản đọc – Bản dịch, xem trước Markdown kèm ảnh và xuất tệp Word / EPUB hoàn chỉnh.',
   },
 ]
 
-export function GuidePage({ onNavigate }: GuidePageProps) {
+const DETAILED_TAB_ORDER: Array<{
+  id: NavSection
+  icon: typeof BookOpen
+}> = [
+  { id: 'dashboard', icon: BookOpen },
+  { id: 'chapters', icon: FileStack },
+  { id: 'glossary', icon: BookMarked },
+  { id: 'characters', icon: Users },
+  { id: 'translate', icon: Languages },
+  { id: 'proofread', icon: CheckCheck },
+  { id: 'settings', icon: Settings },
+]
+
+interface TocEntry {
+  id: string
+  label: string
+  indent?: boolean
+}
+
+function normalizeForMatch(text: string): string {
+  return text
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+}
+
+function escapeRegex(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+function HighlightText({ text, query }: { text: string; query: string }) {
+  const trimmed = query.trim()
+  if (!trimmed) return <>{text}</>
+  const regex = new RegExp(`(${escapeRegex(trimmed)})`, 'gi')
+  const parts = text.split(regex)
+  if (parts.length <= 1) return <>{text}</>
   return (
-    <div className="max-w-5xl mx-auto p-4 sm:p-6 space-y-8">
-      <div className="space-y-1.5">
-        <div className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-          Cẩm nang sử dụng LN-Studio
-        </div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-          Hướng dẫn quy trình dịch truyện
-        </h2>
-        <p className="text-sm text-slate-500 dark:text-zinc-400">
-          Quy trình 6 bước khép kín từ nhập sách gốc đến xuất bản tệp Word và
-          EPUB sạch đẹp, giữ đồng nhất thuật ngữ và xưng hô qua nhiều tập.
-        </p>
-      </div>
+    <>
+      {parts.map((part, idx) =>
+        part.toLowerCase() === trimmed.toLowerCase() ? (
+          <mark
+            key={idx}
+            className="px-0.5 rounded bg-amber-200/90 dark:bg-amber-400/30 text-slate-900 dark:text-amber-100"
+          >
+            {part}
+          </mark>
+        ) : (
+          <Fragment key={idx}>{part}</Fragment>
+        ),
+      )}
+    </>
+  )
+}
 
-      {/* 6-step workflow cards */}
-      <div className="space-y-3">
-        {WORKFLOW_STEPS.map((item) => {
-          const Icon = item.icon
-          return (
-            <div
-              key={item.step}
-              className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-xs flex flex-col sm:flex-row sm:items-start justify-between gap-4"
-            >
-              <div className="flex items-start gap-4">
-                <div className="w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-                  <Icon className="w-5 h-5" />
-                </div>
-                <div className="space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
-                      BƯỚC {item.step}
-                    </span>
-                    <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
-                      {item.title}
-                    </h3>
-                  </div>
-                  <p className="text-sm text-slate-600 dark:text-zinc-300">
-                    {item.summary}
-                  </p>
-                  <ul className="list-disc pl-4 space-y-1 text-xs text-slate-500 dark:text-zinc-400">
-                    {item.details.map((d, idx) => (
-                      <li key={idx}>{d}</li>
-                    ))}
-                  </ul>
-                </div>
-              </div>
+export function GuidePage({ onNavigate }: GuidePageProps) {
+  const [searchQuery, setSearchQuery] = useState('')
+  const [activeTocId, setActiveTocId] = useState<string>('guide-workflow')
+  const [mobileTocOpen, setMobileTocOpen] = useState(false)
 
-              <button
-                type="button"
-                onClick={() => onNavigate(item.section)}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 shrink-0 cursor-pointer self-start"
-              >
-                Mở mục này
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
+  const qNorm = normalizeForMatch(searchQuery.trim())
+  const matches = (...fields: string[]) => {
+    if (!qNorm) return true
+    return fields.some((f) => normalizeForMatch(f).includes(qNorm))
+  }
+
+  const filteredWorkflow = useMemo(
+    () =>
+      WORKFLOW_STEPS.filter((item) =>
+        matches(item.title, item.summary, item.step),
+      ),
+    [qNorm],
+  )
+
+  const filteredModes = useMemo(
+    () =>
+      TRANSLATION_MODES_COMPARISON.filter((row) =>
+        matches(
+          row.mode,
+          row.sourceRule,
+          row.contextIncluded,
+          row.bestFor,
+          row.recommendedLang,
+          row.tokenCost,
+          'LN-VN-Translator thangdam97 master_prompt_vn.xml',
+        ),
+      ),
+    [qNorm],
+  )
+
+  const filteredContextLayers = useMemo(
+    () =>
+      CONTEXT_ARCHITECTURE_GUIDE.filter((layer) =>
+        matches(layer.title, layer.scope, layer.summary, ...layer.items),
+      ),
+    [qNorm],
+  )
+
+  const filteredLangStyles = useMemo(
+    () =>
+      LANGUAGE_STYLE_GUIDES.filter((item) =>
+        matches(item.lang, item.recommendedMode, ...item.tips),
+      ),
+    [qNorm],
+  )
+
+  const filteredTabs = useMemo(
+    () =>
+      DETAILED_TAB_ORDER.filter(({ id }) => {
+        const g = TAB_GUIDES[id]
+        return matches(
+          g.title,
+          g.subtitle,
+          ...g.steps.flatMap((s) => [s.title, s.desc]),
+          ...g.details.flatMap((d) => [d.heading, ...d.points]),
+          ...g.tips,
+        )
+      }),
+    [qNorm],
+  )
+
+  const filteredTerms = useMemo(
+    () =>
+      GLOSSARY_OF_TERMS.filter((t) => matches(t.term, t.meaning, t.detail)),
+    [qNorm],
+  )
+
+  const tocEntries = useMemo<TocEntry[]>(() => {
+    const list: TocEntry[] = []
+    if (filteredWorkflow.length > 0) {
+      list.push({ id: 'guide-workflow', label: 'Quy trình 6 bước' })
+    }
+    if (filteredModes.length > 0) {
+      list.push({ id: 'guide-modes', label: 'So sánh 3 chế độ dịch' })
+    }
+    if (filteredContextLayers.length > 0 || filteredLangStyles.length > 0) {
+      list.push({
+        id: 'guide-context',
+        label: 'Ngữ cảnh & Văn phong Nhật/Trung/Hàn',
+      })
+    }
+    if (filteredTabs.length > 0) {
+      list.push({ id: 'guide-tabs', label: 'Chi tiết từng màn hình' })
+      for (const item of filteredTabs) {
+        list.push({
+          id: `guide-tab-${item.id}`,
+          label: TAB_GUIDES[item.id].title,
+          indent: true,
+        })
+      }
+    }
+    if (filteredTerms.length > 0) {
+      list.push({
+        id: 'guide-glossary',
+        label: 'Thuật ngữ & Phím tắt',
+      })
+    }
+    return list
+  }, [
+    filteredWorkflow.length,
+    filteredModes.length,
+    filteredContextLayers.length,
+    filteredLangStyles.length,
+    filteredTabs,
+    filteredTerms.length,
+  ])
+
+  // Scroll-spy for Dynamic TOC
+  useEffect(() => {
+    if (tocEntries.length === 0) return
+    const ids = tocEntries.map((e) => e.id)
+    const elements = ids
+      .map((id) => document.getElementById(id))
+      .filter((el): el is HTMLElement => Boolean(el))
+    if (elements.length === 0) return
+
+    const scrollRoot = elements[0].closest('main')
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const visible = entries
+          .filter((e) => e.isIntersecting)
+          .sort(
+            (a, b) => a.boundingClientRect.top - b.boundingClientRect.top,
           )
-        })}
-      </div>
+        if (visible.length > 0 && visible[0].target.id) {
+          setActiveTocId(visible[0].target.id)
+        }
+      },
+      {
+        root: scrollRoot ?? null,
+        rootMargin: '-12% 0px -70% 0px',
+        threshold: 0.05,
+      },
+    )
 
-      {/* Feature Highlights Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-zinc-100">
-            <Palette className="w-4 h-4 text-amber-500" />
-            Tùy biến Giao diện hiển thị
-          </div>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-            Vào <strong>Cài đặt → Giao diện hiển thị</strong> để chọn màu nền
-            Giấy vàng dịu mắt, Xám dịu, Tối hoặc Đêm sâu, cùng phông chữ, cỡ chữ
-            và mật độ hiển thị thoải mái cho cả máy tính lẫn điện thoại.
-          </p>
-        </div>
+    elements.forEach((el) => observer.observe(el))
+    return () => observer.disconnect()
+  }, [tocEntries])
 
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-zinc-100">
-            <Cpu className="w-4 h-4 text-indigo-500" />
-            Phân bổ Model theo từng tác vụ
-          </div>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-            Vào <strong>Cài đặt → Model ưu tiên</strong> để tải danh sách Model
-            khả dụng từ API, thử gọi trực tiếp và phân bổ Model nhẹ cho tác vụ
-            phụ, dành Model mạnh cho phần dịch chính văn.
-          </p>
-        </div>
+  const scrollToAnchor = (id: string) => {
+    const el = document.getElementById(id)
+    if (!el) return
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    setActiveTocId(id)
+    setMobileTocOpen(false)
+  }
 
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-zinc-100">
-            <ShieldAlert className="w-4 h-4 text-rose-500" />
-            Kho từ nhạy cảm và Chế độ 18+
-          </div>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-            Vào <strong>Cài đặt → Kho từ nhạy cảm</strong> để nạp sẵn bộ từ mẫu
-            tiếng Nhật hoặc dán hàng loạt cặp{' '}
-            <code>từ gốc = từ thay thế</code>. Kết hợp Tự che từ nhạy cảm và Chế
-            độ 18+ để giảm tối đa lỗi bị bộ lọc chặn.
-          </p>
-        </div>
+  const totalResultCount =
+    filteredWorkflow.length +
+    filteredModes.length +
+    filteredContextLayers.length +
+    filteredLangStyles.length +
+    filteredTabs.length +
+    filteredTerms.length
 
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
-          <div className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-zinc-100">
-            <FileCode2 className="w-4 h-4 text-emerald-500" />
-            Tài liệu tham chiếu và Ảnh minh họa
-          </div>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 leading-relaxed">
-            Quản lý các tệp quy tắc dịch trong{' '}
-            <strong>Cài đặt → Tài liệu tham chiếu</strong>. Ảnh minh họa từ sách
-            EPUB được lưu sạch dạng <code>images/...</code> và tự động nhúng lại
-            khi xuất Word hoặc EPUB.
-          </p>
-        </div>
-      </div>
-
-      {/* Glossary of Terms & Shortcuts */}
-      <section className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-4 shadow-xs">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
-            <HelpCircle className="w-5 h-5" />
-          </div>
-          <div>
-            <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
-              Giải thích thuật ngữ và Phím tắt
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-zinc-400">
-              Giải nghĩa nhanh các tên tệp kỹ thuật, khái niệm AI thường gặp và
-              phím tắt thao tác nhanh trong ứng dụng.
-            </p>
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {GLOSSARY_OF_TERMS.map((entry) => (
-            <div
-              key={entry.term}
-              className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-4 space-y-1"
-            >
-              <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                {entry.term}
+  return (
+    <div className="max-w-7xl mx-auto p-4 sm:p-6">
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
+        {/* Main Guide Content Column */}
+        <div className="xl:col-span-9 space-y-8 min-w-0">
+          {/* Header & Live Search */}
+          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 shadow-xs space-y-4">
+            <div className="space-y-1.5">
+              <div className="text-xs font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                Cẩm nang sử dụng LN-Studio
               </div>
-              <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
-                {entry.meaning}
-              </div>
-              <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
-                {entry.detail}
+              <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
+                Hướng dẫn sử dụng đầy đủ
+              </h2>
+              <p className="text-sm text-slate-500 dark:text-zinc-400 leading-relaxed">
+                Quy trình dịch truyện 6 bước, bảng so sánh 3 chế độ dịch, cơ chế
+                giữ ngữ cảnh và hướng dẫn chi tiết từng màn hình.
               </p>
             </div>
-          ))}
+
+            {/* Live Search Bar */}
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                aria-label="Tìm kiếm trong hướng dẫn"
+                placeholder="Tìm nhanh hướng dẫn (VD: Hán-Việt, Dừng ngay, EPUB, 18+, LN-VN-Translator, TSV...)"
+                className="w-full pl-10 pr-24 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              />
+              {searchQuery && (
+                <div className="absolute right-2.5 top-1/2 -translate-y-1/2 flex items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                    {totalResultCount} mục
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSearchQuery('')}
+                    aria-label="Xóa từ khóa tìm kiếm"
+                    className="p-1 rounded-md text-slate-400 hover:bg-slate-200/70 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Mobile/Tablet Collapsible Quick TOC */}
+            {tocEntries.length > 0 && (
+              <div className="xl:hidden pt-1">
+                <button
+                  type="button"
+                  onClick={() => setMobileTocOpen((o) => !o)}
+                  className="w-full flex items-center justify-between px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-700 dark:text-zinc-200 cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <ListTree className="w-4 h-4 text-indigo-500" />
+                    Mục lục nhanh ({tocEntries.length} mục)
+                  </span>
+                  {mobileTocOpen ? (
+                    <ChevronDown className="w-4 h-4" />
+                  ) : (
+                    <ChevronRight className="w-4 h-4" />
+                  )}
+                </button>
+                {mobileTocOpen && (
+                  <div className="mt-2 p-2 rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap gap-1.5">
+                    {tocEntries.map((item) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => scrollToAnchor(item.id)}
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-medium cursor-pointer ${
+                          activeTocId === item.id
+                            ? 'bg-indigo-600 text-white'
+                            : 'bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {item.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {totalResultCount === 0 && (
+            <div className="rounded-2xl border border-dashed border-slate-300 dark:border-zinc-700 bg-white/70 dark:bg-zinc-900/50 p-10 text-center space-y-2">
+              <p className="text-sm font-semibold text-slate-700 dark:text-zinc-200">
+                Không tìm thấy mục hướng dẫn nào khớp &ldquo;{searchQuery}&rdquo;
+              </p>
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                Xóa bộ lọc để xem toàn bộ hướng dẫn
+              </button>
+            </div>
+          )}
+
+          {/* SECTION 1: 6-STEP WORKFLOW */}
+          {filteredWorkflow.length > 0 && (
+            <section id="guide-workflow" className="scroll-mt-6 space-y-3">
+              <div className="flex items-center gap-2">
+                <Compass className="w-5 h-5 text-indigo-500" />
+                <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                  Quy trình dịch truyện 6 bước
+                </h3>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {filteredWorkflow.map((item) => {
+                  const Icon = item.icon
+                  return (
+                    <div
+                      key={item.step}
+                      className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 shadow-xs flex flex-col justify-between gap-3"
+                    >
+                      <div className="flex items-start gap-3">
+                        <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                          <Icon className="w-5 h-5" />
+                        </div>
+                        <div className="space-y-1 min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                              BƯỚC {item.step}
+                            </span>
+                            <h4 className="font-bold text-sm text-slate-900 dark:text-zinc-100 truncate">
+                              <HighlightText
+                                text={item.title}
+                                query={searchQuery}
+                              />
+                            </h4>
+                          </div>
+                          <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                            <HighlightText
+                              text={item.summary}
+                              query={searchQuery}
+                            />
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between pt-1 border-t border-slate-100 dark:border-zinc-800">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            scrollToAnchor(`guide-tab-${item.section}`)
+                          }
+                          className="text-[11px] font-medium text-slate-500 dark:text-zinc-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-pointer"
+                        >
+                          Xem chi tiết ↓
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(item.section)}
+                          className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+                        >
+                          Mở mục này
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 2: 3-MODE COMPARISON TABLE & ATTRIBUTION */}
+          {filteredModes.length > 0 && (
+            <section
+              id="guide-modes"
+              className="scroll-mt-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 shadow-xs space-y-4"
+            >
+              <div className="flex items-center gap-2">
+                <Sparkles className="w-5 h-5 text-indigo-500" />
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                    Bảng so sánh 3 chế độ dịch
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Chọn đúng chế độ ngay từ đầu giúp bản dịch vừa đúng văn
+                    phong thể loại vừa tiết kiệm hạn mức API.
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-zinc-950/70 text-[11px] uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold">Chế độ</th>
+                      <th className="px-3.5 py-2.5 font-semibold">
+                        Nguồn quy tắc / Lệnh dịch
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold">
+                        Ngữ cảnh gửi kèm
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold">
+                        Khuyên dùng cho
+                      </th>
+                      <th className="px-3.5 py-2.5 font-semibold">
+                        Mức token
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {filteredModes.map((row) => (
+                      <tr
+                        key={row.mode}
+                        className="align-top bg-white dark:bg-zinc-900"
+                      >
+                        <td className="px-3.5 py-3 font-bold text-slate-900 dark:text-zinc-100 whitespace-nowrap">
+                          <HighlightText text={row.mode} query={searchQuery} />
+                        </td>
+                        <td className="px-3.5 py-3 text-slate-600 dark:text-zinc-300 leading-relaxed">
+                          <HighlightText
+                            text={row.sourceRule}
+                            query={searchQuery}
+                          />
+                        </td>
+                        <td className="px-3.5 py-3 text-slate-600 dark:text-zinc-400 leading-relaxed">
+                          <HighlightText
+                            text={row.contextIncluded}
+                            query={searchQuery}
+                          />
+                        </td>
+                        <td className="px-3.5 py-3 text-slate-700 dark:text-zinc-200 leading-relaxed">
+                          <div className="font-semibold text-indigo-700 dark:text-indigo-300 mb-0.5">
+                            <HighlightText
+                              text={row.recommendedLang}
+                              query={searchQuery}
+                            />
+                          </div>
+                          <HighlightText
+                            text={row.bestFor}
+                            query={searchQuery}
+                          />
+                        </td>
+                        <td className="px-3.5 py-3 text-slate-600 dark:text-zinc-400 whitespace-nowrap">
+                          <HighlightText
+                            text={row.tokenCost}
+                            query={searchQuery}
+                          />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
+                <strong>Ghi công nguồn quy tắc chuẩn:</strong> Chế độ{' '}
+                <strong>Chuẩn xuất bản</strong> trong LN-Studio tích hợp bộ quy
+                tắc bản địa hóa Light Novel từ{' '}
+                <strong>
+                  Hệ thống LN-VN-Translator của thangdam97
+                  (master_prompt_vn.xml)
+                </strong>
+                . Khi dịch truyện Tiếng Trung hoặc Tiếng Hàn, khuyến nghị chuyển
+                sang chế độ <strong>Tùy chọn linh hoạt</strong> để giữ trọn vẹn
+                Kho thuật ngữ và Xưng hô mà vẫn sử dụng đúng văn phong thể loại.
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 3: VOLUME VS CHAPTER CONTEXT & MULTI-LANGUAGE STYLE */}
+          {(filteredContextLayers.length > 0 ||
+            filteredLangStyles.length > 0) && (
+            <section id="guide-context" className="scroll-mt-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <Layers className="w-5 h-5 text-indigo-500" />
+                <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                  Cơ chế Ngữ cảnh (Tập vs Chương) & Giữ văn phong đa ngôn ngữ
+                </h3>
+              </div>
+
+              {filteredContextLayers.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredContextLayers.map((layer) => (
+                    <div
+                      key={layer.title}
+                      className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-xs space-y-2.5"
+                    >
+                      <div>
+                        <h4 className="font-bold text-sm text-slate-900 dark:text-zinc-100">
+                          <HighlightText
+                            text={layer.title}
+                            query={searchQuery}
+                          />
+                        </h4>
+                        <div className="text-[11px] font-medium text-indigo-600 dark:text-indigo-400 mt-0.5">
+                          <HighlightText
+                            text={layer.scope}
+                            query={searchQuery}
+                          />
+                        </div>
+                      </div>
+                      <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                        <HighlightText
+                          text={layer.summary}
+                          query={searchQuery}
+                        />
+                      </p>
+                      <ul className="list-disc pl-4 space-y-1.5 text-xs text-slate-600 dark:text-zinc-300 leading-relaxed">
+                        {layer.items.map((pt, idx) => (
+                          <li key={idx}>
+                            <HighlightText text={pt} query={searchQuery} />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {filteredLangStyles.length > 0 && (
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {filteredLangStyles.map((item) => (
+                    <div
+                      key={item.lang}
+                      className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 shadow-xs space-y-2.5"
+                    >
+                      <div className="space-y-1">
+                        <div className="font-bold text-sm text-slate-900 dark:text-zinc-100">
+                          <HighlightText
+                            text={item.lang}
+                            query={searchQuery}
+                          />
+                        </div>
+                        <div className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">
+                          Khuyên dùng:{' '}
+                          <HighlightText
+                            text={item.recommendedMode}
+                            query={searchQuery}
+                          />
+                        </div>
+                      </div>
+                      <ul className="list-disc pl-4 space-y-1.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                        {item.tips.map((tip, idx) => (
+                          <li key={idx}>
+                            <HighlightText text={tip} query={searchQuery} />
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* SECTION 4: DETAILED PER-TAB GUIDES (2 PARTS EACH) */}
+          {filteredTabs.length > 0 && (
+            <section id="guide-tabs" className="scroll-mt-6 space-y-4">
+              <div className="flex items-center gap-2">
+                <BookOpen className="w-5 h-5 text-indigo-500" />
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                    Hướng dẫn chi tiết từng màn hình
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Mỗi màn hình gồm đầy đủ 2 phần: Các bước thao tác nhanh và
+                    Giải thích chi tiết chức năng.
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                {filteredTabs.map(({ id, icon: Icon }) => {
+                  const g = TAB_GUIDES[id]
+                  return (
+                    <article
+                      key={id}
+                      id={`guide-tab-${id}`}
+                      className="scroll-mt-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 shadow-xs space-y-4"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 dark:border-zinc-800 pb-3.5">
+                        <div className="flex items-start gap-3">
+                          <div className="w-10 h-10 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                            <Icon className="w-5 h-5" />
+                          </div>
+                          <div>
+                            <h4 className="text-base font-bold text-slate-900 dark:text-zinc-100">
+                              <HighlightText
+                                text={g.title}
+                                query={searchQuery}
+                              />
+                            </h4>
+                            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                              <HighlightText
+                                text={g.subtitle}
+                                query={searchQuery}
+                              />
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => onNavigate(id)}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 cursor-pointer"
+                        >
+                          Mở {g.title}
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+
+                      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                        {/* Part 1: Quick Steps */}
+                        <div className="lg:col-span-5 space-y-2.5">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+                            Phần 1 · Các bước thao tác nhanh
+                          </div>
+                          {g.steps.map((step, i) => (
+                            <div
+                              key={i}
+                              className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-3 space-y-1"
+                            >
+                              <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-900 dark:text-zinc-100">
+                                <CheckCircle2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                                <HighlightText
+                                  text={step.title}
+                                  query={searchQuery}
+                                />
+                              </div>
+                              <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed pl-5">
+                                <HighlightText
+                                  text={step.desc}
+                                  query={searchQuery}
+                                />
+                              </p>
+                            </div>
+                          ))}
+                        </div>
+
+                        {/* Part 2: Detailed Explanation */}
+                        <div className="lg:col-span-7 space-y-2.5">
+                          <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                            Phần 2 · Giải thích chi tiết chức năng
+                          </div>
+                          {g.details.map((block, bIdx) => (
+                            <div
+                              key={bIdx}
+                              className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-3.5 space-y-1.5"
+                            >
+                              <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-900 dark:text-zinc-100">
+                                <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                <HighlightText
+                                  text={block.heading}
+                                  query={searchQuery}
+                                />
+                              </div>
+                              <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                                {block.points.map((pt, pIdx) => (
+                                  <li key={pIdx}>
+                                    <HighlightText
+                                      text={pt}
+                                      query={searchQuery}
+                                    />
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+
+                          {g.tips.length > 0 && (
+                            <div className="rounded-xl border border-amber-200/70 dark:border-amber-500/25 bg-amber-50/50 dark:bg-amber-500/10 p-3 space-y-1">
+                              <div className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                                <Lightbulb className="w-3.5 h-3.5" />
+                                Lưu ý nhanh
+                              </div>
+                              <ul className="list-disc pl-4 space-y-0.5 text-xs text-amber-900/90 dark:text-amber-200/90">
+                                {g.tips.map((tip, tIdx) => (
+                                  <li key={tIdx}>
+                                    <HighlightText
+                                      text={tip}
+                                      query={searchQuery}
+                                    />
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </article>
+                  )
+                })}
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 5: GLOSSARY OF TERMS & SHORTCUTS */}
+          {filteredTerms.length > 0 && (
+            <section
+              id="guide-glossary"
+              className="scroll-mt-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-4 shadow-xs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <HelpCircle className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                    Giải thích thuật ngữ và Phím tắt
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Tra cứu nhanh các khái niệm chính, tên tệp kỹ thuật và phím
+                    tắt thao tác nhanh.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {filteredTerms.map((entry) => (
+                  <div
+                    key={entry.term}
+                    className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-4 space-y-1"
+                  >
+                    <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                      <HighlightText text={entry.term} query={searchQuery} />
+                    </div>
+                    <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                      <HighlightText text={entry.meaning} query={searchQuery} />
+                    </div>
+                    <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                      <HighlightText text={entry.detail} query={searchQuery} />
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
         </div>
 
-        <div className="flex items-center gap-2 pt-2 text-xs text-slate-500 dark:text-zinc-400">
-          <ImageIcon className="w-4 h-4 text-sky-500 shrink-0" />
-          <span>
-            Mẹo: Bạn có thể đặt ảnh động hướng dẫn cá nhân vào thư mục{' '}
-            <code>frontend/public/guides/</code> theo tên từng mục (ví dụ{' '}
-            <code>chapters.gif</code>, <code>proofread.gif</code>) để hiển thị
-            ngay trong ngăn Hướng dẫn bên phải.
-          </span>
-        </div>
-      </section>
+        {/* Sticky Dynamic TOC (Desktop >= 1280px) */}
+        {tocEntries.length > 0 && (
+          <aside className="hidden xl:block xl:col-span-3 sticky top-6">
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 shadow-xs space-y-3">
+              <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                <ListTree className="w-4 h-4 text-indigo-500" />
+                Mục lục hướng dẫn
+              </div>
+              <nav className="space-y-0.5" aria-label="Mục lục trang hướng dẫn">
+                {tocEntries.map((item) => {
+                  const active = activeTocId === item.id
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => scrollToAnchor(item.id)}
+                      className={`w-full text-left py-1.5 rounded-lg text-xs transition-colors cursor-pointer ${
+                        item.indent ? 'pl-5 pr-2.5' : 'px-2.5'
+                      } ${
+                        active
+                          ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
+                          : 'text-slate-600 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800/70 hover:text-slate-900 dark:hover:text-zinc-100'
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  )
+                })}
+              </nav>
+            </div>
+          </aside>
+        )}
+      </div>
     </div>
   )
 }

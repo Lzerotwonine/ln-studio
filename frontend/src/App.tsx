@@ -146,14 +146,18 @@ export function App() {
     setSelectedSeries(series)
   }
 
+  const handleSeriesUpdated = (updated: Series) => {
+    setSeriesList((prev) =>
+      prev.map((s) => (s.id === updated.id ? updated : s)),
+    )
+    setSelectedSeries((prev) => (prev?.id === updated.id ? updated : prev))
+  }
+
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
       <Sidebar
         activeSection={activeSection}
         onSelectSection={setActiveSection}
-        isDark={isDark}
-        onToggleTheme={handleToggleDarkQuick}
-        backendOnline={backendOnline}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
@@ -168,6 +172,9 @@ export function App() {
           onSelectVolume={setSelectedVolume}
           onOpenHelp={() => setHelpOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          isDark={isDark}
+          onToggleTheme={handleToggleDarkQuick}
+          backendOnline={backendOnline}
         />
 
         <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
@@ -181,7 +188,7 @@ export function App() {
               onSelectVolume={setSelectedVolume}
               onRefreshSeries={refreshSeries}
               onRefreshVolumes={refreshVolumes}
-              onOpenChapters={() => setActiveSection('chapters')}
+              onNavigate={setActiveSection}
             />
           )}
 
@@ -216,6 +223,7 @@ export function App() {
               selectedSeries={selectedSeries}
               selectedVolume={selectedVolume}
               onBackToDashboard={() => setActiveSection('dashboard')}
+              onSeriesUpdated={handleSeriesUpdated}
             />
           )}
 

@@ -33,6 +33,9 @@ class SeriesBase(BaseModel):
     source_lang: SourceLang = "ja"
     translation_mode: TranslationMode = "ln_vn"
     system_prompt: str = ""
+    role_prompt: str = ""
+    task_prompt: str = ""
+    style_prompt: str = ""
     master_prompt_file: str = "master_prompt_vn.xml"
     hybrid_config: HybridConfig = Field(default_factory=HybridConfig)
 
@@ -54,6 +57,9 @@ class SeriesUpdate(BaseModel):
     source_lang: SourceLang | None = None
     translation_mode: TranslationMode | None = None
     system_prompt: str | None = None
+    role_prompt: str | None = None
+    task_prompt: str | None = None
+    style_prompt: str | None = None
     master_prompt_file: str | None = None
     hybrid_config: HybridConfig | None = None
 
@@ -73,6 +79,10 @@ class SeriesResponse(SeriesBase):
     hybrid_config_json: str
     created_at: str
     volume_count: int = 0
+    total_chapters: int = 0
+    completed_chapters: int = 0
+    approved_glossary_count: int = 0
+    pending_relationships_count: int = 0
 
 
 # ---------- Volumes ----------
@@ -118,6 +128,9 @@ class VolumeResponse(BaseModel):
     rtas_drift: str
     status: VolumeStatus
     created_at: str
+    total_chapters: int = 0
+    completed_chapters: int = 0
+    glossary_count: int = 0
 
 
 # ---------- API Keys ----------
@@ -279,11 +292,14 @@ class PromptPresetCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=150)
     source_lang: PresetSourceLang = "ja"
     mode: TranslationMode = "ln_vn"
-    content: str = Field(..., min_length=1)
+    content: str = ""
+    role_prompt: str = ""
+    task_prompt: str = ""
+    style_prompt: str = ""
 
-    @field_validator("name", "content")
+    @field_validator("name")
     @classmethod
-    def strip_text(cls, v: str) -> str:
+    def strip_name(cls, v: str) -> str:
         cleaned = v.strip()
         if not cleaned:
             raise ValueError("Không được để trống.")
@@ -294,11 +310,14 @@ class PromptPresetUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=150)
     source_lang: PresetSourceLang | None = None
     mode: TranslationMode | None = None
-    content: str | None = Field(default=None, min_length=1)
+    content: str | None = None
+    role_prompt: str | None = None
+    task_prompt: str | None = None
+    style_prompt: str | None = None
 
-    @field_validator("name", "content")
+    @field_validator("name")
     @classmethod
-    def strip_optional_text(cls, v: str | None) -> str | None:
+    def strip_optional_name(cls, v: str | None) -> str | None:
         if v is None:
             return None
         cleaned = v.strip()
@@ -313,6 +332,9 @@ class PromptPresetResponse(BaseModel):
     source_lang: PresetSourceLang
     mode: TranslationMode
     content: str
+    role_prompt: str = ""
+    task_prompt: str = ""
+    style_prompt: str = ""
 
 
 # ---------- Phase 2: Chapters & Import ----------
@@ -749,6 +771,10 @@ class TranslateStartRequest(BaseModel):
     model_override: str | None = None
     only_uncompleted: bool = True
     only_failed_or_blocked: bool = False
+
+
+class TranslateStopRequest(BaseModel):
+    force: bool = False
 
 
 class RetranslateChapterRequest(BaseModel):

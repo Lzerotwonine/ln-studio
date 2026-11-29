@@ -1,4 +1,11 @@
-import { BookOpen, CheckCircle2, ImageOff, Lightbulb, X } from 'lucide-react'
+import {
+  BookOpen,
+  CheckCircle2,
+  ImageOff,
+  Info,
+  Lightbulb,
+  X,
+} from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { TAB_GUIDES } from '../data/guides'
 import type { NavSection } from '../types'
@@ -36,16 +43,12 @@ export function HelpDrawer({
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/45 backdrop-blur-xs">
-      <div
-        className="flex-1"
-        onClick={onClose}
-        aria-hidden="true"
-      />
-      <aside className="w-full max-w-md h-full bg-white dark:bg-zinc-900 border-l border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden">
+      <div className="flex-1" onClick={onClose} aria-hidden="true" />
+      <aside className="w-full max-w-lg h-full bg-white dark:bg-zinc-900 border-l border-slate-200 dark:border-zinc-800 shadow-2xl flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-start justify-between gap-3">
           <div>
             <div className="text-[11px] font-semibold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-              Hướng dẫn nhanh
+              Hướng dẫn theo màn hình
             </div>
             <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 mt-0.5">
               {guide.title}
@@ -65,7 +68,7 @@ export function HelpDrawer({
         </div>
 
         <div className="flex-1 overflow-y-auto p-5 space-y-5 text-sm">
-          {/* Optional GIF / Screenshot preview from frontend/public/guides/{tab}.gif */}
+          {/* Optional GIF / Screenshot preview */}
           {!gifFailed ? (
             <div className="rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950">
               <img
@@ -76,10 +79,10 @@ export function HelpDrawer({
               />
             </div>
           ) : (
-            <div className="rounded-xl border border-dashed border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5 flex items-center gap-2.5 text-[11px] text-slate-400 dark:text-zinc-500">
-              <ImageOff className="w-4 h-4 shrink-0" />
+            <div className="rounded-xl border border-dashed border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2 flex items-center gap-2 text-[11px] text-slate-400 dark:text-zinc-500">
+              <ImageOff className="w-3.5 h-3.5 shrink-0" />
               <span>
-                Có thể thêm ảnh/GIF minh họa tại{' '}
+                Có thể thêm ảnh minh họa cá nhân tại{' '}
                 <code className="font-mono text-slate-500 dark:text-zinc-400">
                   frontend/public{guide.gifPath}
                 </code>
@@ -87,15 +90,15 @@ export function HelpDrawer({
             </div>
           )}
 
-          {/* Step-by-step */}
-          <div className="space-y-3">
-            <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-              Các bước thao tác
+          {/* Part 1: Quick Action Steps */}
+          <div className="space-y-2.5">
+            <div className="text-xs font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
+              Phần 1 · Các bước thao tác nhanh
             </div>
             {guide.steps.map((step, i) => (
               <div
                 key={i}
-                className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/50 p-3.5 space-y-1"
+                className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/50 p-3.5 space-y-1"
               >
                 <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-900 dark:text-zinc-100">
                   <CheckCircle2 className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
@@ -107,6 +110,31 @@ export function HelpDrawer({
               </div>
             ))}
           </div>
+
+          {/* Part 2: Detailed Feature Explanation */}
+          {guide.details.length > 0 && (
+            <div className="space-y-2.5">
+              <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                Phần 2 · Giải thích chi tiết chức năng
+              </div>
+              {guide.details.map((block, idx) => (
+                <div
+                  key={idx}
+                  className="rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/80 p-3.5 space-y-2"
+                >
+                  <div className="flex items-center gap-1.5 font-semibold text-xs text-slate-900 dark:text-zinc-100">
+                    <Info className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    <span>{block.heading}</span>
+                  </div>
+                  <ul className="list-disc pl-5 space-y-1.5 text-xs text-slate-600 dark:text-zinc-400 leading-relaxed">
+                    {block.points.map((pt, pIdx) => (
+                      <li key={pIdx}>{pt}</li>
+                    ))}
+                  </ul>
+                </div>
+              ))}
+            </div>
+          )}
 
           {/* Tips */}
           {guide.tips.length > 0 && (
@@ -134,7 +162,7 @@ export function HelpDrawer({
             className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
           >
             <BookOpen className="w-3.5 h-3.5" />
-            Xem Hướng dẫn tổng quan
+            Mở toàn trang Hướng dẫn
           </button>
           <button
             type="button"

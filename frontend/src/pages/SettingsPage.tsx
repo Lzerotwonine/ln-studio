@@ -66,7 +66,13 @@ import type {
   TaskModelKey,
   TranslationMode,
 } from '../types'
-import { MODE_META, TASK_MODEL_META } from '../types'
+import {
+  formatModelOptionLabel,
+  MODE_META,
+  RECOMMENDED_MODEL_IDS,
+  RECOMMENDED_MODELS,
+  TASK_MODEL_META,
+} from '../types'
 
 type SettingsTab =
   | 'appearance'
@@ -76,16 +82,6 @@ type SettingsTab =
   | 'presets'
   | 'masks'
   | 'references'
-
-const SUGGESTED_MODELS = [
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-2.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-3.1-pro-preview',
-]
 
 const QUOTA_BADGE: Record<QuotaSlotState, { label: string; cls: string }> = {
   ready: {
@@ -152,28 +148,36 @@ export function SettingsPage({
     Record<TaskModelKey, TaskModelAssignment>
   >({
     glossary_translate: {
-      primary: 'gemini-flash-latest',
-      fallbacks: ['gemini-flash-lite-latest', 'gemini-2.5-flash'],
+      primary: 'gemini-3.5-flash-lite',
+      fallbacks: [
+        'gemini-3.1-flash-lite',
+        'gemini-3-flash',
+        'gemini-flash-lite-latest',
+      ],
     },
     continuity_map: {
-      primary: 'gemini-flash-lite-latest',
-      fallbacks: ['gemini-flash-latest', 'gemini-2.5-flash-lite'],
+      primary: 'gemini-3.5-flash-lite',
+      fallbacks: ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest'],
     },
     continuity_reduce: {
-      primary: 'gemini-flash-latest',
-      fallbacks: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+      primary: 'gemini-3.6-flash',
+      fallbacks: ['gemini-3.8-flash', 'gemini-flash-latest'],
     },
     translate_main: {
-      primary: 'gemini-2.5-pro',
-      fallbacks: ['gemini-flash-latest', 'gemini-2.5-flash'],
+      primary: 'gemini-3.8-flash',
+      fallbacks: [
+        'gemini-3.6-flash',
+        'gemini-4-hydrogen',
+        'gemini-flash-latest',
+      ],
     },
     sensitive_scan: {
-      primary: 'gemini-flash-lite-latest',
-      fallbacks: ['gemini-flash-latest'],
+      primary: 'gemini-3.1-flash-lite',
+      fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
     },
     proofread_retranslate: {
-      primary: 'gemini-flash-latest',
-      fallbacks: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+      primary: 'gemini-3.8-flash',
+      fallbacks: ['gemini-3.6-flash', 'gemini-flash-latest'],
     },
   })
   const [savingTaskModels, setSavingTaskModels] = useState(false)
@@ -200,6 +204,9 @@ export function SettingsPage({
     source_lang: 'ja',
     mode: 'ln_vn',
     content: '',
+    role_prompt: '',
+    task_prompt: '',
+    style_prompt: '',
   })
   const [savingPreset, setSavingPreset] = useState(false)
 
@@ -441,55 +448,59 @@ export function SettingsPage({
     if (preset === 'economy') {
       setTaskModels({
         translate_main: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-2.5-flash', 'gemini-flash-lite-latest'],
+          primary: 'gemini-3.6-flash',
+          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
         },
         glossary_translate: {
-          primary: 'gemini-flash-lite-latest',
-          fallbacks: ['gemini-flash-latest'],
+          primary: 'gemini-3.1-flash-lite',
+          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
         },
         continuity_map: {
-          primary: 'gemini-flash-lite-latest',
-          fallbacks: ['gemini-flash-latest'],
+          primary: 'gemini-3.1-flash-lite',
+          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
         },
         continuity_reduce: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-flash-lite-latest'],
+          primary: 'gemini-3.5-flash-lite',
+          fallbacks: ['gemini-3.6-flash', 'gemini-flash-latest'],
         },
         sensitive_scan: {
-          primary: 'gemini-flash-lite-latest',
-          fallbacks: ['gemini-flash-latest'],
+          primary: 'gemini-3.1-flash-lite',
+          fallbacks: ['gemini-flash-lite-latest'],
         },
         proofread_retranslate: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-2.5-flash'],
+          primary: 'gemini-3.6-flash',
+          fallbacks: ['gemini-3-flash', 'gemini-flash-latest'],
         },
       })
     } else {
       setTaskModels({
         translate_main: {
-          primary: 'gemini-2.5-pro',
-          fallbacks: ['gemini-flash-latest', 'gemini-2.5-flash'],
+          primary: 'gemini-4-hydrogen',
+          fallbacks: [
+            'gemini-3.8-flash',
+            'gemini-3.6-flash',
+            'gemini-flash-latest',
+          ],
         },
         glossary_translate: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-2.5-pro'],
+          primary: 'gemini-3.6-flash',
+          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
         },
         continuity_map: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-flash-lite-latest'],
+          primary: 'gemini-3.6-flash',
+          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
         },
         continuity_reduce: {
-          primary: 'gemini-2.5-pro',
-          fallbacks: ['gemini-flash-latest'],
+          primary: 'gemini-3.8-flash',
+          fallbacks: ['gemini-4-hydrogen', 'gemini-3.6-flash'],
         },
         sensitive_scan: {
-          primary: 'gemini-flash-latest',
-          fallbacks: ['gemini-flash-lite-latest'],
+          primary: 'gemini-3.5-flash-lite',
+          fallbacks: ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest'],
         },
         proofread_retranslate: {
-          primary: 'gemini-2.5-pro',
-          fallbacks: ['gemini-flash-latest'],
+          primary: 'gemini-4-hydrogen',
+          fallbacks: ['gemini-3.8-flash', 'gemini-flash-latest'],
         },
       })
     }
@@ -504,8 +515,8 @@ export function SettingsPage({
       await refreshQuota()
       notify(
         slotId
-          ? `Đã reset quota cho slot ${slotId}.`
-          : 'Đã reset toàn bộ bảng trạng thái Quota.',
+          ? `Đã đặt lại hạn mức cho lượt gọi ${slotId}.`
+          : 'Đã đặt lại toàn bộ bảng hạn mức gọi API.',
       )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -519,8 +530,11 @@ export function SettingsPage({
     setPresetForm({
       name: '',
       source_lang: 'ja',
-      mode: 'freeform',
+      mode: 'hybrid',
       content: '',
+      role_prompt: '',
+      task_prompt: '',
+      style_prompt: '',
     })
     setPresetModalOpen(true)
   }
@@ -532,13 +546,27 @@ export function SettingsPage({
       source_lang: preset.source_lang,
       mode: preset.mode,
       content: preset.content,
+      role_prompt: preset.role_prompt || '',
+      task_prompt: preset.task_prompt || '',
+      style_prompt: preset.style_prompt || '',
     })
     setPresetModalOpen(true)
   }
 
   const handleSavePreset = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!presetForm.name.trim() || !presetForm.content.trim()) return
+    const hasAnyPart = Boolean(
+      presetForm.role_prompt?.trim() ||
+        presetForm.task_prompt?.trim() ||
+        presetForm.style_prompt?.trim() ||
+        presetForm.content?.trim(),
+    )
+    if (!presetForm.name.trim() || !hasAnyPart) {
+      setErrorMsg(
+        'Vui lòng nhập tên mẫu và ít nhất một trong 3 phần Vai trò, Nhiệm vụ hoặc Văn phong.',
+      )
+      return
+    }
     setSavingPreset(true)
     setErrorMsg(null)
     try {
@@ -547,11 +575,11 @@ export function SettingsPage({
         setPresets((prev) =>
           prev.map((p) => (p.id === updated.id ? updated : p)),
         )
-        notify(`Đã cập nhật preset "${updated.name}".`)
+        notify(`Đã cập nhật mẫu lệnh "${updated.name}".`)
       } else {
         const created = await createPreset(presetForm)
         setPresets((prev) => [...prev, created])
-        notify(`Đã tạo preset "${created.name}".`)
+        notify(`Đã tạo mẫu lệnh "${created.name}".`)
       }
       setPresetModalOpen(false)
     } catch (err) {
@@ -1048,7 +1076,7 @@ export function SettingsPage({
                   handleAddModel()
                 }
               }}
-              placeholder="Gõ tự do mã model bất kỳ (VD: gemini-flash-latest, gemini-3.1-pro-preview, gemini-4-...)..."
+              placeholder="Gõ tự do mã model bất kỳ (VD: gemini-4-hydrogen, gemini-3.8-flash, gemini-flash-latest)..."
               className="flex-1 min-w-[240px] px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
             />
             <button
@@ -1104,18 +1132,27 @@ export function SettingsPage({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            <span className="text-slate-500 dark:text-zinc-400">Đề xuất:</span>
-            {SUGGESTED_MODELS.map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => handleAddModel(m)}
-                className="px-2.5 py-1 rounded-lg font-mono border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:border-indigo-400 cursor-pointer"
-              >
-                + {m}
-              </button>
-            ))}
+          <div className="space-y-1.5 text-xs">
+            <div className="text-slate-500 dark:text-zinc-400 font-medium">
+              Đề xuất thế hệ mới (bấm để thêm nhanh):
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {RECOMMENDED_MODELS.map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => handleAddModel(m.id)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:border-indigo-400 cursor-pointer"
+                >
+                  <span className="font-semibold text-slate-800 dark:text-zinc-100">
+                    + {m.label}
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                    {m.id}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Live Discovered Models from API */}
@@ -1207,8 +1244,8 @@ export function SettingsPage({
                       <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center justify-center">
                         #{idx + 1}
                       </span>
-                      <span className="font-mono text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                        {modelId}
+                      <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                        {formatModelOptionLabel(modelId)}
                       </span>
                       {probe && (
                         <span
@@ -1356,18 +1393,18 @@ export function SettingsPage({
             {Array.from(
               new Set([
                 ...models,
-                ...SUGGESTED_MODELS,
+                ...RECOMMENDED_MODEL_IDS,
                 ...discoveredModels.map((m) => m.id),
               ]),
             ).map((m) => (
-              <option key={m} value={m} />
+              <option key={m} value={m} label={formatModelOptionLabel(m)} />
             ))}
           </datalist>
 
           <div className="divide-y divide-slate-100 dark:divide-zinc-800 border border-slate-200 dark:border-zinc-800 rounded-xl overflow-hidden">
             {TASK_MODEL_META.map((meta) => {
               const cfg = taskModels[meta.key] ?? {
-                primary: 'gemini-flash-latest',
+                primary: 'gemini-3.8-flash',
                 fallbacks: [],
               }
               return (
@@ -1431,7 +1468,7 @@ export function SettingsPage({
                           },
                         }))
                       }
-                      placeholder="VD: gemini-flash-latest, gemini-2.5-flash"
+                      placeholder="VD: gemini-3.6-flash, gemini-flash-latest"
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
                     />
                   </div>
@@ -1685,15 +1722,15 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Preset Modal */}
+      {/* Preset Modal (3-part Role / Task / Style) */}
       {presetModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
+          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingPreset
-                  ? 'Chỉnh sửa Prompt Preset'
-                  : 'Tạo Prompt Preset mới'}
+                  ? 'Chỉnh sửa Mẫu lệnh dịch'
+                  : 'Tạo Mẫu lệnh dịch mới'}
               </h3>
               <button
                 type="button"
@@ -1706,7 +1743,7 @@ export function SettingsPage({
             <form onSubmit={handleSavePreset} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Tên Preset *
+                  Tên mẫu lệnh *
                 </label>
                 <input
                   type="text"
@@ -1715,6 +1752,7 @@ export function SettingsPage({
                   onChange={(e) =>
                     setPresetForm({ ...presetForm, name: e.target.value })
                   }
+                  placeholder="VD: Tiên hiệp cổ trang, Light Novel đời thường..."
                   className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
@@ -1734,15 +1772,15 @@ export function SettingsPage({
                     }
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   >
-                    <option value="ja">Nhật (JA)</option>
-                    <option value="zh">Trung (ZH)</option>
-                    <option value="ko">Hàn (KO)</option>
-                    <option value="any">Đa ngôn ngữ (Any)</option>
+                    <option value="ja">Tiếng Nhật</option>
+                    <option value="zh">Tiếng Trung</option>
+                    <option value="ko">Tiếng Hàn</option>
+                    <option value="any">Đa ngôn ngữ</option>
                   </select>
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Chế độ
+                    Chế độ gợi ý
                   </label>
                   <select
                     value={presetForm.mode}
@@ -1754,26 +1792,65 @@ export function SettingsPage({
                     }
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   >
-                    <option value="ln_vn">LN-VN Chuẩn</option>
-                    <option value="freeform">Dịch Tự Do (Freeform)</option>
-                    <option value="hybrid">Hybrid</option>
+                    <option value="ln_vn">Chuẩn xuất bản</option>
+                    <option value="freeform">Dịch tự do</option>
+                    <option value="hybrid">Tùy chọn linh hoạt</option>
                   </select>
                 </div>
               </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Nội dung Prompt *
-                </label>
-                <textarea
-                  rows={7}
-                  required
-                  value={presetForm.content}
-                  onChange={(e) =>
-                    setPresetForm({ ...presetForm, content: e.target.value })
-                  }
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                />
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
+                    1. Vai trò
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={presetForm.role_prompt ?? ''}
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        role_prompt: e.target.value,
+                      })
+                    }
+                    placeholder="VD: Bạn là dịch giả tiểu thuyết chuyên nghiệp giàu kinh nghiệm..."
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
+                    2. Nhiệm vụ
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={presetForm.task_prompt ?? ''}
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        task_prompt: e.target.value,
+                      })
+                    }
+                    placeholder="VD: Dịch đầy đủ nội dung sang tiếng Việt, bám sát bảng thuật ngữ và xưng hô..."
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
+                    3. Văn phong
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={presetForm.style_prompt ?? ''}
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        style_prompt: e.target.value,
+                      })
+                    }
+                    placeholder="VD: Câu văn tự nhiên, mượt mà, lời thoại sống động đúng tính cách nhân vật..."
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
@@ -1789,7 +1866,7 @@ export function SettingsPage({
                   disabled={savingPreset}
                   className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
                 >
-                  {savingPreset ? 'Đang lưu...' : 'Lưu Preset'}
+                  {savingPreset ? 'Đang lưu...' : 'Lưu mẫu lệnh'}
                 </button>
               </div>
             </form>

@@ -815,9 +815,11 @@ export async function resumeTranslationJob(
 
 export async function stopTranslationJob(
   volumeId: number,
+  force = false,
 ): Promise<TranslateStatusResponse> {
   const { data } = await http.post<TranslateStatusResponse>(
     `/api/volumes/${volumeId}/translate/stop`,
+    { force },
   )
   return data
 }

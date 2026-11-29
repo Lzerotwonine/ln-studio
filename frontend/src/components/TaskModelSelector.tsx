@@ -1,7 +1,11 @@
 import { Cpu } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchTaskModels } from '../lib/api'
-import type { TaskModelKey } from '../types'
+import {
+  formatModelOptionLabel,
+  RECOMMENDED_MODEL_IDS,
+  type TaskModelKey,
+} from '../types'
 
 interface TaskModelSelectorProps {
   taskKey: TaskModelKey
@@ -9,16 +13,6 @@ interface TaskModelSelectorProps {
   onChange: (modelId: string) => void
   compact?: boolean
 }
-
-const FALLBACK_MODELS = [
-  'gemini-flash-latest',
-  'gemini-flash-lite-latest',
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-2.5-flash-lite',
-  'gemini-3-flash-preview',
-  'gemini-3.1-pro-preview',
-]
 
 const CUSTOM_SENTINEL = '__custom__'
 
@@ -29,7 +23,7 @@ export function TaskModelSelector({
   compact = false,
 }: TaskModelSelectorProps) {
   const [defaultModel, setDefaultModel] = useState<string>('')
-  const [options, setOptions] = useState<string[]>(FALLBACK_MODELS)
+  const [options, setOptions] = useState<string[]>(RECOMMENDED_MODEL_IDS)
   const [customMode, setCustomMode] = useState(false)
   const [customInput, setCustomInput] = useState('')
 
@@ -43,7 +37,7 @@ export function TaskModelSelector({
           setDefaultModel(assigned.primary)
         }
         const merged = Array.from(
-          new Set([...(res.available_models ?? []), ...FALLBACK_MODELS]),
+          new Set([...(res.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
         )
         setOptions(merged)
       })
@@ -53,7 +47,8 @@ export function TaskModelSelector({
     }
   }, [taskKey])
 
-  const allOptions = value && !options.includes(value) ? [value, ...options] : options
+  const allOptions =
+    value && !options.includes(value) ? [value, ...options] : options
 
   if (customMode) {
     return (
@@ -78,8 +73,8 @@ export function TaskModelSelector({
               setCustomMode(false)
             }
           }}
-          placeholder="VD: gemini-3-pro..."
-          className="w-36 bg-transparent font-mono focus:outline-none text-slate-800 dark:text-zinc-100"
+          placeholder="VD: gemini-4-hydrogen..."
+          className="w-40 bg-transparent font-mono focus:outline-none text-slate-800 dark:text-zinc-100"
         />
         <button
           type="button"
@@ -122,14 +117,14 @@ export function TaskModelSelector({
           }
           onChange(e.target.value)
         }}
-        className="bg-transparent text-slate-700 dark:text-zinc-200 font-medium focus:outline-none cursor-pointer max-w-[205px]"
+        className="bg-transparent text-slate-700 dark:text-zinc-200 font-medium focus:outline-none cursor-pointer max-w-[230px]"
       >
         <option value="" className="bg-white dark:bg-zinc-900">
           Mặc định{defaultModel ? ` (${defaultModel})` : ''}
         </option>
         {allOptions.map((m) => (
           <option key={m} value={m} className="bg-white dark:bg-zinc-900">
-            {m}
+            {formatModelOptionLabel(m)}
           </option>
         ))}
         <option value={CUSTOM_SENTINEL} className="bg-white dark:bg-zinc-900">

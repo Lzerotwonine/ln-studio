@@ -11,6 +11,7 @@ from app.models.schemas import (
     SingleTranslateResultResponse,
     TranslateStartRequest,
     TranslateStatusResponse,
+    TranslateStopRequest,
     TranslationMode,
     WebImportTranslationRequest,
     WebImportTranslationResponse,
@@ -98,9 +99,12 @@ def resume_volume_translation(volume_id: int) -> TranslateStatusResponse:
     "/volumes/{volume_id}/translate/stop",
     response_model=TranslateStatusResponse,
 )
-def stop_volume_translation(volume_id: int) -> TranslateStatusResponse:
+def stop_volume_translation(
+    volume_id: int, payload: TranslateStopRequest | None = None
+) -> TranslateStatusResponse:
+    force = bool(payload.force) if payload is not None else False
     try:
-        data = translation_job_manager.stop_job(volume_id)
+        data = translation_job_manager.stop_job(volume_id, force=force)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return TranslateStatusResponse(**data)

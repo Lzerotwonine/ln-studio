@@ -1,4 +1,13 @@
-import { BookOpen, HelpCircle, Layers, Menu } from 'lucide-react'
+import {
+  BookOpen,
+  HelpCircle,
+  Layers,
+  Menu,
+  Moon,
+  Sun,
+  Wifi,
+  WifiOff,
+} from 'lucide-react'
 import type { Series, Volume } from '../types'
 import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
 
@@ -11,6 +20,9 @@ interface TopHeaderProps {
   onSelectVolume: (volume: Volume | null) => void
   onOpenHelp: () => void
   onOpenMobileMenu: () => void
+  isDark: boolean
+  onToggleTheme: () => void
+  backendOnline: boolean
 }
 
 export function TopHeader({
@@ -22,7 +34,54 @@ export function TopHeader({
   onSelectVolume,
   onOpenHelp,
   onOpenMobileMenu,
+  isDark,
+  onToggleTheme,
+  backendOnline,
 }: TopHeaderProps) {
+  const themeTooltip = isDark
+    ? 'Chuyển sang nền Sáng'
+    : 'Chuyển sang nền Tối'
+  const serverTooltip = backendOnline
+    ? 'Máy chủ xử lý: Sẵn sàng'
+    : 'Máy chủ xử lý: Mất kết nối'
+
+  const compactUtilityIcons = (
+    <>
+      <button
+        type="button"
+        onClick={onToggleTheme}
+        title={themeTooltip}
+        aria-label={themeTooltip}
+        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+      >
+        {isDark ? (
+          <Sun className="w-4 h-4 text-amber-400" />
+        ) : (
+          <Moon className="w-4 h-4 text-slate-600" />
+        )}
+      </button>
+
+      <button
+        type="button"
+        title={serverTooltip}
+        aria-label={serverTooltip}
+        className="relative inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-300 shrink-0 cursor-default"
+      >
+        {backendOnline ? (
+          <Wifi className="w-4 h-4 text-emerald-500" />
+        ) : (
+          <WifiOff className="w-4 h-4 text-rose-500" />
+        )}
+        <span
+          aria-hidden="true"
+          className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-white dark:ring-zinc-950 ${
+            backendOnline ? 'bg-emerald-500' : 'bg-rose-500 animate-pulse'
+          }`}
+        />
+      </button>
+    </>
+  )
+
   return (
     <header className="min-h-14 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs px-3 sm:px-5 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 z-20">
       {/* Row 1 (Mobile) / Left group (Desktop) */}
@@ -111,16 +170,19 @@ export function TopHeader({
           </div>
         </div>
 
-        {/* Mobile Help Button on Row 1 */}
-        <button
-          type="button"
-          onClick={onOpenHelp}
-          className="lg:hidden inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 shrink-0 cursor-pointer"
-          title="Mở hướng dẫn thao tác cho màn hình hiện tại"
-        >
-          <HelpCircle className="w-3.5 h-3.5 text-indigo-500" />
-          <span className="hidden xs:inline sm:inline">Hướng dẫn</span>
-        </button>
+        {/* Mobile Right controls: Help + 2 compact icon buttons */}
+        <div className="flex lg:hidden items-center gap-1.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenHelp}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 shrink-0 cursor-pointer"
+            title="Mở hướng dẫn thao tác cho màn hình hiện tại"
+          >
+            <HelpCircle className="w-3.5 h-3.5 text-indigo-500" />
+            <span className="hidden sm:inline">Hướng dẫn</span>
+          </button>
+          {compactUtilityIcons}
+        </div>
       </div>
 
       {/* Row 2 on Mobile/Tablet (< 1024px): Volume Selector + Badges */}
@@ -161,7 +223,7 @@ export function TopHeader({
         )}
       </div>
 
-      {/* Desktop Right metadata pills + Contextual Help button */}
+      {/* Desktop Right metadata pills + Contextual Help + 2 compact icon buttons */}
       <div className="hidden lg:flex items-center gap-2 shrink-0">
         {selectedSeries && (
           <div className="flex items-center gap-1.5">
@@ -187,6 +249,8 @@ export function TopHeader({
           <HelpCircle className="w-3.5 h-3.5 text-indigo-500" />
           <span>Hướng dẫn</span>
         </button>
+
+        {compactUtilityIcons}
       </div>
     </header>
   )

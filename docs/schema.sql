@@ -6,7 +6,10 @@ CREATE TABLE IF NOT EXISTS series (
     title TEXT NOT NULL,
     source_lang TEXT NOT NULL DEFAULT 'ja' CHECK (source_lang IN ('ja', 'zh', 'ko')),
     translation_mode TEXT NOT NULL DEFAULT 'ln_vn' CHECK (translation_mode IN ('ln_vn', 'freeform', 'hybrid')),
-    system_prompt TEXT DEFAULT '',          -- Dùng cho chế độ Dịch Tự Do (Freeform) hoặc Hybrid
+    system_prompt TEXT DEFAULT '',          -- Prompt tổng hợp dùng trực tiếp khi dịch
+    role_prompt TEXT DEFAULT '',            -- Vai trò (tự ghép vào system_prompt)
+    task_prompt TEXT DEFAULT '',            -- Nhiệm vụ (tự ghép vào system_prompt)
+    style_prompt TEXT DEFAULT '',           -- Văn phong (tự ghép vào system_prompt)
     master_prompt_file TEXT DEFAULT 'master_prompt_vn.xml',
     hybrid_config_json TEXT DEFAULT '{"use_glossary":true,"use_characters":true,"use_relationships":true,"use_subarc":false,"rolling_context_lines":5}',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -147,7 +150,10 @@ CREATE TABLE IF NOT EXISTS prompt_presets (
     name TEXT NOT NULL UNIQUE,
     source_lang TEXT NOT NULL,              -- ja | zh | ko | any
     mode TEXT NOT NULL,                     -- ln_vn | freeform | hybrid
-    content TEXT NOT NULL
+    content TEXT NOT NULL,
+    role_prompt TEXT DEFAULT '',
+    task_prompt TEXT DEFAULT '',
+    style_prompt TEXT DEFAULT ''
 );
 
 -- 10. LN-VN Reference Packs (tài liệu tham chiếu nạp tự động theo pha)

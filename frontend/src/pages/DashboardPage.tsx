@@ -1,17 +1,22 @@
 import {
+  BookMarked,
   BookOpen,
+  CheckCheck,
+  CheckCircle2,
   Edit3,
   FileStack,
   FolderPlus,
+  Languages,
   Layers,
   Plus,
   Search,
   Sparkles,
   Trash2,
   Upload,
+  Users,
   X,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
 import {
   createSeries,
@@ -19,13 +24,11 @@ import {
   deleteSeries,
   deleteVolume,
   extractErrorMessage,
-  fetchPresets,
   updateSeries,
   updateVolume,
 } from '../lib/api'
 import type {
-  HybridConfig,
-  PromptPreset,
+  NavSection,
   Series,
   SeriesPayload,
   SourceLang,
@@ -52,24 +55,31 @@ interface DashboardPageProps {
     seriesId: number | null,
     preferredVolumeId?: number | null,
   ) => Promise<void>
-  onOpenChapters: () => void
+  onNavigate: (section: NavSection) => void
 }
 
-const DEFAULT_HYBRID: HybridConfig = {
-  use_glossary: true,
-  use_characters: true,
-  use_relationships: true,
-  use_subarc: false,
-  rolling_context_lines: 5,
-}
-
-const EMPTY_SERIES_FORM: SeriesPayload = {
-  title: '',
-  source_lang: 'ja',
-  translation_mode: 'ln_vn',
-  system_prompt: '',
-  master_prompt_file: 'master_prompt_vn.xml',
-  hybrid_config: { ...DEFAULT_HYBRID },
+const LANG_ACCENT: Record<
+  SourceLang,
+  { stripe: string; bar: string; softBg: string; ring: string }
+> = {
+  ja: {
+    stripe: 'bg-rose-500',
+    bar: 'bg-rose-500',
+    softBg: 'from-rose-500/10 via-transparent to-transparent',
+    ring: 'border-rose-300 dark:border-rose-500/40',
+  },
+  zh: {
+    stripe: 'bg-amber-500',
+    bar: 'bg-amber-500',
+    softBg: 'from-amber-500/10 via-transparent to-transparent',
+    ring: 'border-amber-300 dark:border-amber-500/40',
+  },
+  ko: {
+    stripe: 'bg-sky-500',
+    bar: 'bg-sky-500',
+    softBg: 'from-sky-500/10 via-transparent to-transparent',
+    ring: 'border-sky-300 dark:border-sky-500/40',
+  },
 }
 
 const VOLUME_LABEL_SUGGESTIONS = [
@@ -78,6 +88,11 @@ const VOLUME_LABEL_SUGGESTIONS = [
   'Chương 1–200',
   'Trọn bộ',
 ]
+
+function calcProgress(done: number, total: number): number {
+  if (!total || total <= 0) return 0
+  return Math.min(100, Math.round((done / total) * 100))
+}
 
 export function DashboardPage({
   seriesList,
@@ -88,18 +103,25 @@ export function DashboardPage({
   onSelectVolume,
   onRefreshSeries,
   onRefreshVolumes,
-  onOpenChapters,
+  onNavigate,
 }: DashboardPageProps) {
-  const [presets, setPresets] = useState<PromptPreset[]>([])
   const [searchQuery, setSearchQuery] = useState('')
   const [langFilter, setLangFilter] = useState<'all' | SourceLang>('all')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
-  // Series modal state
+  // Series modal state (clean: Title, Source Lang, Default Mode only)
   const [seriesModalOpen, setSeriesModalOpen] = useState(false)
   const [editingSeries, setEditingSeries] = useState<Series | null>(null)
-  const [seriesForm, setSeriesForm] = useState<SeriesPayload>(EMPTY_SERIES_FORM)
+  const [seriesForm, setSeriesForm] = useState<{
+    title: string
+    source_lang: SourceLang
+    translation_mode: TranslationMode
+  }>({
+    title: '',
+    source_lang: 'ja',
+    translation_mode: 'ln_vn',
+  })
   const [savingSeries, setSavingSeries] = useState(false)
 
   // Volume modal state
@@ -120,12 +142,6 @@ export function DashboardPage({
     }, 3500)
   }
 
-  useEffect(() => {
-    fetchPresets()
-      .then(setPresets)
-      .catch(() => {})
-  }, [])
-
   const filteredSeries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return seriesList.filter((item) => {
@@ -138,8 +154,9 @@ export function DashboardPage({
   const openCreateSeriesModal = () => {
     setEditingSeries(null)
     setSeriesForm({
-      ...EMPTY_SERIES_FORM,
-      hybrid_config: { ...DEFAULT_HYBRID },
+      title: '',
+      source_lang: 'ja',
+      translation_mode: 'ln_vn',
     })
     setSeriesModalOpen(true)
   }
@@ -150,9 +167,6 @@ export function DashboardPage({
       title: series.title,
       source_lang: series.source_lang,
       translation_mode: series.translation_mode,
-      system_prompt: series.system_prompt,
-      master_prompt_file: series.master_prompt_file,
-      hybrid_config: { ...series.hybrid_config },
     })
     setSeriesModalOpen(true)
   }
@@ -164,11 +178,16 @@ export function DashboardPage({
     setErrorMsg(null)
     try {
       let saved: Series
+      const payload: SeriesPayload = {
+        title: seriesForm.title.trim(),
+        source_lang: seriesForm.source_lang,
+        translation_mode: seriesForm.translation_mode,
+      }
       if (editingSeries) {
-        saved = await updateSeries(editingSeries.id, seriesForm)
+        saved = await updateSeries(editingSeries.id, payload)
         notify(`Đã cập nhật bộ truyện "${saved.title}".`)
       } else {
-        saved = await createSeries(seriesForm)
+        saved = await createSeries(payload)
         notify(`Đã tạo bộ truyện "${saved.title}".`)
       }
       await onRefreshSeries(saved.id)
@@ -274,18 +293,20 @@ export function DashboardPage({
     }
   }
 
-  const applyPresetToForm = (preset: PromptPreset) => {
-    setSeriesForm((prev) => ({
-      ...prev,
-      source_lang:
-        preset.source_lang === 'any' ? prev.source_lang : preset.source_lang,
-      translation_mode: preset.mode,
-      system_prompt: preset.content,
-    }))
+  const jumpToVolumeSection = (vol: Volume, section: NavSection) => {
+    onSelectVolume(vol)
+    onNavigate(section)
   }
 
+  const seriesProgress = selectedSeries
+    ? calcProgress(
+        selectedSeries.completed_chapters ?? 0,
+        selectedSeries.total_chapters ?? 0,
+      )
+    : 0
+
   return (
-    <div className="max-w-7xl mx-auto p-6 space-y-6">
+    <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -293,8 +314,8 @@ export function DashboardPage({
             Quản lý truyện
           </h2>
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-            Tạo bộ truyện, chọn phong cách dịch và tổ chức danh sách tập hoặc
-            quyển theo ý muốn.
+            Theo dõi tiến độ dịch từng bộ truyện, tổ chức tập hoặc quyển và đi
+            nhanh tới từng bước làm việc.
           </p>
         </div>
 
@@ -330,12 +351,12 @@ export function DashboardPage({
 
       {/* Main Split Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Series List */}
+        {/* Left: Visual Series Catalog */}
         <section className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
           <div className="p-4 border-b border-slate-200 dark:border-zinc-800 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-indigo-500" />
-              Danh sách Bộ truyện ({filteredSeries.length})
+              Thư viện Bộ truyện ({filteredSeries.length})
             </h3>
 
             <div className="flex gap-2">
@@ -365,74 +386,119 @@ export function DashboardPage({
             </div>
           </div>
 
-          <div className="divide-y divide-slate-100 dark:divide-zinc-800 max-h-[640px] overflow-y-auto">
+          <div className="p-3 space-y-2.5 max-h-[680px] overflow-y-auto">
             {filteredSeries.length === 0 ? (
               <div className="p-10 text-center space-y-3">
                 <div className="w-11 h-11 mx-auto rounded-xl bg-slate-100 dark:bg-zinc-800 flex items-center justify-center text-slate-400">
                   <BookOpen className="w-5 h-5" />
                 </div>
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  Chưa có bộ truyện nào. Bấm "Tạo bộ truyện mới" để bắt đầu.
+                  Chưa có bộ truyện nào khớp bộ lọc. Bấm &ldquo;Tạo bộ truyện
+                  mới&rdquo; để bắt đầu.
                 </p>
               </div>
             ) : (
               filteredSeries.map((series) => {
                 const isSelected = selectedSeries?.id === series.id
+                const accent = LANG_ACCENT[series.source_lang]
+                const done = series.completed_chapters ?? 0
+                const total = series.total_chapters ?? 0
+                const pct = calcProgress(done, total)
+                const pendingRel = series.pending_relationships_count ?? 0
                 return (
                   <div
                     key={series.id}
                     onClick={() => onSelectSeries(series)}
-                    className={`p-3.5 cursor-pointer transition-colors ${
+                    className={`relative rounded-xl border overflow-hidden cursor-pointer transition-all ${
                       isSelected
-                        ? 'bg-indigo-50/70 dark:bg-indigo-500/10 border-l-3 border-l-indigo-600'
-                        : 'hover:bg-slate-50 dark:hover:bg-zinc-800/50 border-l-3 border-l-transparent'
+                        ? `${accent.ring} bg-indigo-50/50 dark:bg-indigo-500/10 shadow-xs`
+                        : 'border-slate-200/80 dark:border-zinc-800 bg-white dark:bg-zinc-900/70 hover:border-slate-300 dark:hover:border-zinc-700'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <h4 className="font-semibold text-sm text-slate-900 dark:text-zinc-100 truncate">
-                          {series.title}
-                        </h4>
-                        <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded border ${LANG_META[series.source_lang].badgeClass}`}
+                    {/* Left language color stripe */}
+                    <span
+                      aria-hidden="true"
+                      className={`absolute left-0 top-0 bottom-0 w-1.5 ${accent.stripe}`}
+                    />
+
+                    <div className="pl-4 pr-3 py-3 space-y-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h4 className="font-semibold text-sm text-slate-900 dark:text-zinc-100 truncate">
+                            {series.title}
+                          </h4>
+                          <div className="flex flex-wrap items-center gap-1.5 mt-1">
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-semibold rounded border ${LANG_META[series.source_lang].badgeClass}`}
+                            >
+                              {LANG_META[series.source_lang].short}
+                            </span>
+                            <span
+                              className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded border ${MODE_META[series.translation_mode].badgeClass}`}
+                            >
+                              {MODE_META[series.translation_mode].label}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            title="Chỉnh sửa bộ truyện"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              openEditSeriesModal(series)
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
                           >
-                            {LANG_META[series.source_lang].short}
-                          </span>
-                          <span
-                            className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium rounded border ${MODE_META[series.translation_mode].badgeClass}`}
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Xóa bộ truyện"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              void handleDeleteSeries(series)
+                            }}
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
                           >
-                            {MODE_META[series.translation_mode].label}
-                          </span>
-                          <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                            {series.volume_count} tập
-                          </span>
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          title="Chỉnh sửa bộ truyện"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            openEditSeriesModal(series)
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          title="Xóa bộ truyện"
-                          onClick={(e) => {
-                            e.stopPropagation()
-                            void handleDeleteSeries(series)
-                          }}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
+                      {/* Progress bar */}
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
+                          <span>
+                            {done}/{total} chương
+                          </span>
+                          <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                            {pct}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                          <div
+                            className={`h-full rounded-full transition-all ${accent.bar}`}
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Compact stats footer */}
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                        <span>{series.volume_count} tập</span>
+                        <span>
+                          {(series.approved_glossary_count ?? 0).toLocaleString(
+                            'vi-VN',
+                          )}{' '}
+                          thuật ngữ
+                        </span>
+                        {pendingRel > 0 && (
+                          <span className="text-amber-600 dark:text-amber-400 font-medium">
+                            {pendingRel} xưng hô chờ duyệt
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -442,58 +508,158 @@ export function DashboardPage({
           </div>
         </section>
 
-        {/* Right: Selected Series Details + Volumes + Chapter Manager */}
+        {/* Right: Selected Series Workspace */}
         <section className="lg:col-span-8 space-y-5">
           {selectedSeries ? (
             <>
-              {/* Series Summary Card */}
-              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 shadow-xs space-y-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded-md border ${LANG_META[selectedSeries.source_lang].badgeClass}`}
-                      >
-                        {LANG_META[selectedSeries.source_lang].label}
-                      </span>
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-md border ${MODE_META[selectedSeries.translation_mode].badgeClass}`}
-                      >
-                        {MODE_META[selectedSeries.translation_mode].label}
-                      </span>
+              {/* Hero Series Card */}
+              <div
+                className={`relative rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs`}
+              >
+                <div
+                  className={`h-1.5 w-full ${LANG_ACCENT[selectedSeries.source_lang].stripe}`}
+                />
+                <div
+                  className={`p-5 bg-gradient-to-br ${LANG_ACCENT[selectedSeries.source_lang].softBg} space-y-4`}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 text-xs font-semibold rounded-md border ${LANG_META[selectedSeries.source_lang].badgeClass}`}
+                        >
+                          {LANG_META[selectedSeries.source_lang].label}
+                        </span>
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 text-xs font-medium rounded-md border ${MODE_META[selectedSeries.translation_mode].badgeClass}`}
+                        >
+                          {MODE_META[selectedSeries.translation_mode].label}
+                        </span>
+                      </div>
+                      <h3 className="text-xl font-bold text-slate-900 dark:text-zinc-100">
+                        {selectedSeries.title}
+                      </h3>
+                      <p className="text-xs text-slate-500 dark:text-zinc-400">
+                        {MODE_META[selectedSeries.translation_mode].desc}
+                      </p>
                     </div>
-                    <h3 className="text-xl font-bold text-slate-900 dark:text-zinc-100">
-                      {selectedSeries.title}
-                    </h3>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('translate')}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Chỉnh Prompt & Dịch
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditSeriesModal(selectedSeries)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                      >
+                        <Edit3 className="w-3.5 h-3.5" />
+                        Cấu hình truyện
+                      </button>
+                    </div>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => openEditSeriesModal(selectedSeries)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Cấu hình truyện
-                  </button>
+                  {/* 4 Interactive KPI Tiles */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('translate')}
+                      className="text-left rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/70 p-3.5 hover:border-indigo-400 transition-colors cursor-pointer space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        <span>Tiến độ dịch</span>
+                        <Languages className="w-3.5 h-3.5 text-indigo-500" />
+                      </div>
+                      <div className="text-xl font-bold text-slate-900 dark:text-zinc-100">
+                        {seriesProgress}%
+                      </div>
+                      <div className="h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                        <div
+                          className={`h-full rounded-full ${LANG_ACCENT[selectedSeries.source_lang].bar}`}
+                          style={{ width: `${seriesProgress}%` }}
+                        />
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('chapters')}
+                      className="text-left rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/70 p-3.5 hover:border-indigo-400 transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        <span>Số tập và chương</span>
+                        <FileStack className="w-3.5 h-3.5 text-emerald-500" />
+                      </div>
+                      <div className="text-xl font-bold text-slate-900 dark:text-zinc-100">
+                        {selectedSeries.volume_count} tập
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        {selectedSeries.completed_chapters ?? 0}/
+                        {selectedSeries.total_chapters ?? 0} chương đã dịch
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('glossary')}
+                      className="text-left rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/70 p-3.5 hover:border-indigo-400 transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        <span>Thuật ngữ đã duyệt</span>
+                        <BookMarked className="w-3.5 h-3.5 text-sky-500" />
+                      </div>
+                      <div className="text-xl font-bold text-slate-900 dark:text-zinc-100">
+                        {(
+                          selectedSeries.approved_glossary_count ?? 0
+                        ).toLocaleString('vi-VN')}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                        Mở Kho thuật ngữ
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('characters')}
+                      className="text-left rounded-xl border border-slate-200/80 dark:border-zinc-800 bg-white/90 dark:bg-zinc-950/70 p-3.5 hover:border-indigo-400 transition-colors cursor-pointer space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        <span>Xưng hô chờ duyệt</span>
+                        <Users className="w-3.5 h-3.5 text-violet-500" />
+                      </div>
+                      <div
+                        className={`text-xl font-bold ${
+                          (selectedSeries.pending_relationships_count ?? 0) > 0
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {selectedSeries.pending_relationships_count ?? 0}
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400 flex items-center gap-1">
+                        {(selectedSeries.pending_relationships_count ?? 0) ===
+                        0 ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                            Đã rà soát gọn
+                          </>
+                        ) : (
+                          'Cần duyệt & khóa'
+                        )}
+                      </div>
+                    </button>
+                  </div>
                 </div>
-
-                {selectedSeries.system_prompt ? (
-                  <p className="text-xs text-slate-600 dark:text-zinc-400 bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-zinc-800 rounded-xl px-3.5 py-2.5 line-clamp-2 whitespace-pre-wrap">
-                    {selectedSeries.system_prompt}
-                  </p>
-                ) : (
-                  <div className="text-xs text-slate-500 dark:text-zinc-400">
-                    Tệp lệnh dịch chuẩn:{' '}
-                    <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800">
-                      {selectedSeries.master_prompt_file}
-                    </code>
-                  </div>
-                )}
               </div>
 
-              {/* Volumes Section */}
+              {/* Volumes Section with Progress Bars & Per-Volume Quick Navigation */}
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-                <div className="px-4 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3">
+                <div className="px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3">
                   <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
                     <Layers className="w-4 h-4 text-indigo-500" />
                     Danh sách Tập / Quyển ({volumes.length})
@@ -511,7 +677,7 @@ export function DashboardPage({
                 {volumes.length === 0 ? (
                   <div className="p-8 text-center space-y-2">
                     <p className="text-xs text-slate-500 dark:text-zinc-400">
-                      Bộ truyện này chưa có tập/quyển nào.
+                      Bộ truyện này chưa có tập hoặc quyển nào.
                     </p>
                     <button
                       type="button"
@@ -526,86 +692,149 @@ export function DashboardPage({
                     {volumes.map((vol) => {
                       const activeVol = selectedVolume?.id === vol.id
                       const statusMeta = VOLUME_STATUS_META[vol.status]
+                      const vDone = vol.completed_chapters ?? 0
+                      const vTotal = vol.total_chapters ?? 0
+                      const vPct = calcProgress(vDone, vTotal)
                       return (
                         <div
                           key={vol.id}
                           onClick={() => onSelectVolume(vol)}
-                          className={`px-4 py-3 flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                          className={`px-5 py-4 space-y-3 cursor-pointer transition-colors ${
                             activeVol
                               ? 'bg-indigo-50/60 dark:bg-indigo-500/10 border-l-3 border-l-indigo-600'
                               : 'hover:bg-slate-50 dark:hover:bg-zinc-800/40 border-l-3 border-l-transparent'
                           }`}
                         >
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
-                                #{vol.volume_number}
-                              </span>
-                              <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 truncate">
-                                {formatVolumeLabel(vol)}
-                              </span>
-                              <span
-                                className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full ${statusMeta.badgeClass}`}
-                              >
-                                {statusMeta.label}
-                              </span>
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="min-w-0 space-y-1 flex-1">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="inline-flex items-center justify-center px-2 py-0.5 rounded-md text-[11px] font-bold bg-slate-900 text-white dark:bg-zinc-100 dark:text-zinc-900">
+                                  #{vol.volume_number}
+                                </span>
+                                <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 truncate">
+                                  {formatVolumeLabel(vol)}
+                                </span>
+                                <span
+                                  className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-full ${statusMeta.badgeClass}`}
+                                >
+                                  {statusMeta.label}
+                                </span>
+                              </div>
+                              {vol.volume_summary && (
+                                <p className="text-xs text-slate-500 dark:text-zinc-400 line-clamp-1">
+                                  {vol.volume_summary}
+                                </p>
+                              )}
                             </div>
-                            {vol.volume_summary && (
-                              <p className="text-xs text-slate-500 dark:text-zinc-400 line-clamp-1 mt-0.5">
-                                {vol.volume_summary}
-                              </p>
-                            )}
+
+                            {/* Volume edit/import/delete tools */}
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                title="Nhập tệp EPUB, TXT hoặc Word"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  onSelectVolume(vol)
+                                  setImportingVolume(vol)
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                                Nhập sách
+                              </button>
+                              <button
+                                type="button"
+                                title="Sửa tập"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  openEditVolumeModal(vol)
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title="Xóa tập"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void handleDeleteVolume(vol)
+                                }}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              title="Mở Kho chương của tập này"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onSelectVolume(vol)
-                                onOpenChapters()
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-500/10 hover:bg-emerald-100 dark:hover:bg-emerald-500/20 cursor-pointer"
-                            >
-                              <FileStack className="w-3.5 h-3.5" />
-                              Kho chương
-                            </button>
-                            <button
-                              type="button"
-                              title="Nhập tệp EPUB, TXT hoặc Word"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                onSelectVolume(vol)
-                                setImportingVolume(vol)
-                              }}
-                              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
-                            >
-                              <Upload className="w-3.5 h-3.5" />
-                              Nhập sách
-                            </button>
-                            <button
-                              type="button"
-                              title="Sửa tập"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openEditVolumeModal(vol)
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
-                            >
-                              <Edit3 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              title="Xóa tập"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void handleDeleteVolume(vol)
-                              }}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-white dark:hover:bg-zinc-800 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                          {/* Volume Progress + Quick Step Buttons */}
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="flex-1 max-w-xs space-y-1">
+                              <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-zinc-400">
+                                <span>
+                                  {vDone}/{vTotal} chương ({vPct}%)
+                                </span>
+                                <span>
+                                  {(vol.glossary_count ?? 0).toLocaleString(
+                                    'vi-VN',
+                                  )}{' '}
+                                  thuật ngữ
+                                </span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
+                                <div
+                                  className="h-full rounded-full bg-indigo-500 transition-all"
+                                  style={{ width: `${vPct}%` }}
+                                />
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  jumpToVolumeSection(vol, 'chapters')
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 hover:text-indigo-700 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-300 cursor-pointer"
+                              >
+                                <FileStack className="w-3.5 h-3.5" />
+                                Kho chương
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  jumpToVolumeSection(vol, 'glossary')
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 hover:bg-sky-50 hover:text-sky-700 dark:hover:bg-sky-500/15 dark:hover:text-sky-300 cursor-pointer"
+                              >
+                                <BookMarked className="w-3.5 h-3.5" />
+                                Thuật ngữ
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  jumpToVolumeSection(vol, 'translate')
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 cursor-pointer"
+                              >
+                                <Languages className="w-3.5 h-3.5" />
+                                Dịch thuật
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  jumpToVolumeSection(vol, 'proofread')
+                                }}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer"
+                              >
+                                <CheckCheck className="w-3.5 h-3.5" />
+                                Hiệu đính
+                              </button>
+                            </div>
                           </div>
                         </div>
                       )
@@ -624,7 +853,7 @@ export function DashboardPage({
               </h3>
               <p className="text-sm text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
                 Tạo một bộ truyện với ngôn ngữ gốc (Nhật, Trung hoặc Hàn) và chế
-                độ dịch phù hợp, sau đó thêm Tập / Quyển để bắt đầu.
+                độ dịch mặc định, sau đó thêm Tập / Quyển để bắt đầu.
               </p>
               <button
                 type="button"
@@ -638,10 +867,10 @@ export function DashboardPage({
         </section>
       </div>
 
-      {/* Create/Edit Series Modal */}
+      {/* Create/Edit Series Modal (Clean & Focused — Prompt editor moved to TranslateTab) */}
       {seriesModalOpen && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
+          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingSeries ? 'Chỉnh sửa Bộ truyện' : 'Tạo Bộ truyện mới'}
@@ -667,7 +896,7 @@ export function DashboardPage({
                   onChange={(e) =>
                     setSeriesForm({ ...seriesForm, title: e.target.value })
                   }
-                  placeholder="VD: Mushoku Tensei, Quỷ Bí Chi Chủ, Solo Leveling..."
+                  placeholder="VD: Thất Nghiệp Chuyển Sinh, Quỷ Bí Chi Chủ, Solo Leveling..."
                   className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 />
               </div>
@@ -701,7 +930,7 @@ export function DashboardPage({
 
               <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-zinc-200 mb-1.5">
-                  Chế độ dịch
+                  Chế độ dịch mặc định
                 </label>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                   {(['ln_vn', 'freeform', 'hybrid'] as TranslationMode[]).map(
@@ -736,109 +965,13 @@ export function DashboardPage({
                 </div>
               </div>
 
-              {seriesForm.translation_mode === 'hybrid' && (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60 p-4 space-y-3">
-                  <div className="text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                    Tùy chọn ngữ cảnh Hybrid
-                  </div>
-                  <div className="grid grid-cols-2 gap-2.5 text-sm">
-                    {(
-                      [
-                        ['use_glossary', 'Nạp bảng thuật ngữ (Glossary)'],
-                        ['use_characters', 'Nạp danh sách nhân vật (Roster)'],
-                        ['use_relationships', 'Nạp quan hệ & xưng hô'],
-                        ['use_subarc', 'Nạp trạng thái Sub-Arc'],
-                      ] as const
-                    ).map(([key, label]) => (
-                      <label
-                        key={key}
-                        className="flex items-center gap-2 text-slate-700 dark:text-zinc-300 cursor-pointer"
-                      >
-                        <input
-                          type="checkbox"
-                          checked={seriesForm.hybrid_config[key]}
-                          onChange={(e) =>
-                            setSeriesForm({
-                              ...seriesForm,
-                              hybrid_config: {
-                                ...seriesForm.hybrid_config,
-                                [key]: e.target.checked,
-                              },
-                            })
-                          }
-                          className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                        />
-                        <span className="text-xs">{label}</span>
-                      </label>
-                    ))}
-                  </div>
-                  <div className="flex items-center gap-3 pt-1">
-                    <label className="text-xs text-slate-600 dark:text-zinc-400">
-                      Số dòng ngữ cảnh nối tiếp (rolling context):
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={50}
-                      value={seriesForm.hybrid_config.rolling_context_lines}
-                      onChange={(e) =>
-                        setSeriesForm({
-                          ...seriesForm,
-                          hybrid_config: {
-                            ...seriesForm.hybrid_config,
-                            rolling_context_lines: Math.max(
-                              0,
-                              Number(e.target.value) || 0,
-                            ),
-                          },
-                        })
-                      }
-                      className="w-20 px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                    />
-                  </div>
-                </div>
-              )}
-
-              {presets.length > 0 && (
-                <div>
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1.5">
-                    <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
-                    Nạp nhanh từ Prompt Preset:
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {presets.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => applyPresetToForm(preset)}
-                        className="px-2.5 py-1 rounded-lg text-xs border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:border-indigo-400 hover:text-indigo-600 dark:hover:text-indigo-300 transition-colors cursor-pointer"
-                      >
-                        {preset.name}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div>
-                <label className="block text-sm font-medium text-slate-700 dark:text-zinc-200 mb-1.5">
-                  System Prompt / Hướng dẫn văn phong
-                </label>
-                <textarea
-                  rows={5}
-                  value={seriesForm.system_prompt}
-                  onChange={(e) =>
-                    setSeriesForm({
-                      ...seriesForm,
-                      system_prompt: e.target.value,
-                    })
-                  }
-                  placeholder="Nhập hướng dẫn dịch cho chế độ Dịch Tự Do (Freeform) / Hybrid hoặc ghi chú bổ sung..."
-                  className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
+              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 px-4 py-3 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
+                Bạn có thể chọn Mẫu lệnh dịch và chỉnh chi tiết 3 phần{' '}
+                <strong>Vai trò · Nhiệm vụ · Văn phong</strong> ngay tại mục{' '}
+                <strong>Dịch thuật</strong> trước khi chạy.
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
                 <button
                   type="button"
                   onClick={() => setSeriesModalOpen(false)}
@@ -863,15 +996,15 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Create/Edit Volume Modal (Flexible freeform label) */}
+      {/* Create/Edit Volume Modal */}
       {volumeModalOpen && selectedSeries && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingVolume
-                  ? `Chỉnh sửa ${formatVolumeLabel(editingVolume)}`
-                  : `Thêm Tập / Quyển — ${selectedSeries.title}`}
+                  ? 'Chỉnh sửa Tập / Quyển'
+                  : 'Thêm Tập / Quyển mới'}
               </h3>
               <button
                 type="button"
@@ -885,8 +1018,8 @@ export function DashboardPage({
             <form onSubmit={handleSaveVolume} className="p-6 space-y-4">
               <div className="grid grid-cols-3 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-200 mb-1">
-                    Thứ tự #
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Thứ tự *
                   </label>
                   <input
                     type="number"
@@ -900,14 +1033,14 @@ export function DashboardPage({
                   />
                 </div>
                 <div className="col-span-2">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-200 mb-1">
-                    Nhãn hiển thị (tùy chọn — để trống tự đặt "Tập {volNumber}")
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Nhãn hiển thị (tự do)
                   </label>
                   <input
                     type="text"
                     value={volTitle}
                     onChange={(e) => setVolTitle(e.target.value)}
-                    placeholder={`VD: Quyển ${volNumber}, Chương 1-200, Full Truyện...`}
+                    placeholder="VD: Quyển 1, Chương 1–200, Trọn bộ..."
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
@@ -915,35 +1048,21 @@ export function DashboardPage({
 
               <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 <span className="text-slate-400">Gợi ý nhanh:</span>
-                {VOLUME_LABEL_SUGGESTIONS.map((label) => (
+                {VOLUME_LABEL_SUGGESTIONS.map((sugg) => (
                   <button
-                    key={label}
+                    key={sugg}
                     type="button"
-                    onClick={() => setVolTitle(label)}
-                    className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 hover:border-indigo-400 cursor-pointer"
+                    onClick={() => setVolTitle(sugg)}
+                    className="px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:border-indigo-400 cursor-pointer"
                   >
-                    {label}
+                    {sugg}
                   </button>
                 ))}
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-200 mb-1">
-                    RTAS nền (1.0 – 5.0)
-                  </label>
-                  <input
-                    type="number"
-                    step={0.1}
-                    min={1}
-                    max={5}
-                    value={volRtas}
-                    onChange={(e) => setVolRtas(Number(e.target.value) || 3.0)}
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-700 dark:text-zinc-200 mb-1">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Trạng thái
                   </label>
                   <select
@@ -962,22 +1081,36 @@ export function DashboardPage({
                     )}
                   </select>
                 </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Mức thân mật nền (1–5)
+                  </label>
+                  <input
+                    type="number"
+                    step={0.1}
+                    min={1}
+                    max={5}
+                    value={volRtas}
+                    onChange={(e) => setVolRtas(Number(e.target.value) || 3.0)}
+                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
               </div>
 
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-zinc-200 mb-1">
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                   Tóm tắt tập (tùy chọn)
                 </label>
                 <textarea
                   rows={3}
                   value={volSummary}
                   onChange={(e) => setVolSummary(e.target.value)}
-                  placeholder="Ghi chú bối cảnh chính hoặc mạch truyện..."
+                  placeholder="Ghi chú bối cảnh chính của tập hoặc quyển này..."
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
 
-              <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-100 dark:border-zinc-800">
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
                 <button
                   type="button"
                   onClick={() => setVolumeModalOpen(false)}
@@ -993,8 +1126,8 @@ export function DashboardPage({
                   {savingVolume
                     ? 'Đang lưu...'
                     : editingVolume
-                      ? 'Lưu thay đổi'
-                      : 'Tạo tập / quyển'}
+                      ? 'Lưu tập'
+                      : 'Tạo tập'}
                 </button>
               </div>
             </form>
@@ -1002,7 +1135,7 @@ export function DashboardPage({
         </div>
       )}
 
-      {/* Import Volume Book Modal */}
+      {/* Import EPUB/TXT/DOCX Modal */}
       {importingVolume && selectedSeries && (
         <ImportVolumeModal
           volume={importingVolume}
@@ -1012,6 +1145,8 @@ export function DashboardPage({
             notify(
               `Đã nhập ${res.chapters_imported} chương (${res.total_chars.toLocaleString('vi-VN')} ký tự) vào ${formatVolumeLabel(importingVolume)}.`,
             )
+            setImportingVolume(null)
+            void onRefreshSeries(selectedSeries.id)
             void onRefreshVolumes(selectedSeries.id, importingVolume.id)
           }}
         />
