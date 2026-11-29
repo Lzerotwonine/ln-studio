@@ -9,8 +9,11 @@ from app.models.schemas import (
     ApplyMasksRequest,
     ApplyMasksResponse,
     MaskSourceLang,
+    SensitiveMaskBulkDeleteRequest,
     SensitiveMaskBulkImportRequest,
     SensitiveMaskBulkImportResponse,
+    SensitiveMaskBulkUpdateRequest,
+    SensitiveMaskBulkUpdateResponse,
     SensitiveMaskCreate,
     SensitiveMaskResponse,
     SensitiveMaskUpdate,
@@ -18,7 +21,9 @@ from app.models.schemas import (
 )
 from app.services.mask_service import (
     apply_masks_to_chapter,
+    bulk_delete_masks,
     bulk_import_masks,
+    bulk_update_masks,
     delete_mask,
     list_masks,
     scan_sensitive_phrases,
@@ -92,6 +97,31 @@ def seed_sensitive_masks_default() -> SensitiveMaskBulkImportResponse:
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return SensitiveMaskBulkImportResponse(**res)
+
+
+@router.post("/masks/bulk-delete", response_model=dict[str, int])
+def delete_sensitive_masks_bulk(
+    payload: SensitiveMaskBulkDeleteRequest,
+) -> dict[str, int]:
+    return bulk_delete_masks(payload.mask_ids)
+
+
+@router.post("/masks/bulk-update", response_model=SensitiveMaskBulkUpdateResponse)
+def update_sensitive_masks_bulk(
+    payload: SensitiveMaskBulkUpdateRequest,
+) -> SensitiveMaskBulkUpdateResponse:
+    try:
+        res = bulk_update_masks(
+            payload.mask_ids,
+            source_lang=payload.source_lang,
+            update_scope=payload.update_scope,
+            series_id=payload.series_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return SensitiveMaskBulkUpdateResponse(**res)
 
 
 @router.patch("/masks/{mask_id}", response_model=SensitiveMaskResponse)

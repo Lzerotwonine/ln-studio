@@ -11,6 +11,8 @@ interface SafeReaderViewProps {
   glossaryHighlights: GlossaryHighlightItem[]
   searchQuery?: string
   searchCaseSensitive?: boolean
+  searchWholeWord?: boolean
+  searchRegex?: boolean
   activeSearchIndex?: number
   onHoverTerm: (term: GlossaryHighlightItem, rect: DOMRect) => void
   onLeaveTerm: () => void
@@ -47,29 +49,55 @@ function compileGlossary(highlights: GlossaryHighlightItem[]): CompiledGlossary 
   }
 }
 
+function compileSearchPattern(
+  query: string,
+  caseSensitive: boolean,
+  wholeWord: boolean,
+  useRegex: boolean,
+): RegExp | null {
+  if (!query) return null
+  try {
+    let src = useRegex ? query : escapeRegExp(query)
+    if (wholeWord) {
+      src = `(?<![\\p{L}\\p{N}_])(?:${src})(?![\\p{L}\\p{N}_])`
+    }
+    return new RegExp(src, caseSensitive ? 'gu' : 'giu')
+  } catch {
+    return null
+  }
+}
+
 function renderSearchDecorated(
   text: string,
-  searchQuery: string,
-  caseSensitive: boolean,
+  searchRe: RegExp | null,
   counter: { current: number },
   activeIndex: number,
   keyPrefix: string,
 ): React.ReactNode {
-  if (!searchQuery) return text
-  const re = new RegExp(`(${escapeRegExp(searchQuery)})`, caseSensitive ? 'g' : 'gi')
-  const parts = text.split(re)
-  if (parts.length === 1) return text
-  return parts.map((p, idx) => {
-    if (!p) return null
-    const isMatch = caseSensitive
-      ? p === searchQuery
-      : p.toLowerCase() === searchQuery.toLowerCase()
-    if (!isMatch) return <React.Fragment key={`${keyPrefix}-s${idx}`}>{p}</React.Fragment>
+  if (!searchRe || !text) return text
+  const re = new RegExp(searchRe.source, searchRe.flags)
+  const nodes: React.ReactNode[] = []
+  let last = 0
+  let m: RegExpExecArray | null
+  let step = 0
+  while ((m = re.exec(text)) !== null && step < 4000) {
+    step += 1
+    if (m[0].length === 0) {
+      re.lastIndex += 1
+      continue
+    }
+    if (m.index > last) {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-s${step}`}>
+          {text.slice(last, m.index)}
+        </React.Fragment>,
+      )
+    }
     const mIdx = counter.current++
     const isActive = mIdx === activeIndex
-    return (
+    nodes.push(
       <mark
-        key={`${keyPrefix}-m${idx}`}
+        key={`${keyPrefix}-m${step}`}
         data-raw-search-match={mIdx}
         className={`rounded px-0.5 ${
           isActive
@@ -77,17 +105,26 @@ function renderSearchDecorated(
             : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
         }`}
       >
-        {p}
-      </mark>
+        {m[0]}
+      </mark>,
     )
-  })
+    last = m.index + m[0].length
+  }
+  if (nodes.length === 0) return text
+  if (last < text.length) {
+    nodes.push(
+      <React.Fragment key={`${keyPrefix}-tail`}>
+        {text.slice(last)}
+      </React.Fragment>,
+    )
+  }
+  return nodes
 }
 
 function renderTextWithGlossaryAndSearch(
   text: string,
   compiled: CompiledGlossary,
-  searchQuery: string,
-  caseSensitive: boolean,
+  searchRe: RegExp | null,
   counter: { current: number },
   activeIndex: number,
   onHoverTerm: (term: GlossaryHighlightItem, rect: DOMRect) => void,
@@ -98,8 +135,7 @@ function renderTextWithGlossaryAndSearch(
   if (!compiled.regex) {
     return renderSearchDecorated(
       text,
-      searchQuery,
-      caseSensitive,
+      searchRe,
       counter,
       activeIndex,
       keyPrefix,
@@ -112,8 +148,7 @@ function renderTextWithGlossaryAndSearch(
     const term = compiled.map.get(part)
     const inner = renderSearchDecorated(
       part,
-      searchQuery,
-      caseSensitive,
+      searchRe,
       counter,
       activeIndex,
       `${keyPrefix}-g${idx}`,
@@ -142,6 +177,8 @@ export function SafeReaderView({
   glossaryHighlights,
   searchQuery = '',
   searchCaseSensitive = false,
+  searchWholeWord = false,
+  searchRegex = false,
   activeSearchIndex = -1,
   onHoverTerm,
   onLeaveTerm,
@@ -153,6 +190,17 @@ export function SafeReaderView({
   const compiled = useMemo(
     () => compileGlossary(glossaryHighlights),
     [glossaryHighlights],
+  )
+
+  const searchRe = useMemo(
+    () =>
+      compileSearchPattern(
+        searchQuery,
+        searchCaseSensitive,
+        searchWholeWord,
+        searchRegex,
+      ),
+    [searchQuery, searchCaseSensitive, searchWholeWord, searchRegex],
   )
 
   const parsedDoc = useMemo(() => {
@@ -182,8 +230,7 @@ export function SafeReaderView({
       return renderTextWithGlossaryAndSearch(
         text,
         compiled,
-        searchQuery,
-        searchCaseSensitive,
+        searchRe,
         matchCounter,
         activeSearchIndex,
         onHoverTerm,
@@ -422,8 +469,7 @@ export function SafeReaderView({
       const rendered = renderTextWithGlossaryAndSearch(
         line,
         compiled,
-        searchQuery,
-        searchCaseSensitive,
+        searchRe,
         matchCounter,
         activeSearchIndex,
         onHoverTerm,
@@ -431,7 +477,7 @@ export function SafeReaderView({
         `fb-${idx}`,
       )
       return (
-        <p key={idx} className="my-2.5 leading-[1.9]">
+        <p key={idx} className="my-2.5 first:mt-0 leading-[1.75]">
           {rendered}
         </p>
       )
@@ -442,7 +488,7 @@ export function SafeReaderView({
     <>
       <article
         style={{ fontSize: `${fontSize}px` }}
-        className="p-6 font-serif text-slate-800 dark:text-zinc-200 select-text"
+        className="p-6 font-serif leading-[1.75] text-slate-800 dark:text-zinc-200 select-text [&>*:first-child]:mt-0 [&>*:first-child]:pt-0"
       >
         {parsedDoc?.body?.firstElementChild
           ? Array.from(parsedDoc.body.firstElementChild.childNodes).map(

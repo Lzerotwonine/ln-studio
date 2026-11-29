@@ -1,13 +1,6 @@
-import {
-  ArrowRight,
-  BookOpen,
-  FileStack,
-  Upload,
-  X,
-} from 'lucide-react'
+import { ArrowRight, BookOpen, FileStack, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { ChapterManagerPanel } from '../components/ChapterManagerPanel'
-import { ImportVolumeModal } from '../components/ImportVolumeModal'
 import type { NavSection, Series, Volume } from '../types'
 import { formatVolumeLabel } from '../types'
 
@@ -27,10 +20,7 @@ export function ChaptersPage({
   selectedVolume,
   onBackToDashboard,
   onNavigate,
-  onRefreshVolumes,
 }: ChaptersPageProps) {
-  const [importOpen, setImportOpen] = useState(false)
-  const [refreshSignal, setRefreshSignal] = useState(0)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
@@ -50,8 +40,8 @@ export function ChaptersPage({
             Chọn bộ truyện và tập để mở Kho chương
           </h2>
           <p className="text-sm text-slate-500 dark:text-zinc-400">
-            Hãy tạo bộ truyện và thêm ít nhất một tập ở mục Quản lý truyện trước
-            khi nhập sách hoặc biên tập danh sách chương.
+            Hãy tạo bộ truyện, thêm tập và nhập sách tại mục Quản lý truyện
+            trước khi biên tập danh sách chương.
           </p>
           <button
             type="button"
@@ -80,20 +70,12 @@ export function ChaptersPage({
             </span>
           </div>
           <p className="text-sm text-slate-500 dark:text-zinc-400 mt-1">
-            Nhập tệp EPUB, TXT hoặc Word, xem trước bản gốc, đổi tên chương,
-            tách chương tại vị trí con trỏ và gộp chương dễ dàng.
+            Dán thêm chương mới, xem trước bản gốc, đổi tên trực tiếp, tách
+            chương tại vị trí con trỏ, gộp chương kế tiếp hoặc xóa lẻ.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setImportOpen(true)}
-            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer"
-          >
-            <Upload className="w-4 h-4" />
-            Nhập tệp sách
-          </button>
           <button
             type="button"
             onClick={() => onNavigate('glossary')}
@@ -125,30 +107,12 @@ export function ChaptersPage({
         </div>
       )}
 
-      {/* Full-width Chapter Manager */}
+      {/* Full-width Chapter Manager (no redundant book import button) */}
       <ChapterManagerPanel
         volume={selectedVolume}
-        refreshSignal={refreshSignal}
-        onOpenImportModal={() => setImportOpen(true)}
         onNotify={notify}
         onError={setErrorMsg}
       />
-
-      {importOpen && (
-        <ImportVolumeModal
-          volume={selectedVolume}
-          seriesTitle={selectedSeries.title}
-          onClose={() => setImportOpen(false)}
-          onImported={(res) => {
-            setImportOpen(false)
-            notify(
-              `Đã nhập ${res.chapters_imported} chương (${res.total_chars.toLocaleString('vi-VN')} ký tự) từ "${res.filename}".`,
-            )
-            setRefreshSignal((s) => s + 1)
-            void onRefreshVolumes(selectedSeries.id, selectedVolume.id)
-          }}
-        />
-      )}
     </div>
   )
 }

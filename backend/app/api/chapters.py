@@ -42,6 +42,8 @@ async def import_volume_book(
     chunk_min: int = Form(default=4000),
     chunk_max: int = Form(default=5000),
     replace_existing: bool = Form(default=True),
+    auto_split_long: bool = Form(default=True),
+    long_chapter_threshold: int = Form(default=5000),
 ) -> VolumeImportResponse:
     if not file.filename:
         raise HTTPException(status_code=400, detail="Thiếu tên tệp tải lên.")
@@ -60,6 +62,8 @@ async def import_volume_book(
             chunk_min=chunk_min,
             chunk_max=chunk_max,
             replace_existing=replace_existing,
+            auto_split_long=auto_split_long,
+            long_chapter_threshold=long_chapter_threshold,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

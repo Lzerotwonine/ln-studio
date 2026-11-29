@@ -111,12 +111,12 @@ _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?\.\n])")
 _MULTI_BLANK_LINES_RE = re.compile(r"\n{3,}")
 _TEXT_CHAPTER_HEADING_RE = re.compile(
     r"^(?:"
-    r"(?:第[一二三四五六七八九十百千万0-9０-９]+[章話回部節巻幕])|"
+    r"(?:第[一二三四五六七八九十百千万〇零0-9０-９]+[章話回部節巻幕])|"
     r"(?:プロローグ|エピローグ|序章|終章|幕間|あとがき|外伝|番外編)|"
-    r"(?:Chapter\s+\d+|Prologue|Epilogue|Interlude)|"
-    r"(?:Chương\s+\d+|Phần\s+\d+)|"
-    r"(?:제\s*\d+\s*[화장부편])"
-    r").*$",
+    r"(?:Chapter\s+\d+|Prologue|Epilogue|Interlude|Afterword)|"
+    r"(?:Chương\s+\d+|Hồi\s+\d+|Phần\s+\d+|Quyển\s+\d+|Mở\s+đầu|Lời\s+mở\s+đầu|Kết\s+thúc|Ngoại\s+truyện)|"
+    r"(?:제\s*\d+\s*[화장부편]|프롤로그|에필로그)"
+    r")(?:[\s:：.\-—–].*)?$",
     re.IGNORECASE,
 )
 
@@ -719,7 +719,15 @@ def parse_epub_bytes(
             or toc_titles.get(Path(item_name).name)
             or toc_titles.get(Path(item_name).name.lower())
         )
-        title = toc_title or html_title or f"Chương {len(sections) + 1}"
+        first_line_heading = ""
+        for ln in clean_text.splitlines():
+            cand = ln.strip()
+            if not cand:
+                continue
+            if len(cand) <= 80 and _TEXT_CHAPTER_HEADING_RE.match(cand):
+                first_line_heading = cand
+            break
+        title = toc_title or html_title or first_line_heading or f"Chương {len(sections) + 1}"
         sections.append((title, clean_text, reader_html))
 
     # Extract explicit book cover image if present and not already emitted in spine documents
@@ -780,8 +788,37 @@ def parse_txt_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
     return sections
 
 
+def _is_docx_heading_paragraph(para: Any, text: str) -> bool:
+    """Detect Heading 1/2/3 styles (including localized names or XML outlineLvl) or chapter title regex."""
+    style_name = (para.style.name or "").strip().lower() if para.style else ""
+    if (
+        style_name.startswith("heading 1")
+        or style_name.startswith("heading 2")
+        or style_name.startswith("heading 3")
+        or style_name == "heading"
+        or style_name.startswith("tiêu đề 1")
+        or style_name.startswith("tiêu đề 2")
+        or style_name.startswith("tiêu đề 3")
+        or style_name == "title"
+    ):
+        return True
+    try:
+        ppr = para._p.pPr  # type: ignore[attr-defined]
+        if ppr is not None:
+            for child in ppr:
+                if str(child.tag).endswith("outlineLvl"):
+                    lvl_val = child.get(
+                        "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}val"
+                    )
+                    if lvl_val is not None and int(lvl_val) <= 2:
+                        return True
+    except Exception:
+        pass
+    return len(text) <= 90 and bool(_TEXT_CHAPTER_HEADING_RE.match(text))
+
+
 def parse_docx_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
-    """Parse a DOCX file into sections (splitting by Heading styles if present)."""
+    """Parse a DOCX file into sections using Word Heading 1/2/3 styles + chapter heading regex."""
     doc = Document(io.BytesIO(file_bytes))
     sections: list[tuple[str, str]] = []
     current_title = "Chương 1"
@@ -791,10 +828,7 @@ def parse_docx_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
         text = para.text.strip()
         if not text:
             continue
-        style_name = (para.style.name or "").lower() if para.style else ""
-        is_heading = style_name.startswith("heading") or (
-            len(text) <= 80 and bool(_TEXT_CHAPTER_HEADING_RE.match(text))
-        )
+        is_heading = _is_docx_heading_paragraph(para, text)
         if is_heading and current_paras:
             sections.append((current_title, "\n\n".join(current_paras)))
             current_paras = []
@@ -922,6 +956,62 @@ def split_sections_to_chunks(
     return chunks
 
 
+def _split_long_chapter_on_paragraphs(
+    title: str,
+    raw_text: str,
+    source_html: str,
+    *,
+    threshold: int = 5000,
+) -> list[tuple[str, str, str]]:
+    """Split an oversized chapter cleanly along paragraph boundaries, keeping base title & order."""
+    limit = max(1000, int(threshold or 5000))
+    if len(raw_text) <= limit:
+        return [(title, raw_text, source_html)]
+
+    paragraphs: list[str] = []
+    for para in re.split(r"\n{2,}", raw_text):
+        cleaned = para.strip()
+        if not cleaned:
+            continue
+        if len(cleaned) > limit:
+            paragraphs.extend(_split_oversized_paragraph(cleaned, limit))
+        else:
+            paragraphs.append(cleaned)
+
+    if len(paragraphs) <= 1:
+        return [(title, raw_text, source_html)]
+
+    parts: list[str] = []
+    buf: list[str] = []
+    buf_len = 0
+    for para in paragraphs:
+        sep = 2 if buf else 0
+        if buf and buf_len + sep + len(para) > limit:
+            parts.append("\n\n".join(buf))
+            buf = [para]
+            buf_len = len(para)
+        else:
+            buf.append(para)
+            buf_len += sep + len(para)
+    if buf:
+        last_chunk = "\n\n".join(buf)
+        # Avoid tiny orphan tail (< 20% of threshold) if merging stays reasonable
+        if parts and len(last_chunk) < int(limit * 0.2) and len(parts[-1]) + 2 + len(last_chunk) <= int(limit * 1.25):
+            parts[-1] = f"{parts[-1]}\n\n{last_chunk}"
+        else:
+            parts.append(last_chunk)
+
+    if len(parts) <= 1:
+        return [(title, raw_text, source_html)]
+
+    base_title = (title or "").strip()
+    out: list[tuple[str, str, str]] = []
+    for idx, chunk in enumerate(parts, start=1):
+        part_title = base_title if idx == 1 else f"{base_title} (Phần {idx})"
+        out.append((part_title[:200], chunk, ""))
+    return out
+
+
 def parse_uploaded_book(
     filename: str,
     file_bytes: bytes,
@@ -930,6 +1020,8 @@ def parse_uploaded_book(
     keep_furigana: bool = True,
     chunk_min: int = 4000,
     chunk_max: int = 5000,
+    auto_split_long: bool = True,
+    long_chapter_threshold: int = 5000,
     volume_id: int | None = None,
 ) -> list[ParsedChapter]:
     """Parse an uploaded .epub, .txt, or .docx file into ParsedChapter records."""
@@ -953,7 +1045,18 @@ def parse_uploaded_book(
         plain_sections = [(t, txt) for t, txt, _html in sections_with_html]
         return split_sections_to_chunks(plain_sections, chunk_min=chunk_min, chunk_max=chunk_max)
 
-    # Default: preserve original chapter structure + sanitized source_html
+    # Preserve original chapter structure (+ optional paragraph-boundary split for long chapters)
+    final_sections: list[tuple[str, str, str]] = []
+    for title, raw_text, src_html in sections_with_html:
+        if auto_split_long and long_chapter_threshold > 0 and len(raw_text) > long_chapter_threshold:
+            final_sections.extend(
+                _split_long_chapter_on_paragraphs(
+                    title, raw_text, src_html, threshold=long_chapter_threshold
+                )
+            )
+        else:
+            final_sections.append((title, raw_text, src_html))
+
     return [
         ParsedChapter(
             chapter_index=idx,
@@ -961,7 +1064,7 @@ def parse_uploaded_book(
             raw_text=raw_text,
             source_html=src_html,
         )
-        for idx, (title, raw_text, src_html) in enumerate(sections_with_html, start=1)
+        for idx, (title, raw_text, src_html) in enumerate(final_sections, start=1)
     ]
 
 
@@ -975,6 +1078,8 @@ def import_book_to_volume(
     chunk_min: int = 4000,
     chunk_max: int = 5000,
     replace_existing: bool = True,
+    auto_split_long: bool = True,
+    long_chapter_threshold: int = 5000,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Parse uploaded book and save chapters to SQLite `chapters` table for the given volume."""
@@ -996,6 +1101,8 @@ def import_book_to_volume(
         keep_furigana=keep_furigana,
         chunk_min=chunk_min,
         chunk_max=chunk_max,
+        auto_split_long=auto_split_long,
+        long_chapter_threshold=long_chapter_threshold,
         volume_id=volume_id,
     )
 

@@ -218,6 +218,93 @@ def delete_mask(mask_id: int, db_path: Path | str | None = None) -> None:
             raise LookupError("Không tìm thấy quy tắc che từ.")
 
 
+def bulk_delete_masks(
+    mask_ids: list[int], db_path: Path | str | None = None
+) -> dict[str, int]:
+    cleaned_ids = sorted({int(mid) for mid in mask_ids if int(mid) > 0})
+    if not cleaned_ids:
+        return {"deleted": 0}
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with db_session(db_path) as conn:
+        cur = conn.execute(
+            f"DELETE FROM sensitive_masks WHERE id IN ({placeholders})",
+            cleaned_ids,
+        )
+        deleted = cur.rowcount
+    return {"deleted": int(deleted)}
+
+
+def bulk_update_masks(
+    mask_ids: list[int],
+    *,
+    source_lang: str | None = None,
+    update_scope: bool = False,
+    series_id: int | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, int]:
+    """Bulk-update language and/or scope (Global vs specific series) for selected mask IDs safely."""
+    cleaned_ids = sorted({int(mid) for mid in mask_ids if int(mid) > 0})
+    if not cleaned_ids:
+        return {"updated": 0, "merged": 0}
+
+    norm_lang = _normalize_lang(source_lang) if source_lang is not None else None
+    if norm_lang is None and not update_scope:
+        return {"updated": 0, "merged": 0}
+
+    updated = 0
+    merged = 0
+    placeholders = ",".join("?" for _ in cleaned_ids)
+    with db_session(db_path) as conn:
+        if update_scope and series_id is not None:
+            if (
+                conn.execute("SELECT id FROM series WHERE id = ?", (series_id,)).fetchone()
+                is None
+            ):
+                raise LookupError("Không tìm thấy bộ truyện đích.")
+
+        rows = conn.execute(
+            f"SELECT * FROM sensitive_masks WHERE id IN ({placeholders}) ORDER BY id ASC",
+            cleaned_ids,
+        ).fetchall()
+
+        for row in rows:
+            mid = int(row["id"])
+            phrase = str(row["raw_phrase"])
+            replacement = str(row["safe_replacement"])
+            next_lang = norm_lang if norm_lang is not None else str(row["source_lang"] or "all")
+            next_series_id = series_id if update_scope else row["series_id"]
+
+            if update_scope:
+                # Check if a conflicting entry with the same (series_id, raw_phrase) already exists
+                if next_series_id is None:
+                    conflict = conn.execute(
+                        "SELECT id FROM sensitive_masks WHERE series_id IS NULL AND raw_phrase = ? AND id != ?",
+                        (phrase, mid),
+                    ).fetchone()
+                else:
+                    conflict = conn.execute(
+                        "SELECT id FROM sensitive_masks WHERE series_id = ? AND raw_phrase = ? AND id != ?",
+                        (next_series_id, phrase, mid),
+                    ).fetchone()
+                if conflict is not None:
+                    conn.execute(
+                        "UPDATE sensitive_masks SET safe_replacement = ?, source_lang = ? WHERE id = ?",
+                        (replacement, next_lang, int(conflict["id"])),
+                    )
+                    conn.execute("DELETE FROM sensitive_masks WHERE id = ?", (mid,))
+                    merged += 1
+                    updated += 1
+                    continue
+
+            conn.execute(
+                "UPDATE sensitive_masks SET source_lang = ?, series_id = ? WHERE id = ?",
+                (next_lang, next_series_id, mid),
+            )
+            updated += 1
+
+    return {"updated": updated, "merged": merged}
+
+
 def bulk_import_masks(
     raw_text: str,
     *,

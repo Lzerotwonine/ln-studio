@@ -10,6 +10,7 @@ import {
   FileStack,
   HelpCircle,
   Info,
+  Keyboard,
   Languages,
   Layers,
   Lightbulb,
@@ -23,6 +24,7 @@ import {
 import { Fragment, useEffect, useMemo, useState } from 'react'
 import {
   CONTEXT_ARCHITECTURE_GUIDE,
+  EDITOR_SHORTCUTS_GUIDE,
   GLOSSARY_OF_TERMS,
   LANGUAGE_STYLE_GUIDES,
   TAB_GUIDES,
@@ -47,7 +49,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Quản lý truyện',
     icon: BookOpen,
     summary:
-      'Tạo bộ truyện, chọn ngôn ngữ gốc, tổ chức danh sách tập/quyển và theo dõi tiến độ tổng thể.',
+      'Tạo bộ truyện, chọn ngôn ngữ gốc, tổ chức danh sách tập/quyển, nhập tệp sách gốc và theo dõi tiến độ.',
   },
   {
     step: '02',
@@ -55,7 +57,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Kho chương',
     icon: FileStack,
     summary:
-      'Nhập tệp EPUB, TXT hoặc Word, giữ sạch ảnh minh họa, đổi tên, tách hoặc gộp chương trước khi dịch.',
+      'Kiểm tra danh sách chương, dán thêm chương thủ công, xem trước bản gốc, đổi tên, tách hoặc gộp chương.',
   },
   {
     step: '03',
@@ -79,7 +81,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Dịch thuật',
     icon: Languages,
     summary:
-      'Chỉnh Prompt mẫu 3 phần, dịch hàng loạt qua API (có 2 nút dừng an toàn) hoặc sao chép gói sang Dịch qua Web.',
+      'Chọn Prompt mẫu 3 phần, dịch hàng loạt qua API (có 2 nút dừng an toàn) hoặc sao chép gói sang Dịch qua Web.',
   },
   {
     step: '06',
@@ -87,7 +89,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
     summary:
-      'Đối chiếu Bản đọc – Bản dịch, xem trước Markdown kèm ảnh và xuất tệp Word / EPUB hoàn chỉnh.',
+      'Biên tập đa con trỏ, đối chiếu đoạn phát hiện sót dịch, xem trước Markdown kèm ảnh và xuất Word / EPUB.',
   },
 ]
 
@@ -211,6 +213,14 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
     [qNorm],
   )
 
+  const filteredShortcuts = useMemo(
+    () =>
+      EDITOR_SHORTCUTS_GUIDE.filter((s) =>
+        matches(s.keys, s.scope, s.action),
+      ),
+    [qNorm],
+  )
+
   const filteredTerms = useMemo(
     () =>
       GLOSSARY_OF_TERMS.filter((t) => matches(t.term, t.meaning, t.detail)),
@@ -241,10 +251,16 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
         })
       }
     }
+    if (filteredShortcuts.length > 0) {
+      list.push({
+        id: 'guide-shortcuts',
+        label: 'Phím tắt soạn thảo & hiệu đính',
+      })
+    }
     if (filteredTerms.length > 0) {
       list.push({
         id: 'guide-glossary',
-        label: 'Thuật ngữ & Phím tắt',
+        label: 'Giải thích thuật ngữ',
       })
     }
     return list
@@ -254,6 +270,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
     filteredContextLayers.length,
     filteredLangStyles.length,
     filteredTabs,
+    filteredShortcuts.length,
     filteredTerms.length,
   ])
 
@@ -303,6 +320,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
     filteredContextLayers.length +
     filteredLangStyles.length +
     filteredTabs.length +
+    filteredShortcuts.length +
     filteredTerms.length
 
   return (
@@ -501,7 +519,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                     <tr>
                       <th className="px-3.5 py-2.5 font-semibold">Chế độ</th>
                       <th className="px-3.5 py-2.5 font-semibold">
-                        Nguồn quy tắc / Lệnh dịch
+                        Nguồn quy tắc / Prompt
                       </th>
                       <th className="px-3.5 py-2.5 font-semibold">
                         Ngữ cảnh gửi kèm
@@ -660,7 +678,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
             </section>
           )}
 
-          {/* SECTION 4: DETAILED PER-TAB GUIDES (2 PARTS EACH) */}
+          {/* SECTION 4: DETAILED PER-TAB GUIDES */}
           {filteredTabs.length > 0 && (
             <section id="guide-tabs" className="scroll-mt-6 space-y-4">
               <div className="flex items-center gap-2">
@@ -670,8 +688,8 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                     Hướng dẫn chi tiết từng màn hình
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Mỗi màn hình gồm đầy đủ 2 phần: Các bước thao tác nhanh và
-                    Giải thích chi tiết chức năng.
+                    Các bước thao tác nhanh và giải thích chi tiết từng tùy chọn
+                    trên mỗi màn hình làm việc.
                   </p>
                 </div>
               </div>
@@ -717,10 +735,10 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                       </div>
 
                       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-                        {/* Part 1: Quick Steps */}
+                        {/* Quick Steps */}
                         <div className="lg:col-span-5 space-y-2.5">
                           <div className="text-[11px] font-bold uppercase tracking-wider text-indigo-600 dark:text-indigo-400">
-                            Phần 1 · Các bước thao tác nhanh
+                            Thao tác nhanh
                           </div>
                           {g.steps.map((step, i) => (
                             <div
@@ -744,10 +762,10 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                           ))}
                         </div>
 
-                        {/* Part 2: Detailed Explanation */}
+                        {/* Detailed Explanation */}
                         <div className="lg:col-span-7 space-y-2.5">
                           <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
-                            Phần 2 · Giải thích chi tiết chức năng
+                            Chi tiết tính năng
                           </div>
                           {g.details.map((block, bIdx) => (
                             <div
@@ -801,7 +819,57 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
             </section>
           )}
 
-          {/* SECTION 5: GLOSSARY OF TERMS & SHORTCUTS */}
+          {/* SECTION 5: EDITOR & PROOFREAD SHORTCUTS */}
+          {filteredShortcuts.length > 0 && (
+            <section
+              id="guide-shortcuts"
+              className="scroll-mt-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-4 shadow-xs"
+            >
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                  <Keyboard className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+                    Phím tắt soạn thảo và hiệu đính
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Tăng tốc biên tập văn bản, tìm thay thế chuẩn VS Code và chọn
+                    nhiều dòng trên bảng dữ liệu.
+                  </p>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-zinc-950/70 text-[11px] uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
+                    <tr>
+                      <th className="px-3.5 py-2.5 font-semibold">Phím tắt / Công tắc</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Màn hình</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Chức năng</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                    {filteredShortcuts.map((sc) => (
+                      <tr key={sc.keys} className="bg-white dark:bg-zinc-900">
+                        <td className="px-3.5 py-2.5 font-mono font-semibold text-indigo-700 dark:text-indigo-300 whitespace-nowrap">
+                          <HighlightText text={sc.keys} query={searchQuery} />
+                        </td>
+                        <td className="px-3.5 py-2.5 text-slate-600 dark:text-zinc-400 whitespace-nowrap">
+                          <HighlightText text={sc.scope} query={searchQuery} />
+                        </td>
+                        <td className="px-3.5 py-2.5 text-slate-700 dark:text-zinc-200 leading-relaxed">
+                          <HighlightText text={sc.action} query={searchQuery} />
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          )}
+
+          {/* SECTION 6: GLOSSARY OF TERMS */}
           {filteredTerms.length > 0 && (
             <section
               id="guide-glossary"
@@ -813,11 +881,11 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
-                    Giải thích thuật ngữ và Phím tắt
+                    Giải thích thuật ngữ
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Tra cứu nhanh các khái niệm chính, tên tệp kỹ thuật và phím
-                    tắt thao tác nhanh.
+                    Tra cứu nhanh các khái niệm và tên tệp thường gặp khi sử dụng
+                    LN-Studio.
                   </p>
                 </div>
               </div>

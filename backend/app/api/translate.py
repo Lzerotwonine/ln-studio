@@ -248,6 +248,7 @@ def save_chapter_web_translation(
             chapter_id,
             payload.translated_text,
             protected_images=payload.protected_images,
+            update_title=payload.update_title,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

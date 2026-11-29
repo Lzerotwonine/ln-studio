@@ -27,6 +27,7 @@ router = APIRouter(prefix="/api/presets", tags=["prompt presets"])
 def _row_to_preset(row: sqlite3.Row) -> PromptPresetResponse:
     keys = row.keys()
     content = str(row["content"] or "")
+    description = str(row["description"] or "") if "description" in keys else ""
     role_p = str(row["role_prompt"] or "") if "role_prompt" in keys else ""
     task_p = str(row["task_prompt"] or "") if "task_prompt" in keys else ""
     style_p = str(row["style_prompt"] or "") if "style_prompt" in keys else ""
@@ -37,6 +38,7 @@ def _row_to_preset(row: sqlite3.Row) -> PromptPresetResponse:
         name=row["name"],
         source_lang=row["source_lang"],
         mode=row["mode"],
+        description=description,
         content=content,
         role_prompt=role_p,
         task_prompt=task_p,
@@ -88,14 +90,15 @@ def create_preset(payload: PromptPresetCreate) -> PromptPresetResponse:
             cur = conn.execute(
                 """
                 INSERT INTO prompt_presets (
-                    name, source_lang, mode, content, role_prompt, task_prompt, style_prompt
+                    name, source_lang, mode, description, content, role_prompt, task_prompt, style_prompt
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload.name,
                     payload.source_lang,
                     payload.mode,
+                    payload.description.strip(),
                     effective_content,
                     role_p,
                     task_p,
@@ -105,7 +108,7 @@ def create_preset(payload: PromptPresetCreate) -> PromptPresetResponse:
         except sqlite3.IntegrityError:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Mẫu lệnh dịch '{payload.name}' đã tồn tại.",
+                detail=f"Prompt mẫu '{payload.name}' đã tồn tại.",
             )
         row = conn.execute(
             "SELECT * FROM prompt_presets WHERE id = ?", (cur.lastrowid,)
@@ -120,7 +123,7 @@ def update_preset(preset_id: int, payload: PromptPresetUpdate) -> PromptPresetRe
             "SELECT * FROM prompt_presets WHERE id = ?", (preset_id,)
         ).fetchone()
         if existing is None:
-            raise HTTPException(status_code=404, detail="Không tìm thấy mẫu lệnh dịch.")
+            raise HTTPException(status_code=404, detail="Không tìm thấy Prompt mẫu.")
 
         updates: list[str] = []
         params: list[Any] = []
@@ -129,6 +132,9 @@ def update_preset(preset_id: int, payload: PromptPresetUpdate) -> PromptPresetRe
             if val is not None:
                 updates.append(f"{field_name} = ?")
                 params.append(val)
+        if payload.description is not None:
+            updates.append("description = ?")
+            params.append(payload.description.strip())
 
         parts_provided = any(
             v is not None

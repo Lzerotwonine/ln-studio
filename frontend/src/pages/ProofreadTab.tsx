@@ -12,20 +12,28 @@ import {
   Edit3,
   Eye,
   FileText,
+  GitCompareArrows,
   Italic,
   MoreHorizontal,
   Quote,
   Replace,
   Save,
   Search,
+  SlidersHorizontal,
   Sparkles,
   X,
 } from 'lucide-react'
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionMenu } from '../components/ActionMenu'
 import { MarkdownPreview } from '../components/MarkdownPreview'
+import { ParagraphDiffView } from '../components/ParagraphDiffView'
 import { SafeReaderView } from '../components/SafeReaderView'
 import { TaskModelSelector } from '../components/TaskModelSelector'
+import {
+  type EditorSelectionRange,
+  TranslationCodeEditor,
+  type TranslationCodeEditorHandle,
+} from '../components/TranslationCodeEditor'
 import {
   extractErrorMessage,
   fetchChapterProofread,
@@ -44,7 +52,7 @@ import type {
   Series,
   Volume,
 } from '../types'
-import { formatVolumeLabel } from '../types'
+import { formatChapterDisplayTitle, formatVolumeLabel } from '../types'
 
 interface ProofreadTabProps {
   selectedSeries: Series | null
@@ -62,27 +70,103 @@ type QuoteTransformKind =
   | 'curly_to_single'
   | 'jp_to_curly'
 
+interface SearchMatchRange {
+  from: number
+  to: number
+  text: string
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
-function findAllMatchIndices(
-  text: string,
+function compileSearchRegex(
   query: string,
-  caseSensitive: boolean,
-): number[] {
-  if (!text || !query) return []
-  const hay = caseSensitive ? text : text.toLowerCase()
-  const needle = caseSensitive ? query : query.toLowerCase()
-  const indices: number[] = []
-  let pos = 0
-  while (pos <= hay.length - needle.length) {
-    const found = hay.indexOf(needle, pos)
-    if (found === -1) break
-    indices.push(found)
-    pos = found + Math.max(1, needle.length)
+  opts: { caseSensitive: boolean; wholeWord: boolean; regex: boolean },
+): { re: RegExp | null; error: string | null } {
+  if (!query) return { re: null, error: null }
+  try {
+    let pattern = opts.regex ? query : escapeRegExp(query)
+    if (opts.wholeWord) {
+      pattern = `(?<![\\p{L}\\p{N}_])(?:${pattern})(?![\\p{L}\\p{N}_])`
+    }
+    const flags = opts.caseSensitive ? 'gu' : 'giu'
+    return { re: new RegExp(pattern, flags), error: null }
+  } catch {
+    return { re: null, error: 'Regex không hợp lệ' }
   }
-  return indices
+}
+
+function findAllMatches(text: string, re: RegExp | null): SearchMatchRange[] {
+  if (!text || !re) return []
+  const cloned = new RegExp(re.source, re.flags)
+  const matches: SearchMatchRange[] = []
+  let m: RegExpExecArray | null
+  let guard = 0
+  while ((m = cloned.exec(text)) !== null && guard < 20000) {
+    guard += 1
+    if (m[0].length === 0) {
+      cloned.lastIndex += 1
+      continue
+    }
+    matches.push({ from: m.index, to: m.index + m[0].length, text: m[0] })
+  }
+  return matches
+}
+
+function applyPreserveCase(matched: string, replacement: string): string {
+  if (!matched || !replacement) return replacement
+  const upperMatched = matched.toLocaleUpperCase('vi-VN')
+  const lowerMatched = matched.toLocaleLowerCase('vi-VN')
+  const hasCasedLetters = upperMatched !== lowerMatched
+
+  if (!hasCasedLetters) return replacement
+  if (matched === upperMatched) {
+    return replacement.toLocaleUpperCase('vi-VN')
+  }
+  if (matched === lowerMatched) {
+    return replacement.toLocaleLowerCase('vi-VN')
+  }
+
+  const chars = Array.from(matched)
+  const first = chars[0]
+  const rest = chars.slice(1).join('')
+  if (
+    first === first.toLocaleUpperCase('vi-VN') &&
+    first !== first.toLocaleLowerCase('vi-VN') &&
+    rest === rest.toLocaleLowerCase('vi-VN')
+  ) {
+    const repChars = Array.from(replacement)
+    if (repChars.length === 0) return replacement
+    return (
+      repChars[0].toLocaleUpperCase('vi-VN') +
+      repChars.slice(1).join('').toLocaleLowerCase('vi-VN')
+    )
+  }
+
+  // Title Case across words
+  const words = matched.split(/\s+/).filter(Boolean)
+  const isTitleCase =
+    words.length > 1 &&
+    words.every((w) => {
+      const wc = Array.from(w)
+      return wc[0] === wc[0].toLocaleUpperCase('vi-VN')
+    })
+  if (isTitleCase) {
+    return replacement
+      .split(/(\s+)/)
+      .map((part) => {
+        if (!part.trim()) return part
+        const pc = Array.from(part)
+        return (
+          pc[0].toLocaleUpperCase('vi-VN') +
+          pc.slice(1).join('').toLocaleLowerCase('vi-VN')
+        )
+      })
+      .join('')
+  }
+
+  return replacement
 }
 
 function transformQuotes(text: string, kind: QuoteTransformKind): string {
@@ -187,6 +271,7 @@ export function ProofreadTab({
       ? 'translated'
       : 'split',
   )
+  const [diffMode, setDiffMode] = useState(false)
   const [rawViewMode, setRawViewMode] = useState<RawViewMode>('reader')
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit')
   const [fontSize, setFontSize] = useState<number>(16)
@@ -197,6 +282,7 @@ export function ProofreadTab({
     const onChange = (e: MediaQueryListEvent) => {
       if (e.matches) {
         setLayoutMode((prev) => (prev === 'split' ? 'translated' : prev))
+        setDiffMode(false)
       }
     }
     mq.addEventListener('change', onChange)
@@ -209,25 +295,32 @@ export function ProofreadTab({
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const [retransModelOverride, setRetransModelOverride] = useState<string>('')
 
-  // In-chapter Search (Left: Bản gốc)
+  // In-chapter Search (Left: Bản gốc) — Aa / ab / .*
   const [rawSearchOpen, setRawSearchOpen] = useState(false)
   const [rawSearchQuery, setRawSearchQuery] = useState('')
   const [rawSearchCase, setRawSearchCase] = useState(false)
+  const [rawSearchWholeWord, setRawSearchWholeWord] = useState(false)
+  const [rawSearchRegex, setRawSearchRegex] = useState(false)
   const [rawSearchIdx, setRawSearchIdx] = useState(0)
   const [rawMatchCount, setRawMatchCount] = useState(0)
   const rawScrollRef = useRef<HTMLDivElement | null>(null)
 
-  // In-chapter Find & Replace (Right: Bản dịch tiếng Việt)
+  // In-chapter Find & Replace (Right: Bản dịch tiếng Việt) — Aa / ab / .* / AB
   const [trSearchOpen, setTrSearchOpen] = useState(false)
   const [trFind, setTrFind] = useState('')
   const [trReplace, setTrReplace] = useState('')
   const [trCase, setTrCase] = useState(false)
+  const [trWholeWord, setTrWholeWord] = useState(false)
+  const [trRegex, setTrRegex] = useState(false)
+  const [trPreserveCase, setTrPreserveCase] = useState(false)
   const [trSearchIdx, setTrSearchIdx] = useState(0)
+  const trFindInputRef = useRef<HTMLInputElement | null>(null)
+  const trReplaceInputRef = useRef<HTMLInputElement | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
 
-  // Quote menu popover
-  const [quoteMenuOpen, setQuoteMenuOpen] = useState(false)
-  const quoteMenuRef = useRef<HTMLDivElement | null>(null)
+  // Secondary tools dropdown (Quote converters + Font size) to keep header strictly 1-row
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
+  const toolsMenuRef = useRef<HTMLDivElement | null>(null)
 
   // Hover tooltip state for Raw glossary highlights
   const [hoveredTerm, setHoveredTerm] = useState<{
@@ -236,8 +329,8 @@ export function ProofreadTab({
     y: number
   } | null>(null)
 
-  // Selection state for "Dịch lại đoạn đang bôi đen"
-  const editorRef = useRef<HTMLTextAreaElement | null>(null)
+  // CodeMirror 6 editor handle & selection state for "Dịch lại đoạn đang bôi đen"
+  const editorRef = useRef<TranslationCodeEditorHandle | null>(null)
   const [selectionInfo, setSelectionInfo] = useState<{
     text: string
     side: 'raw' | 'translated'
@@ -270,20 +363,20 @@ export function ProofreadTab({
     }, 4000)
   }
 
-  // Close quote menu on outside click
+  // Close tools menu on outside click
   useEffect(() => {
-    if (!quoteMenuOpen) return
+    if (!toolsMenuOpen) return
     const onDocClick = (e: MouseEvent) => {
       if (
-        quoteMenuRef.current &&
-        !quoteMenuRef.current.contains(e.target as Node)
+        toolsMenuRef.current &&
+        !toolsMenuRef.current.contains(e.target as Node)
       ) {
-        setQuoteMenuOpen(false)
+        setToolsMenuOpen(false)
       }
     }
     document.addEventListener('mousedown', onDocClick)
     return () => document.removeEventListener('mousedown', onDocClick)
-  }, [quoteMenuOpen])
+  }, [toolsMenuOpen])
 
   const volumeId = selectedVolume?.id ?? null
 
@@ -409,25 +502,71 @@ export function ProofreadTab({
     )
   }, [chapterData])
 
+  // Compile search regexes safely
+  const rawSearchCompiled = useMemo(
+    () =>
+      compileSearchRegex(rawSearchQuery, {
+        caseSensitive: rawSearchCase,
+        wholeWord: rawSearchWholeWord,
+        regex: rawSearchRegex,
+      }),
+    [rawSearchQuery, rawSearchCase, rawSearchWholeWord, rawSearchRegex],
+  )
+
+  const trSearchCompiled = useMemo(
+    () =>
+      compileSearchRegex(trFind, {
+        caseSensitive: trCase,
+        wholeWord: trWholeWord,
+        regex: trRegex,
+      }),
+    [trFind, trCase, trWholeWord, trRegex],
+  )
+
   // Sync actual rendered match count in left Raw pane and scroll active match locally
   useEffect(() => {
     const container = rawScrollRef.current
-    if (!container || !rawSearchQuery) {
+    if (!container || !rawSearchQuery || rawSearchCompiled.error) {
       setRawMatchCount(0)
       return
     }
-    const matches = container.querySelectorAll<HTMLElement>('[data-raw-search-match]')
+    const matches = container.querySelectorAll<HTMLElement>(
+      '[data-raw-search-match]',
+    )
     setRawMatchCount(matches.length)
     if (matches.length > 0) {
-      const clamped = ((rawSearchIdx % matches.length) + matches.length) % matches.length
+      const clamped =
+        ((rawSearchIdx % matches.length) + matches.length) % matches.length
       scrollChildIntoLocalContainer(container, matches[clamped])
     }
-  }, [rawSearchQuery, rawSearchCase, rawSearchIdx, rawViewMode, chapterData])
+  }, [
+    rawSearchQuery,
+    rawSearchCase,
+    rawSearchWholeWord,
+    rawSearchRegex,
+    rawSearchCompiled.error,
+    rawSearchIdx,
+    rawViewMode,
+    chapterData,
+  ])
 
   // Translation in-chapter search match positions
   const trMatches = useMemo(
-    () => findAllMatchIndices(draftText, trFind, trCase),
-    [draftText, trFind, trCase],
+    () => findAllMatches(draftText, trSearchCompiled.re),
+    [draftText, trSearchCompiled.re],
+  )
+
+  const clampedTrIdx =
+    trMatches.length > 0
+      ? ((trSearchIdx % trMatches.length) + trMatches.length) % trMatches.length
+      : -1
+
+  const trSearchHighlightSpec = useMemo(
+    () => ({
+      ranges: trMatches.map((m) => ({ from: m.from, to: m.to })),
+      activeIndex: clampedTrIdx,
+    }),
+    [trMatches, clampedTrIdx],
   )
 
   const jumpToTrMatch = useCallback(
@@ -437,10 +576,8 @@ export function ProofreadTab({
         ((nextIdx % trMatches.length) + trMatches.length) % trMatches.length
       setTrSearchIdx(clamped)
       if (viewMode === 'edit' && editorRef.current) {
-        const start = trMatches[clamped]
-        const end = start + trFind.length
-        editorRef.current.focus()
-        editorRef.current.setSelectionRange(start, end)
+        const m = trMatches[clamped]
+        editorRef.current.selectRange(m.from, m.to)
       } else if (viewMode === 'preview' && previewScrollRef.current) {
         const els = previewScrollRef.current.querySelectorAll<HTMLElement>(
           '[data-search-match]',
@@ -450,109 +587,93 @@ export function ProofreadTab({
         }
       }
     },
-    [trMatches, trFind.length, viewMode],
+    [trMatches, viewMode],
   )
 
+  const computeReplacementForMatch = (matchedText: string): string => {
+    let resolved = trReplace
+    if (trRegex && trSearchCompiled.re) {
+      try {
+        const singleFlags = trCase ? 'u' : 'iu'
+        const singleRe = new RegExp(trSearchCompiled.re.source, singleFlags)
+        resolved = matchedText.replace(singleRe, trReplace)
+      } catch {
+        resolved = trReplace
+      }
+    }
+    return trPreserveCase
+      ? applyPreserveCase(matchedText, resolved)
+      : resolved
+  }
+
   const handleTrReplaceOne = () => {
-    if (!trFind || trMatches.length === 0) return
+    if (!trFind || trMatches.length === 0 || trSearchCompiled.error) return
     const idx =
       ((trSearchIdx % trMatches.length) + trMatches.length) % trMatches.length
-    const pos = trMatches[idx]
-    const updated =
-      draftText.slice(0, pos) + trReplace + draftText.slice(pos + trFind.length)
-    setDraftText(updated)
+    const m = trMatches[idx]
+    const rep = computeReplacementForMatch(m.text)
+    if (viewMode === 'edit' && editorRef.current) {
+      editorRef.current.replaceRange(m.from, m.to, rep)
+    } else {
+      const updated = draftText.slice(0, m.from) + rep + draftText.slice(m.to)
+      setDraftText(updated)
+    }
     notify('Đã thay 1 vị trí trong chương.')
   }
 
   const handleTrReplaceAll = () => {
-    if (!trFind || trMatches.length === 0) return
-    const re = new RegExp(escapeRegExp(trFind), trCase ? 'g' : 'gi')
+    if (!trFind || trMatches.length === 0 || !trSearchCompiled.re) return
+    const re = new RegExp(trSearchCompiled.re.source, trSearchCompiled.re.flags)
     const count = trMatches.length
-    setDraftText((prev) => prev.replace(re, () => trReplace))
+    setDraftText((prev) =>
+      prev.replace(re, (...args) => {
+        const matched = String(args[0])
+        if (trRegex) {
+          try {
+            const singleRe = new RegExp(
+              trSearchCompiled.re!.source,
+              trCase ? 'u' : 'iu',
+            )
+            const resolved = matched.replace(singleRe, trReplace)
+            return trPreserveCase
+              ? applyPreserveCase(matched, resolved)
+              : resolved
+          } catch {
+            return trPreserveCase
+              ? applyPreserveCase(matched, trReplace)
+              : trReplace
+          }
+        }
+        return trPreserveCase ? applyPreserveCase(matched, trReplace) : trReplace
+      }),
+    )
     notify(`Đã thay tất cả ${count} vị trí trong chương hiện tại.`)
   }
 
-  // Wrap or unwrap selection with ** (bold) or * (italic)
+  // Wrap or unwrap selection with ** (bold) or * (italic) via CodeMirror 6
   const applyMarkdownWrap = useCallback(
     (marker: '**' | '*') => {
-      const el = editorRef.current
-      if (!el || viewMode !== 'edit') return
-      const start = el.selectionStart
-      const end = el.selectionEnd
-      const selected = draftText.slice(start, end)
-      const mLen = marker.length
-
-      let nextText: string
-      let nextStart: number
-      let nextEnd: number
-
-      if (
-        selected.length >= mLen * 2 &&
-        selected.startsWith(marker) &&
-        selected.endsWith(marker)
-      ) {
-        // Unwrap
-        const inner = selected.slice(mLen, -mLen)
-        nextText = draftText.slice(0, start) + inner + draftText.slice(end)
-        nextStart = start
-        nextEnd = start + inner.length
-      } else if (
-        start >= mLen &&
-        draftText.slice(start - mLen, start) === marker &&
-        draftText.slice(end, end + mLen) === marker
-      ) {
-        // Unwrap surrounding markers
-        nextText =
-          draftText.slice(0, start - mLen) +
-          selected +
-          draftText.slice(end + mLen)
-        nextStart = start - mLen
-        nextEnd = end - mLen
-      } else if (selected.length > 0) {
-        // Wrap selection
-        nextText =
-          draftText.slice(0, start) +
-          marker +
-          selected +
-          marker +
-          draftText.slice(end)
-        nextStart = start + mLen
-        nextEnd = end + mLen
-      } else {
-        // Insert empty markers and place cursor inside
-        nextText =
-          draftText.slice(0, start) + marker + marker + draftText.slice(end)
-        nextStart = start + mLen
-        nextEnd = start + mLen
-      }
-
-      setDraftText(nextText)
-      window.requestAnimationFrame(() => {
-        el.focus()
-        el.setSelectionRange(nextStart, nextEnd)
-      })
+      if (viewMode !== 'edit') return
+      editorRef.current?.wrapSelection(marker)
     },
-    [draftText, viewMode],
+    [viewMode],
   )
 
-  const handleApplyQuoteTransform = (kind: QuoteTransformKind, label: string) => {
-    setQuoteMenuOpen(false)
-    const el = editorRef.current
-    if (viewMode === 'edit' && el && el.selectionEnd > el.selectionStart) {
-      const start = el.selectionStart
-      const end = el.selectionEnd
-      const chunk = draftText.slice(start, end)
+  const handleApplyQuoteTransform = (
+    kind: QuoteTransformKind,
+    label: string,
+  ) => {
+    setToolsMenuOpen(false)
+    const sel = viewMode === 'edit' ? editorRef.current?.getSelection() : null
+    if (sel && sel.to > sel.from) {
+      const chunk = draftText.slice(sel.from, sel.to)
       const converted = transformQuotes(chunk, kind)
       if (converted === chunk) {
         notify('Không tìm thấy dấu ngoặc phù hợp trong đoạn bôi đen.')
         return
       }
-      setDraftText(draftText.slice(0, start) + converted + draftText.slice(end))
-      notify(`Đã áp dụng "${label}" cho đoạn đang bôi đen.`)
-      window.requestAnimationFrame(() => {
-        el.focus()
-        el.setSelectionRange(start, start + converted.length)
-      })
+      editorRef.current?.replaceRange(sel.from, sel.to, converted)
+      notify(`Đã áp dụng “${label}” cho đoạn đang bôi đen.`)
     } else {
       const converted = transformQuotes(draftText, kind)
       if (converted === draftText) {
@@ -560,23 +681,7 @@ export function ProofreadTab({
         return
       }
       setDraftText(converted)
-      notify(`Đã áp dụng "${label}" cho toàn bộ chương hiện tại.`)
-    }
-  }
-
-  const handleEditorKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.ctrlKey || e.metaKey) {
-      const k = e.key.toLowerCase()
-      if (k === 'b') {
-        e.preventDefault()
-        applyMarkdownWrap('**')
-      } else if (k === 'i') {
-        e.preventDefault()
-        applyMarkdownWrap('*')
-      } else if (k === 'f') {
-        e.preventDefault()
-        setTrSearchOpen(true)
-      }
+      notify(`Đã áp dụng “${label}” cho toàn bộ chương hiện tại.`)
     }
   }
 
@@ -589,17 +694,42 @@ export function ProofreadTab({
     setActiveChapterId(nextChapterId)
   }
 
-  // Capture selection in translation textarea
-  const captureEditorSelection = () => {
-    const el = editorRef.current
-    if (!el) return
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    const selected = el.value.slice(start, end).trim()
-    if (selected.length >= 2) {
-      setSelectionInfo({ text: selected, side: 'translated', start, end })
+  // Capture selection from CodeMirror 6 editor
+  const handleEditorSelectionChange = useCallback(
+    (sel: EditorSelectionRange | null) => {
+      if (sel && sel.text.trim().length >= 2) {
+        setSelectionInfo({
+          text: sel.text.trim(),
+          side: 'translated',
+          start: sel.from,
+          end: sel.to,
+        })
+      }
+    },
+    [],
+  )
+
+  const handleRequestEditorFind = useCallback((withReplace: boolean) => {
+    setTrSearchOpen(true)
+    const sel = editorRef.current?.getSelection()
+    if (sel && sel.text.trim() && !sel.text.includes('\n') && sel.text.length <= 60) {
+      setTrFind(sel.text)
+      setTrSearchIdx(0)
     }
-  }
+    window.requestAnimationFrame(() => {
+      if (withReplace) {
+        trReplaceInputRef.current?.focus()
+      } else {
+        trFindInputRef.current?.focus()
+      }
+    })
+  }, [])
+
+  const handleRequestEditorSave = useCallback(() => {
+    if (activeChapterId !== null && draftText !== savedText) {
+      void commitSave(activeChapterId, draftText)
+    }
+  }, [activeChapterId, draftText, savedText, commitSave])
 
   // Capture selection in Raw pane
   const captureRawSelection = () => {
@@ -612,7 +742,7 @@ export function ProofreadTab({
   const openRetranslateModal = () => {
     if (!selectionInfo) {
       setErrorMsg(
-        'Hãy bôi đen một đoạn văn bản ở cột Bản gốc hoặc cột Bản dịch trước khi bấm "Dịch lại đoạn đang bôi đen".',
+        'Hãy bôi đen một đoạn văn bản ở cột Bản gốc hoặc cột Bản dịch trước khi bấm “Dịch lại đoạn đang bôi đen”.',
       )
       return
     }
@@ -650,21 +780,31 @@ export function ProofreadTab({
       selectionInfo.start >= 0 &&
       selectionInfo.end > selectionInfo.start
     ) {
-      const updated =
-        draftText.slice(0, selectionInfo.start) +
-        retransResult +
-        draftText.slice(selectionInfo.end)
-      setDraftText(updated)
-      notify('Đã thay thế đoạn bôi đen trong bản dịch (sẽ tự lưu sau 1.5s).')
+      if (viewMode === 'edit' && editorRef.current) {
+        editorRef.current.replaceRange(
+          selectionInfo.start,
+          selectionInfo.end,
+          retransResult,
+        )
+      } else {
+        const updated =
+          draftText.slice(0, selectionInfo.start) +
+          retransResult +
+          draftText.slice(selectionInfo.end)
+        setDraftText(updated)
+      }
+      notify('Đã thay thế đoạn bôi đen trong bản dịch (sẽ tự lưu sau 1,5 giây).')
     } else {
-      const el = editorRef.current
-      if (el) {
-        const pos = el.selectionStart ?? draftText.length
+      const sel = editorRef.current?.getSelection()
+      const pos = sel ? sel.from : draftText.length
+      if (viewMode === 'edit' && editorRef.current) {
+        editorRef.current.replaceRange(pos, pos, retransResult)
+      } else {
         const updated =
           draftText.slice(0, pos) + retransResult + draftText.slice(pos)
         setDraftText(updated)
-        notify('Đã chèn đoạn dịch mới vào vị trí con trỏ.')
       }
+      notify('Đã chèn đoạn dịch mới vào vị trí con trỏ.')
     }
     setRetransModalOpen(false)
   }
@@ -716,30 +856,38 @@ export function ProofreadTab({
     setHoveredTerm(null)
   }, [])
 
-  // Render Raw Markdown mode with both Glossary highlights + Search highlights
+  // Render Raw Markdown mode with both Glossary highlights + Search highlights (Aa / ab / .*)
   const renderRawMarkdownWithSearch = () => {
     const counter = { current: 0 }
     const renderSearchPart = (text: string, prefix: string) => {
-      if (!rawSearchQuery) return text
-      const re = new RegExp(
-        `(${escapeRegExp(rawSearchQuery)})`,
-        rawSearchCase ? 'g' : 'gi',
-      )
-      const parts = text.split(re)
-      if (parts.length === 1) return text
-      return parts.map((p, i) => {
-        if (!p) return null
-        const matched = rawSearchCase
-          ? p === rawSearchQuery
-          : p.toLowerCase() === rawSearchQuery.toLowerCase()
-        if (!matched) return <React.Fragment key={`${prefix}-${i}`}>{p}</React.Fragment>
+      const baseRe = rawSearchCompiled.re
+      if (!baseRe || !text) return text
+      const re = new RegExp(baseRe.source, baseRe.flags)
+      const nodes: React.ReactNode[] = []
+      let last = 0
+      let m: RegExpExecArray | null
+      let step = 0
+      while ((m = re.exec(text)) !== null && step < 4000) {
+        step += 1
+        if (m[0].length === 0) {
+          re.lastIndex += 1
+          continue
+        }
+        if (m.index > last) {
+          nodes.push(
+            <React.Fragment key={`${prefix}-s${step}`}>
+              {text.slice(last, m.index)}
+            </React.Fragment>,
+          )
+        }
         const mIdx = counter.current++
         const active =
           rawMatchCount > 0 &&
-          mIdx === ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
-        return (
+          mIdx ===
+            ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
+        nodes.push(
           <mark
-            key={`${prefix}-m${i}`}
+            key={`${prefix}-m${step}`}
             data-raw-search-match={mIdx}
             className={`rounded px-0.5 ${
               active
@@ -747,10 +895,20 @@ export function ProofreadTab({
                 : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
             }`}
           >
-            {p}
-          </mark>
+            {m[0]}
+          </mark>,
         )
-      })
+        last = m.index + m[0].length
+      }
+      if (nodes.length === 0) return text
+      if (last < text.length) {
+        nodes.push(
+          <React.Fragment key={`${prefix}-tail`}>
+            {text.slice(last)}
+          </React.Fragment>,
+        )
+      }
+      return nodes
     }
 
     return rawSegments.map((seg, idx) =>
@@ -839,12 +997,11 @@ export function ProofreadTab({
                   onChange={(e) =>
                     void handleSwitchChapter(Number(e.target.value))
                   }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[240px]"
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[260px]"
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
-                      #{ch.chapter_index} —{' '}
-                      {ch.title || `Chương ${ch.chapter_index}`}
+                      {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
                     </option>
                   ))}
                 </select>
@@ -866,13 +1023,16 @@ export function ProofreadTab({
               </div>
             )}
 
-            {/* Layout Mode Switcher: Song song | Bản gốc | Bản dịch */}
+            {/* Layout Mode Switcher: Song song | Đối chiếu đoạn | Bản gốc | Bản dịch */}
             <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 ml-1">
               <button
                 type="button"
-                onClick={() => setLayoutMode('split')}
-                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                  layoutMode === 'split'
+                onClick={() => {
+                  setLayoutMode('split')
+                  setDiffMode(false)
+                }}
+                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'split' && !diffMode
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
                 }`}
@@ -882,8 +1042,27 @@ export function ProofreadTab({
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode('raw')}
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                onClick={() => {
+                  setLayoutMode('split')
+                  setDiffMode((v) => !v)
+                }}
+                title="Đối chiếu đoạn giữa Bản gốc và Bản dịch để phát hiện sót đoạn / gộp nhầm"
+                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'split' && diffMode
+                    ? 'bg-white dark:bg-zinc-900 text-amber-700 dark:text-amber-300 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                <GitCompareArrows className="w-3.5 h-3.5" />
+                Đối chiếu đoạn
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setLayoutMode('raw')
+                  setDiffMode(false)
+                }}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'raw'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -893,8 +1072,11 @@ export function ProofreadTab({
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode('translated')}
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                onClick={() => {
+                  setLayoutMode('translated')
+                  setDiffMode(false)
+                }}
+                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'translated'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -909,7 +1091,7 @@ export function ProofreadTab({
           <div className="flex flex-wrap items-center gap-2">
             {/* Save badge */}
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium ${
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap ${
                 saveState === 'saved'
                   ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : saveState === 'saving'
@@ -925,7 +1107,7 @@ export function ProofreadTab({
                 : saveState === 'saving'
                   ? 'Đang lưu...'
                   : saveState === 'dirty'
-                    ? 'Tự lưu sau 1.5s...'
+                    ? 'Tự lưu sau 1,5s...'
                     : 'Lỗi lưu'}
             </span>
 
@@ -933,7 +1115,7 @@ export function ProofreadTab({
               type="button"
               disabled={!activeChapterId}
               onClick={openRetranslateModal}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 ${
+              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
                 selectionInfo
                   ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
                   : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
@@ -1007,10 +1189,25 @@ export function ProofreadTab({
           <div className="text-center space-y-2 text-sm text-slate-500 dark:text-zinc-400">
             <BookOpen className="w-8 h-8 mx-auto text-slate-300 dark:text-zinc-600" />
             <p>
-              Tập này chưa có chương nào. Hãy nhập tệp `.epub`/`.txt`/`.docx`
-              trước.
+              Tập này chưa có chương nào. Hãy nhập tệp EPUB / TXT / Word ở mục
+              Quản lý truyện trước.
             </p>
           </div>
+        </div>
+      ) : layoutMode === 'split' && diffMode ? (
+        <div className="flex-1 min-h-0 flex flex-col bg-white dark:bg-zinc-900">
+          {loadingChapter ? (
+            <div className="p-6 text-sm text-slate-400">
+              Đang tải nội dung chương để đối chiếu...
+            </div>
+          ) : (
+            <ParagraphDiffView
+              rawText={chapterData?.raw_text ?? ''}
+              translatedText={draftText}
+              fontSize={fontSize}
+              onUpdateTranslatedText={setDraftText}
+            />
+          )}
         </div>
       ) : (
         <div
@@ -1023,11 +1220,14 @@ export function ProofreadTab({
           {/* LEFT COLUMN: BẢN GỐC */}
           {showRawPane && (
             <section className="flex flex-col min-h-0 bg-slate-50/70 dark:bg-zinc-950/70">
-              <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs bg-white/80 dark:bg-zinc-900/80">
-                <div className="font-semibold text-slate-700 dark:text-zinc-200">
-                  Bản gốc
+              {/* Fixed single-row header (h-11) aligned strictly with Right pane */}
+              <div className="h-11 shrink-0 px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs bg-white/80 dark:bg-zinc-900/80 whitespace-nowrap">
+                <div className="min-w-0 flex items-center gap-2 overflow-hidden">
+                  <span className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0">
+                    Bản gốc
+                  </span>
                   {chapterData && (
-                    <span className="ml-2 font-normal text-slate-400">
+                    <span className="font-normal text-slate-400 truncate text-[11px]">
                       {chapterData.raw_text.length.toLocaleString('vi-VN')} ký tự ·{' '}
                       <span className="text-amber-600 dark:text-amber-400 font-medium">
                         {chapterData.glossary_highlights.length} thuật ngữ
@@ -1036,10 +1236,11 @@ export function ProofreadTab({
                   )}
                 </div>
 
-                <div className="flex items-center gap-2 text-[11px]">
+                <div className="shrink-0 flex items-center gap-1.5 text-[11px]">
                   <button
                     type="button"
                     onClick={() => setRawSearchOpen((o) => !o)}
+                    title="Tìm trong Bản gốc"
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
                       rawSearchOpen
                         ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
@@ -1047,7 +1248,7 @@ export function ProofreadTab({
                     }`}
                   >
                     <Search className="w-3 h-3" />
-                    Tìm
+                    <span>Tìm</span>
                   </button>
 
                   {/* Reader vs Markdown switcher */}
@@ -1080,43 +1281,94 @@ export function ProofreadTab({
                 </div>
               </div>
 
-              {/* Inline Search Bar for Bản gốc */}
+              {/* Inline VS Code-style Search Bar for Bản gốc (Aa / ab / .*) */}
               {rawSearchOpen && (
-                <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap items-center gap-2 text-xs">
-                  <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  <input
-                    type="text"
-                    autoFocus
-                    value={rawSearchQuery}
-                    onChange={(e) => {
-                      setRawSearchQuery(e.target.value)
-                      setRawSearchIdx(0)
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && rawMatchCount > 0) {
-                        e.preventDefault()
-                        setRawSearchIdx((i) => (e.shiftKey ? i - 1 : i + 1))
-                      } else if (e.key === 'Escape') {
-                        setRawSearchOpen(false)
-                      }
-                    }}
-                    placeholder="Tìm trong Bản gốc..."
-                    className="flex-1 min-w-[140px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
-                  />
-                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
+                <div className="shrink-0 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex flex-wrap items-center gap-1.5 text-xs">
+                  <div className="flex-1 min-w-[160px] flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2 py-0.5 focus-within:border-indigo-500">
+                    <Search className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-1.5" />
                     <input
-                      type="checkbox"
-                      checked={rawSearchCase}
-                      onChange={(e) => setRawSearchCase(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600"
+                      type="text"
+                      autoFocus
+                      value={rawSearchQuery}
+                      onChange={(e) => {
+                        setRawSearchQuery(e.target.value)
+                        setRawSearchIdx(0)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && rawMatchCount > 0) {
+                          e.preventDefault()
+                          setRawSearchIdx((i) => (e.shiftKey ? i - 1 : i + 1))
+                        } else if (e.key === 'Escape') {
+                          setRawSearchOpen(false)
+                        }
+                      }}
+                      placeholder="Tìm trong Bản gốc..."
+                      className="flex-1 min-w-0 bg-transparent py-0.5 text-xs focus:outline-none"
                     />
-                    Aa
-                  </label>
-                  <span className="font-mono text-[11px] text-slate-500 min-w-[46px] text-center">
-                    {rawMatchCount > 0
-                      ? `${(((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount) + 1}/${rawMatchCount}`
-                      : '0/0'}
-                  </span>
+                    <div className="flex items-center gap-0.5 ml-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawSearchCase((v) => !v)
+                          setRawSearchIdx(0)
+                        }}
+                        title="Phân biệt chữ HOA / thường (Aa)"
+                        aria-pressed={rawSearchCase}
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                          rawSearchCase
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        Aa
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawSearchWholeWord((v) => !v)
+                          setRawSearchIdx(0)
+                        }}
+                        title="Khớp nguyên từ (Whole Word)"
+                        aria-pressed={rawSearchWholeWord}
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                          rawSearchWholeWord
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        <span className="border-b border-current leading-none pb-[1px]">
+                          ab
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRawSearchRegex((v) => !v)
+                          setRawSearchIdx(0)
+                        }}
+                        title="Dùng biểu thức chính quy (Regex)"
+                        aria-pressed={rawSearchRegex}
+                        className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                          rawSearchRegex
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        .*
+                      </button>
+                    </div>
+                  </div>
+                  {rawSearchCompiled.error ? (
+                    <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                      {rawSearchCompiled.error}
+                    </span>
+                  ) : (
+                    <span className="font-mono text-[11px] text-slate-500 min-w-[42px] text-center">
+                      {rawMatchCount > 0
+                        ? `${(((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount) + 1}/${rawMatchCount}`
+                        : '0/0'}
+                    </span>
+                  )}
                   <button
                     type="button"
                     disabled={rawMatchCount === 0}
@@ -1166,6 +1418,8 @@ export function ProofreadTab({
                     glossaryHighlights={chapterData.glossary_highlights}
                     searchQuery={rawSearchQuery}
                     searchCaseSensitive={rawSearchCase}
+                    searchWholeWord={rawSearchWholeWord}
+                    searchRegex={rawSearchRegex}
                     activeSearchIndex={
                       rawMatchCount > 0
                         ? ((rawSearchIdx % rawMatchCount) + rawMatchCount) %
@@ -1178,7 +1432,7 @@ export function ProofreadTab({
                 ) : (
                   <div
                     style={{ fontSize: `${fontSize}px` }}
-                    className="p-6 leading-relaxed whitespace-pre-wrap text-slate-800 dark:text-zinc-200 font-serif select-text"
+                    className="p-6 leading-[1.75] whitespace-pre-wrap text-slate-800 dark:text-zinc-200 font-serif select-text"
                   >
                     {renderRawMarkdownWithSearch()}
                   </div>
@@ -1190,20 +1444,24 @@ export function ProofreadTab({
           {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT */}
           {showTranslatedPane && (
             <section className="flex flex-col min-h-0 bg-white dark:bg-zinc-900">
-              <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="font-semibold text-slate-700 dark:text-zinc-200">
-                  Bản dịch tiếng Việt
-                  <span className="ml-2 font-mono font-normal text-slate-400">
-                    {draftText.length.toLocaleString('vi-VN')} ký tự · Ratio{' '}
-                    {liveRatio.toFixed(2)}
+              {/* Fixed single-row header (h-11) — zero wrap at 100% zoom, aligned strictly with Left pane */}
+              <div className="h-11 shrink-0 px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs whitespace-nowrap">
+                <div className="min-w-0 flex items-center gap-2 overflow-hidden">
+                  <span className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0">
+                    Bản dịch tiếng Việt
+                  </span>
+                  <span className="font-mono font-normal text-slate-400 truncate text-[11px]">
+                    {draftText.length.toLocaleString('vi-VN')} ký tự ·{' '}
+                    {liveRatio.toFixed(2)}x
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
-                  {/* Find in chapter */}
+                <div className="shrink-0 flex items-center gap-1 text-[11px] text-slate-500 dark:text-zinc-400">
+                  {/* Find & Replace in chapter */}
                   <button
                     type="button"
                     onClick={() => setTrSearchOpen((o) => !o)}
+                    title="Tìm và thay thế trong chương (Ctrl+F / Ctrl+H)"
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
                       trSearchOpen
                         ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
@@ -1211,7 +1469,7 @@ export function ProofreadTab({
                     }`}
                   >
                     <Search className="w-3 h-3" />
-                    Tìm
+                    <span className="hidden xl:inline">Tìm</span>
                   </button>
 
                   {/* Bold / Italic */}
@@ -1221,7 +1479,7 @@ export function ProofreadTab({
                         type="button"
                         title="In đậm (**...**) — Ctrl+B"
                         onClick={() => applyMarkdownWrap('**')}
-                        className="px-2 py-1 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                        className="px-1.5 py-1 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 cursor-pointer"
                       >
                         <Bold className="w-3.5 h-3.5" />
                       </button>
@@ -1229,52 +1487,12 @@ export function ProofreadTab({
                         type="button"
                         title="In nghiêng (*...*) — Ctrl+I"
                         onClick={() => applyMarkdownWrap('*')}
-                        className="px-2 py-1 border-l border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 cursor-pointer"
+                        className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 cursor-pointer"
                       >
                         <Italic className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   )}
-
-                  {/* Quote Converter Dropdown */}
-                  <div ref={quoteMenuRef} className="relative">
-                    <button
-                      type="button"
-                      onClick={() => setQuoteMenuOpen((o) => !o)}
-                      title="Đổi kiểu dấu ngoặc (áp dụng cho đoạn bôi đen hoặc toàn chương)"
-                      className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                    >
-                      <Quote className="w-3 h-3" />
-                      <span>Dấu ngoặc</span>
-                    </button>
-                    {quoteMenuOpen && (
-                      <div className="absolute right-0 mt-1.5 w-56 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1.5 z-40 text-xs">
-                        <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                          Đổi kiểu dấu ngoặc (chọn / toàn chương)
-                        </div>
-                        {(
-                          [
-                            ['double_to_curly', '"" → “” (Ngoặc kép cong)'],
-                            ['curly_to_double', '“” → "" (Ngoặc kép thẳng)'],
-                            ['single_to_curly', "'' → ‘’ (Ngoặc đơn cong)"],
-                            ['curly_to_single', "‘’ → '' (Ngoặc đơn thẳng)"],
-                            ['jp_to_curly', '「」 → “” (Ngoặc Nhật sang cong)'],
-                          ] as Array<[QuoteTransformKind, string]>
-                        ).map(([kind, label]) => (
-                          <button
-                            key={kind}
-                            type="button"
-                            onClick={() =>
-                              handleApplyQuoteTransform(kind, label)
-                            }
-                            className="w-full text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
-                          >
-                            {label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
 
                   {/* Soạn thảo vs Xem trước */}
                   <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 font-medium">
@@ -1304,113 +1522,257 @@ export function ProofreadTab({
                     </button>
                   </div>
 
-                  <button
-                    type="button"
-                    onClick={() => setFontSize((s) => Math.max(13, s - 1))}
-                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    A-
-                  </button>
-                  <span className="font-mono w-4 text-center">{fontSize}</span>
-                  <button
-                    type="button"
-                    onClick={() => setFontSize((s) => Math.min(22, s + 1))}
-                    className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    A+
-                  </button>
+                  {/* Secondary Tools Dropdown (Quotes + Font Size) */}
+                  <div ref={toolsMenuRef} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setToolsMenuOpen((o) => !o)}
+                      title="Đổi dấu ngoặc và cỡ chữ"
+                      aria-label="Công cụ dấu ngoặc và cỡ chữ"
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
+                        toolsMenuOpen
+                          ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                          : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                    </button>
+                    {toolsMenuOpen && (
+                      <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-2 z-40 text-xs whitespace-normal">
+                        {/* Font size section */}
+                        <div className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+                          <span className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                            Cỡ chữ ({fontSize}px)
+                          </span>
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFontSize((s) => Math.max(13, s - 1))
+                              }
+                              className="px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
+                            >
+                              A-
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setFontSize((s) => Math.min(22, s + 1))
+                              }
+                              className="px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
+                            >
+                              A+
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                          <Quote className="w-3 h-3" />
+                          Đổi dấu ngoặc (bôi đen / toàn chương)
+                        </div>
+                        {(
+                          [
+                            ['double_to_curly', '"" → “” (Ngoặc kép cong)'],
+                            ['curly_to_double', '“” → "" (Ngoặc kép thẳng)'],
+                            ['single_to_curly', "'' → ‘’ (Ngoặc đơn cong)"],
+                            ['curly_to_single', "‘’ → '' (Ngoặc đơn thẳng)"],
+                            ['jp_to_curly', '「」 → “” (Ngoặc Nhật sang cong)'],
+                          ] as Array<[QuoteTransformKind, string]>
+                        ).map(([kind, label]) => (
+                          <button
+                            key={kind}
+                            type="button"
+                            onClick={() =>
+                              handleApplyQuoteTransform(kind, label)
+                            }
+                            className="w-full text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
-              {/* Inline Find & Replace bar for Bản dịch (current chapter) */}
+              {/* Inline VS Code-style Find & Replace bar for Bản dịch (Aa / ab / .* / AB) */}
               {trSearchOpen && (
-                <div className="shrink-0 px-4 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 flex flex-wrap items-center gap-2 text-xs">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={trFind}
-                    onChange={(e) => {
-                      setTrFind(e.target.value)
-                      setTrSearchIdx(0)
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && trMatches.length > 0) {
-                        e.preventDefault()
-                        jumpToTrMatch(
-                          e.shiftKey ? trSearchIdx - 1 : trSearchIdx + 1,
-                        )
-                      } else if (e.key === 'Escape') {
+                <div className="shrink-0 px-3.5 py-2 border-b border-slate-200 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 space-y-1.5 text-xs">
+                  {/* Row 1: Find input + Aa / ab / .* + count + prev/next + close */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex-1 min-w-[160px] flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 focus-within:border-indigo-500">
+                      <Search className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-1.5" />
+                      <input
+                        ref={trFindInputRef}
+                        type="text"
+                        autoFocus
+                        value={trFind}
+                        onChange={(e) => {
+                          setTrFind(e.target.value)
+                          setTrSearchIdx(0)
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && trMatches.length > 0) {
+                            e.preventDefault()
+                            jumpToTrMatch(
+                              e.shiftKey ? trSearchIdx - 1 : trSearchIdx + 1,
+                            )
+                          } else if (e.key === 'Escape') {
+                            setTrSearchOpen(false)
+                          }
+                        }}
+                        placeholder="Tìm trong Bản dịch..."
+                        className="flex-1 min-w-0 bg-transparent py-0.5 text-xs focus:outline-none"
+                      />
+                      <div className="flex items-center gap-0.5 ml-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrCase((v) => !v)
+                            setTrSearchIdx(0)
+                          }}
+                          title="Phân biệt chữ HOA / thường (Aa)"
+                          aria-pressed={trCase}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                            trCase
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          Aa
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrWholeWord((v) => !v)
+                            setTrSearchIdx(0)
+                          }}
+                          title="Khớp nguyên từ (Whole Word)"
+                          aria-pressed={trWholeWord}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                            trWholeWord
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          <span className="border-b border-current leading-none pb-[1px]">
+                            ab
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setTrRegex((v) => !v)
+                            setTrSearchIdx(0)
+                          }}
+                          title="Dùng biểu thức chính quy (Regex)"
+                          aria-pressed={trRegex}
+                          className={`px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                            trRegex
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          .*
+                        </button>
+                      </div>
+                    </div>
+
+                    {trSearchCompiled.error ? (
+                      <span className="text-[11px] font-medium text-rose-600 dark:text-rose-400">
+                        {trSearchCompiled.error}
+                      </span>
+                    ) : (
+                      <span className="font-mono text-[11px] text-slate-500 min-w-[42px] text-center">
+                        {trMatches.length > 0
+                          ? `${clampedTrIdx + 1}/${trMatches.length}`
+                          : '0/0'}
+                      </span>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={trMatches.length === 0}
+                      onClick={() => jumpToTrMatch(trSearchIdx - 1)}
+                      title="Kết quả trước"
+                      className="p-1 rounded border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={trMatches.length === 0}
+                      onClick={() => jumpToTrMatch(trSearchIdx + 1)}
+                      title="Kết quả tiếp theo"
+                      className="p-1 rounded border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTrFind('')
                         setTrSearchOpen(false)
-                      }
-                    }}
-                    placeholder="Tìm trong Bản dịch..."
-                    className="flex-1 min-w-[120px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
-                  />
-                  <input
-                    type="text"
-                    value={trReplace}
-                    onChange={(e) => setTrReplace(e.target.value)}
-                    placeholder="Thay thế bằng..."
-                    className="flex-1 min-w-[110px] px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
-                  />
-                  <label className="inline-flex items-center gap-1 text-[11px] text-slate-500 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={trCase}
-                      onChange={(e) => setTrCase(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600"
-                    />
-                    Aa
-                  </label>
-                  <span className="font-mono text-[11px] text-slate-500 min-w-[42px] text-center">
-                    {trMatches.length > 0
-                      ? `${(((trSearchIdx % trMatches.length) + trMatches.length) % trMatches.length) + 1}/${trMatches.length}`
-                      : '0/0'}
-                  </span>
-                  <button
-                    type="button"
-                    disabled={trMatches.length === 0}
-                    onClick={() => jumpToTrMatch(trSearchIdx - 1)}
-                    title="Kết quả trước"
-                    className="p-1 rounded border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    <ChevronUp className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={trMatches.length === 0}
-                    onClick={() => jumpToTrMatch(trSearchIdx + 1)}
-                    title="Kết quả tiếp theo"
-                    className="p-1 rounded border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    <ChevronDown className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={trMatches.length === 0}
-                    onClick={handleTrReplaceOne}
-                    className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 text-[11px] font-medium cursor-pointer"
-                  >
-                    Thay 1
-                  </button>
-                  <button
-                    type="button"
-                    disabled={trMatches.length === 0}
-                    onClick={handleTrReplaceAll}
-                    className="px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-35 text-white text-[11px] font-medium cursor-pointer"
-                  >
-                    Thay hết
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTrFind('')
-                      setTrSearchOpen(false)
-                    }}
-                    className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
+                      }}
+                      title="Đóng tìm kiếm"
+                      className="p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+
+                  {/* Row 2: Replace input + AB (Preserve Case) + Replace 1 / Replace All */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex-1 min-w-[160px] flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 px-2 py-0.5 focus-within:border-indigo-500">
+                      <Replace className="w-3.5 h-3.5 text-slate-400 shrink-0 mr-1.5" />
+                      <input
+                        ref={trReplaceInputRef}
+                        type="text"
+                        value={trReplace}
+                        onChange={(e) => setTrReplace(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' && trMatches.length > 0) {
+                            e.preventDefault()
+                            handleTrReplaceOne()
+                          } else if (e.key === 'Escape') {
+                            setTrSearchOpen(false)
+                          }
+                        }}
+                        placeholder="Thay thế bằng..."
+                        className="flex-1 min-w-0 bg-transparent py-0.5 text-xs focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setTrPreserveCase((v) => !v)}
+                        title="Giữ kiểu chữ HOA / thường khi thay thế (anh → hắn, Anh → Hắn, ANH → HẮN)"
+                        aria-pressed={trPreserveCase}
+                        className={`ml-1 px-1.5 py-0.5 rounded text-[11px] font-mono font-semibold cursor-pointer shrink-0 ${
+                          trPreserveCase
+                            ? 'bg-indigo-600 text-white'
+                            : 'text-slate-500 hover:bg-slate-200 dark:hover:bg-zinc-800'
+                        }`}
+                      >
+                        AB
+                      </button>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={trMatches.length === 0 || Boolean(trSearchCompiled.error)}
+                      onClick={handleTrReplaceOne}
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-35 text-[11px] font-medium cursor-pointer"
+                    >
+                      Thay 1
+                    </button>
+                    <button
+                      type="button"
+                      disabled={trMatches.length === 0 || Boolean(trSearchCompiled.error)}
+                      onClick={handleTrReplaceAll}
+                      className="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-35 text-white text-[11px] font-medium cursor-pointer"
+                    >
+                      Thay hết
+                    </button>
+                  </div>
                 </div>
               )}
 
@@ -1422,28 +1784,25 @@ export function ProofreadTab({
                     fontSize={fontSize}
                     searchQuery={trFind}
                     searchCaseSensitive={trCase}
-                    activeSearchIndex={
-                      trMatches.length > 0
-                        ? ((trSearchIdx % trMatches.length) + trMatches.length) %
-                          trMatches.length
-                        : -1
-                    }
+                    searchWholeWord={trWholeWord}
+                    searchRegex={trRegex}
+                    activeSearchIndex={clampedTrIdx}
                     emptyPlaceholder="Chưa có bản dịch tiếng Việt. Chuyển sang chế độ Soạn thảo để nhập nội dung."
                   />
                 </div>
               ) : (
-                <textarea
-                  ref={editorRef}
-                  value={draftText}
-                  onChange={(e) => setDraftText(e.target.value)}
-                  onKeyDown={handleEditorKeyDown}
-                  onSelect={captureEditorSelection}
-                  onMouseUp={captureEditorSelection}
-                  onKeyUp={captureEditorSelection}
-                  placeholder="Bản dịch tiếng Việt của chương sẽ hiển thị tại đây. Hỗ trợ Ctrl+B (in đậm), Ctrl+I (in nghiêng), Ctrl+F (tìm trong chương) và tự lưu sau 1.5s ngừng gõ."
-                  style={{ fontSize: `${fontSize}px` }}
-                  className="flex-1 w-full resize-none p-6 leading-relaxed bg-transparent text-slate-900 dark:text-zinc-100 focus:outline-none font-serif"
-                />
+                <div className="flex-1 min-h-0 flex flex-col">
+                  <TranslationCodeEditor
+                    ref={editorRef}
+                    value={draftText}
+                    fontSize={fontSize}
+                    searchHighlight={trSearchHighlightSpec}
+                    onChange={setDraftText}
+                    onSelectionChange={handleEditorSelectionChange}
+                    onRequestFind={handleRequestEditorFind}
+                    onRequestSave={handleRequestEditorSave}
+                  />
+                </div>
               )}
             </section>
           )}

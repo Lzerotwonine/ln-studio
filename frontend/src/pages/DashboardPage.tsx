@@ -966,9 +966,9 @@ export function DashboardPage({
               </div>
 
               <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 px-4 py-3 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
-                Bạn có thể chọn Mẫu lệnh dịch và chỉnh chi tiết 3 phần{' '}
-                <strong>Vai trò · Nhiệm vụ · Văn phong</strong> ngay tại mục{' '}
-                <strong>Dịch thuật</strong> trước khi chạy.
+                Bạn có thể chọn <strong>Prompt mẫu</strong> và chỉnh chi tiết 3
+                phần <strong>Vai trò · Nhiệm vụ · Văn phong</strong> ngay tại
+                mục <strong>Dịch thuật</strong> trước khi chạy.
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">

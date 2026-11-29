@@ -143,6 +143,7 @@ export interface PromptPreset {
   name: string
   source_lang: PresetSourceLang
   mode: TranslationMode
+  description: string
   content: string
   role_prompt: string
   task_prompt: string
@@ -153,6 +154,7 @@ export interface PromptPresetPayload {
   name: string
   source_lang: PresetSourceLang
   mode: TranslationMode
+  description?: string
   content?: string
   role_prompt?: string
   task_prompt?: string
@@ -375,6 +377,30 @@ export function formatVolumeLabel(vol: Volume): string {
   const label = (vol.title || '').trim()
   if (!label) return `Tập ${vol.volume_number}`
   return label
+}
+
+const AUTO_GENERATED_TITLE_RE =
+  /^(?:phần\s*\d+\s*[—–\-:]|chương\s*\d+\s*$|chapter\s*\d+\s*$|ch\.?\s*\d+\s*$)/i
+
+/**
+ * UI-only standardized chapter title formatter (never mutates stored chapter data).
+ * Returns "#1 Chương 1" when title is empty or auto-generated ("Phần 1 — ...", "Chương 1"),
+ * or "#1 Chương 1 · <Custom Title>" when the chapter carries a distinct custom title.
+ */
+export function formatChapterDisplayTitle(
+  chapterIndex: number,
+  rawTitle?: string | null,
+): string {
+  const base = `#${chapterIndex} Chương ${chapterIndex}`
+  const cleaned = (rawTitle || '').trim()
+  if (!cleaned) return base
+  if (AUTO_GENERATED_TITLE_RE.test(cleaned)) return base
+  // Strip redundant leading "Chương N:" / "Chapter N:" if followed by a real subtitle
+  const stripped = cleaned
+    .replace(/^(?:chương|chapter|hồi)\s*\d+\s*[:：\-—–.]\s*/i, '')
+    .trim()
+  if (!stripped || AUTO_GENERATED_TITLE_RE.test(stripped)) return base
+  return `${base} · ${stripped}`
 }
 
 export interface GlossaryTerm {
@@ -839,6 +865,20 @@ export interface TaskModelsResponse {
   available_models: string[]
 }
 
+export interface TaskModelProfile {
+  id: string
+  name: string
+  is_builtin: boolean
+  is_protected: boolean
+  tasks: Record<TaskModelKey, TaskModelAssignment>
+}
+
+export interface TaskModelProfilesResponse {
+  active_profile_id: string
+  profiles: TaskModelProfile[]
+  available_models: string[]
+}
+
 export const TASK_MODEL_META: Array<{
   key: TaskModelKey
   label: string
@@ -940,4 +980,7 @@ export interface WebImportTranslationResponse {
   translated_chars: number
   restored_images_count: number
   missing_images_count: number
+  extracted_title?: string
+  title_updated?: boolean
+  marker_parsed?: boolean
 }

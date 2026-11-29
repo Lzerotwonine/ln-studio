@@ -31,24 +31,27 @@ import {
   THEME_PRESETS,
 } from '../lib/appearance'
 import {
+  activateTaskModelProfile,
   createApiKey,
   createPreset,
+  createTaskModelProfile,
   deleteApiKey,
   deletePreset,
+  deleteTaskModelProfile,
   discoverLiveModels,
   extractErrorMessage,
   fetchApiKeys,
   fetchModelConfig,
   fetchPresets,
   fetchQuotaStatus,
-  fetchTaskModels,
+  fetchTaskModelProfiles,
   resetQuota,
   seedDefaultPresets,
   testLiveModel,
   updateApiKey,
   updateModelConfig,
   updatePreset,
-  updateTaskModels,
+  updateTaskModelProfile,
 } from '../lib/api'
 import type {
   ApiKeyItem,
@@ -64,6 +67,7 @@ import type {
   Series,
   TaskModelAssignment,
   TaskModelKey,
+  TaskModelProfile,
   TranslationMode,
 } from '../types'
 import {
@@ -144,6 +148,8 @@ export function SettingsPage({
   const [modelTestResults, setModelTestResults] = useState<
     Record<string, ModelTestResponse>
   >({})
+  const [taskProfiles, setTaskProfiles] = useState<TaskModelProfile[]>([])
+  const [activeProfileId, setActiveProfileId] = useState<string>('custom')
   const [taskModels, setTaskModels] = useState<
     Record<TaskModelKey, TaskModelAssignment>
   >({
@@ -181,6 +187,11 @@ export function SettingsPage({
     },
   })
   const [savingTaskModels, setSavingTaskModels] = useState(false)
+  const [profileBusy, setProfileBusy] = useState(false)
+  const [newProfileModalOpen, setNewProfileModalOpen] = useState(false)
+  const [newProfileName, setNewProfileName] = useState('')
+  const [renameMode, setRenameMode] = useState(false)
+  const [renameValue, setRenameValue] = useState('')
 
   // Quota state
   const [quotaSlots, setQuotaSlots] = useState<QuotaSlot[]>([])
@@ -201,8 +212,9 @@ export function SettingsPage({
   const [editingPreset, setEditingPreset] = useState<PromptPreset | null>(null)
   const [presetForm, setPresetForm] = useState<PromptPresetPayload>({
     name: '',
+    description: '',
     source_lang: 'ja',
-    mode: 'ln_vn',
+    mode: 'hybrid',
     content: '',
     role_prompt: '',
     task_prompt: '',
@@ -230,30 +242,42 @@ export function SettingsPage({
     }
   }, [])
 
+  const applyProfilesResponse = useCallback(
+    (res: { active_profile_id: string; profiles: TaskModelProfile[] }) => {
+      setTaskProfiles(res.profiles)
+      setActiveProfileId(res.active_profile_id)
+      const active =
+        res.profiles.find((p) => p.id === res.active_profile_id) ??
+        res.profiles[0]
+      if (active?.tasks) {
+        setTaskModels(active.tasks)
+      }
+    },
+    [],
+  )
+
   const loadAll = useCallback(async () => {
     setErrorMsg(null)
     try {
-      const [keysData, modelsData, taskModelsData, quotaData, presetsData] =
+      const [keysData, modelsData, profilesData, quotaData, presetsData] =
         await Promise.all([
           fetchApiKeys(),
           fetchModelConfig(),
-          fetchTaskModels(),
+          fetchTaskModelProfiles(),
           fetchQuotaStatus(),
           fetchPresets(),
         ])
       setApiKeys(keysData)
       setModels(modelsData.models)
       setModelLimits(modelsData.model_limits)
-      if (taskModelsData?.tasks) {
-        setTaskModels(taskModelsData.tasks)
-      }
+      applyProfilesResponse(profilesData)
       setQuotaSlots(quotaData.slots)
       setQuotaSummary(quotaData.summary)
       setPresets(presetsData)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
-  }, [])
+  }, [applyProfilesResponse])
 
   useEffect(() => {
     void loadAll()
@@ -392,18 +416,129 @@ export function SettingsPage({
     }
   }
 
-  const handleSaveTaskModels = async () => {
+  const activeTaskProfile =
+    taskProfiles.find((p) => p.id === activeProfileId) ??
+    taskProfiles[0] ??
+    null
+
+  const isTaskModelsDirty = Boolean(
+    activeTaskProfile &&
+      JSON.stringify(taskModels) !== JSON.stringify(activeTaskProfile.tasks),
+  )
+
+  const handleSaveTaskProfile = async () => {
+    if (!activeTaskProfile) return
     setSavingTaskModels(true)
     setErrorMsg(null)
     try {
-      const saved = await updateTaskModels(taskModels)
-      setTaskModels(saved.tasks)
-      notify('Đã lưu cấu hình phân bổ Model theo 6 tác vụ.')
+      const res = await updateTaskModelProfile(activeTaskProfile.id, {
+        tasks: taskModels,
+      })
+      applyProfilesResponse(res)
+      notify(`Đã lưu hồ sơ phân bổ Model “${activeTaskProfile.name}”.`)
       void refreshQuota()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
       setSavingTaskModels(false)
+    }
+  }
+
+  const handleRevertTaskProfile = () => {
+    if (!activeTaskProfile) return
+    setTaskModels(activeTaskProfile.tasks)
+    notify(`Đã hoàn tác các thay đổi chưa lưu của hồ sơ “${activeTaskProfile.name}”.`)
+  }
+
+  const handleActivateTaskProfile = async (profile: TaskModelProfile) => {
+    if (profile.id === activeProfileId) return
+    if (
+      isTaskModelsDirty &&
+      !window.confirm(
+        `Hồ sơ hiện tại đang có thay đổi chưa lưu. Chuyển sang “${profile.name}” và bỏ các thay đổi chưa lưu?`,
+      )
+    ) {
+      return
+    }
+    setProfileBusy(true)
+    setErrorMsg(null)
+    setRenameMode(false)
+    try {
+      const res = await activateTaskModelProfile(profile.id)
+      applyProfilesResponse(res)
+      notify(`Đang áp dụng hồ sơ “${profile.name}”.`)
+      void refreshQuota()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  const handleCreateTaskProfile = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const trimmed = newProfileName.trim()
+    if (!trimmed) return
+    setProfileBusy(true)
+    setErrorMsg(null)
+    try {
+      const res = await createTaskModelProfile({
+        name: trimmed,
+        tasks: taskModels,
+      })
+      applyProfilesResponse(res)
+      setNewProfileName('')
+      setNewProfileModalOpen(false)
+      notify(`Đã tạo và áp dụng hồ sơ mới “${trimmed}”.`)
+      void refreshQuota()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  const handleConfirmRenameProfile = async () => {
+    if (!activeTaskProfile) return
+    const trimmed = renameValue.trim()
+    if (!trimmed) return
+    setProfileBusy(true)
+    setErrorMsg(null)
+    try {
+      const res = await updateTaskModelProfile(activeTaskProfile.id, {
+        name: trimmed,
+      })
+      applyProfilesResponse(res)
+      setRenameMode(false)
+      notify(`Đã đổi tên hồ sơ thành “${trimmed}”.`)
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setProfileBusy(false)
+    }
+  }
+
+  const handleDeleteTaskProfile = async () => {
+    if (!activeTaskProfile || activeTaskProfile.is_builtin) return
+    if (
+      !window.confirm(
+        `Xóa hồ sơ phân bổ Model “${activeTaskProfile.name}”? Thao tác không thể hoàn tác.`,
+      )
+    ) {
+      return
+    }
+    setProfileBusy(true)
+    setErrorMsg(null)
+    try {
+      const res = await deleteTaskModelProfile(activeTaskProfile.id)
+      applyProfilesResponse(res)
+      setRenameMode(false)
+      notify(`Đã xóa hồ sơ “${activeTaskProfile.name}”.`)
+      void refreshQuota()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setProfileBusy(false)
     }
   }
 
@@ -444,68 +579,6 @@ export function SettingsPage({
     }
   }
 
-  const applyTaskPreset = (preset: 'economy' | 'quality') => {
-    if (preset === 'economy') {
-      setTaskModels({
-        translate_main: {
-          primary: 'gemini-3.6-flash',
-          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
-        },
-        glossary_translate: {
-          primary: 'gemini-3.1-flash-lite',
-          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
-        },
-        continuity_map: {
-          primary: 'gemini-3.1-flash-lite',
-          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-lite-latest'],
-        },
-        continuity_reduce: {
-          primary: 'gemini-3.5-flash-lite',
-          fallbacks: ['gemini-3.6-flash', 'gemini-flash-latest'],
-        },
-        sensitive_scan: {
-          primary: 'gemini-3.1-flash-lite',
-          fallbacks: ['gemini-flash-lite-latest'],
-        },
-        proofread_retranslate: {
-          primary: 'gemini-3.6-flash',
-          fallbacks: ['gemini-3-flash', 'gemini-flash-latest'],
-        },
-      })
-    } else {
-      setTaskModels({
-        translate_main: {
-          primary: 'gemini-4-hydrogen',
-          fallbacks: [
-            'gemini-3.8-flash',
-            'gemini-3.6-flash',
-            'gemini-flash-latest',
-          ],
-        },
-        glossary_translate: {
-          primary: 'gemini-3.6-flash',
-          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
-        },
-        continuity_map: {
-          primary: 'gemini-3.6-flash',
-          fallbacks: ['gemini-3.5-flash-lite', 'gemini-flash-latest'],
-        },
-        continuity_reduce: {
-          primary: 'gemini-3.8-flash',
-          fallbacks: ['gemini-4-hydrogen', 'gemini-3.6-flash'],
-        },
-        sensitive_scan: {
-          primary: 'gemini-3.5-flash-lite',
-          fallbacks: ['gemini-3.1-flash-lite', 'gemini-flash-lite-latest'],
-        },
-        proofread_retranslate: {
-          primary: 'gemini-4-hydrogen',
-          fallbacks: ['gemini-3.8-flash', 'gemini-flash-latest'],
-        },
-      })
-    }
-  }
-
   // ---------- Quota Handlers ----------
 
   const handleResetQuota = async (slotId?: string) => {
@@ -529,6 +602,7 @@ export function SettingsPage({
     setEditingPreset(null)
     setPresetForm({
       name: '',
+      description: '',
       source_lang: 'ja',
       mode: 'hybrid',
       content: '',
@@ -543,6 +617,7 @@ export function SettingsPage({
     setEditingPreset(preset)
     setPresetForm({
       name: preset.name,
+      description: preset.description || '',
       source_lang: preset.source_lang,
       mode: preset.mode,
       content: preset.content,
@@ -563,7 +638,7 @@ export function SettingsPage({
     )
     if (!presetForm.name.trim() || !hasAnyPart) {
       setErrorMsg(
-        'Vui lòng nhập tên mẫu và ít nhất một trong 3 phần Vai trò, Nhiệm vụ hoặc Văn phong.',
+        'Vui lòng nhập tên Prompt mẫu và ít nhất một trong 3 phần Vai trò, Nhiệm vụ hoặc Văn phong.',
       )
       return
     }
@@ -575,11 +650,11 @@ export function SettingsPage({
         setPresets((prev) =>
           prev.map((p) => (p.id === updated.id ? updated : p)),
         )
-        notify(`Đã cập nhật mẫu lệnh "${updated.name}".`)
+        notify(`Đã cập nhật Prompt mẫu “${updated.name}”.`)
       } else {
         const created = await createPreset(presetForm)
         setPresets((prev) => [...prev, created])
-        notify(`Đã tạo mẫu lệnh "${created.name}".`)
+        notify(`Đã tạo Prompt mẫu “${created.name}”.`)
       }
       setPresetModalOpen(false)
     } catch (err) {
@@ -590,12 +665,12 @@ export function SettingsPage({
   }
 
   const handleDeletePreset = async (preset: PromptPreset) => {
-    if (!window.confirm(`Xóa Prompt Preset "${preset.name}"?`)) return
+    if (!window.confirm(`Xóa Prompt mẫu “${preset.name}”?`)) return
     setErrorMsg(null)
     try {
       await deletePreset(preset.id)
       setPresets((prev) => prev.filter((p) => p.id !== preset.id))
-      notify(`Đã xóa preset "${preset.name}".`)
+      notify(`Đã xóa Prompt mẫu “${preset.name}”.`)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -608,8 +683,8 @@ export function SettingsPage({
       setPresets(res.presets)
       notify(
         res.inserted > 0
-          ? `Đã khôi phục ${res.inserted} preset mặc định.`
-          : 'Tất cả 4 preset mặc định đều đã tồn tại.',
+          ? `Đã khôi phục ${res.inserted} Prompt mẫu mặc định.`
+          : 'Tất cả 6 Prompt mẫu mặc định đều đã có sẵn.',
       )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -622,7 +697,7 @@ export function SettingsPage({
       { id: 'keys', label: 'Khóa API', icon: KeyRound },
       { id: 'models', label: 'Model ưu tiên', icon: Cpu },
       { id: 'quota', label: 'Hạn mức gọi API', icon: Activity },
-      { id: 'presets', label: 'Mẫu lệnh dịch', icon: Sparkles },
+      { id: 'presets', label: 'Prompt mẫu', icon: Sparkles },
       { id: 'masks', label: 'Kho từ nhạy cảm', icon: ShieldAlert },
       { id: 'references', label: 'Tài liệu tham chiếu', icon: FileCode2 },
     ]
@@ -634,8 +709,8 @@ export function SettingsPage({
           Cài đặt
         </h2>
         <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-          Tùy chỉnh giao diện đọc, xoay vòng khóa API, phân bổ Model AI, mẫu
-          lệnh dịch và tài liệu tham chiếu.
+          Tùy chỉnh giao diện đọc, xoay vòng khóa API, phân bổ Model AI, Prompt
+          mẫu và tài liệu tham chiếu.
         </p>
       </div>
 
@@ -1350,43 +1425,196 @@ export function SettingsPage({
           </div>
         </div>
 
-        {/* Task-based Model Routing Card */}
+        {/* Task-based Model Routing Profiles Card */}
         <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
-              <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Phân bổ Model AI theo từng Tác vụ (6 tác vụ)
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Tránh lãng phí model nặng cho tác vụ nhẹ. Bạn vẫn có thể đổi
-                nhanh model ngay trên từng tab trước khi chạy.
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+                  Phân bổ Model AI theo từng Tác vụ (6 tác vụ)
+                </h3>
+                {activeTaskProfile && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                    <CheckCircle2 className="w-3 h-3" />
+                    Đang áp dụng: {activeTaskProfile.name}
+                  </span>
+                )}
+                {isTaskModelsDirty && (
+                  <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300">
+                    Có thay đổi chưa lưu
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                Chuyển nhanh giữa các hồ sơ độc lập mà không làm mất “Cấu hình của
+                tôi”. Bạn vẫn có thể đổi nhanh model ngay trên từng màn hình trước
+                khi chạy.
               </p>
             </div>
+
             <div className="flex flex-wrap items-center gap-2">
+              {isTaskModelsDirty && (
+                <button
+                  type="button"
+                  onClick={handleRevertTaskProfile}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Hoàn tác
+                </button>
+              )}
               <button
                 type="button"
-                onClick={() => applyTaskPreset('economy')}
-                className="px-3 py-1.5 rounded-xl text-xs font-medium border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 cursor-pointer"
-              >
-                Tiết kiệm Quota
-              </button>
-              <button
-                type="button"
-                onClick={() => applyTaskPreset('quality')}
-                className="px-3 py-1.5 rounded-xl text-xs font-medium border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 cursor-pointer"
-              >
-                Chất lượng Tối đa
-              </button>
-              <button
-                type="button"
-                disabled={savingTaskModels}
-                onClick={() => void handleSaveTaskModels()}
+                disabled={savingTaskModels || !activeTaskProfile}
+                onClick={() => void handleSaveTaskProfile()}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
               >
                 <Save className="w-3.5 h-3.5" />
-                {savingTaskModels ? 'Đang lưu...' : 'Lưu phân bổ tác vụ'}
+                {savingTaskModels ? 'Đang lưu...' : 'Lưu hồ sơ này'}
               </button>
             </div>
+          </div>
+
+          {/* Profile Switcher & Actions Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-3 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {taskProfiles.map((prof) => {
+                  const isActive = prof.id === activeProfileId
+                  return (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      disabled={profileBusy}
+                      onClick={() => void handleActivateTaskProfile(prof)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
+                          : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
+                      }`}
+                    >
+                      <span>{prof.name}</span>
+                      {isActive && (
+                        <span className="text-[10px] px-1.5 py-0.2 rounded-full bg-white/20 text-white">
+                          Đang dùng
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={profileBusy}
+                  onClick={() => {
+                    setNewProfileName('')
+                    setNewProfileModalOpen((v) => !v)
+                    setRenameMode(false)
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/10 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Tạo hồ sơ mới
+                </button>
+                {activeTaskProfile && !activeTaskProfile.is_builtin && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={profileBusy}
+                      onClick={() => {
+                        setRenameValue(activeTaskProfile.name)
+                        setRenameMode((v) => !v)
+                        setNewProfileModalOpen(false)
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Đổi tên
+                    </button>
+                    {activeTaskProfile.id !== 'custom' && (
+                      <button
+                        type="button"
+                        disabled={profileBusy}
+                        onClick={() => void handleDeleteTaskProfile()}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-rose-200 dark:border-rose-500/30 text-rose-600 dark:text-rose-400 bg-white dark:bg-zinc-900 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Xóa
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {newProfileModalOpen && (
+              <form
+                onSubmit={handleCreateTaskProfile}
+                className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-zinc-800"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  required
+                  value={newProfileName}
+                  onChange={(e) => setNewProfileName(e.target.value)}
+                  placeholder="Tên hồ sơ mới (VD: Dịch đêm nhanh, Dịch xuất bản cao cấp)..."
+                  className="flex-1 min-w-[220px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
+                />
+                <button
+                  type="submit"
+                  disabled={profileBusy || !newProfileName.trim()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  Lưu thành hồ sơ mới
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewProfileModalOpen(false)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </form>
+            )}
+
+            {renameMode && activeTaskProfile && (
+              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-zinc-800">
+                <input
+                  type="text"
+                  autoFocus
+                  value={renameValue}
+                  onChange={(e) => setRenameValue(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      void handleConfirmRenameProfile()
+                    } else if (e.key === 'Escape') {
+                      setRenameMode(false)
+                    }
+                  }}
+                  placeholder="Nhập tên mới cho hồ sơ..."
+                  className="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
+                />
+                <button
+                  type="button"
+                  disabled={profileBusy || !renameValue.trim()}
+                  onClick={() => void handleConfirmRenameProfile()}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  Lưu tên mới
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRenameMode(false)}
+                  className="px-2.5 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Hủy
+                </button>
+              </div>
+            )}
           </div>
 
           <datalist id="ln-model-choices-datalist">
@@ -1649,11 +1877,12 @@ export function SettingsPage({
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Danh sách Prompt Presets ({presets.length})
+                Danh sách Prompt mẫu ({presets.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Nạp sẵn 4 preset mặc định (LN-VN Nhật chuẩn, Nhật Tự Do
-                (Freeform), Tiên hiệp/Huyền huyễn Trung, Hunter/Hệ thống Hàn).
+                Nạp sẵn 6 Prompt mẫu (Sát nguyên tác, Cân bằng chuẩn mực, Văn
+                chương giàu cảm xúc, Light Novel Nhật hiện đại, Tiên hiệp /
+                Huyền huyễn Trung, Hunter / Hệ thống Hàn).
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1662,14 +1891,14 @@ export function SettingsPage({
                 onClick={() => void handleRestoreDefaults()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục 4 mặc định
+                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục 6 mẫu mặc định
               </button>
               <button
                 type="button"
                 onClick={openCreatePreset}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
               >
-                <Plus className="w-4 h-4" /> Thêm Preset mới
+                <Plus className="w-4 h-4" /> Thêm Prompt mẫu
               </button>
             </div>
           </div>
@@ -1712,6 +1941,11 @@ export function SettingsPage({
                       {MODE_META[preset.mode].label}
                     </span>
                   </div>
+                  {preset.description && (
+                    <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300 leading-snug">
+                      {preset.description}
+                    </p>
+                  )}
                   <p className="text-xs text-slate-600 dark:text-zinc-400 whitespace-pre-wrap leading-relaxed line-clamp-5">
                     {preset.content}
                   </p>
@@ -1729,8 +1963,8 @@ export function SettingsPage({
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingPreset
-                  ? 'Chỉnh sửa Mẫu lệnh dịch'
-                  : 'Tạo Mẫu lệnh dịch mới'}
+                  ? 'Chỉnh sửa Prompt mẫu'
+                  : 'Tạo Prompt mẫu mới'}
               </h3>
               <button
                 type="button"
@@ -1743,7 +1977,7 @@ export function SettingsPage({
             <form onSubmit={handleSavePreset} className="p-6 space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Tên mẫu lệnh *
+                  Tên Prompt mẫu *
                 </label>
                 <input
                   type="text"
@@ -1753,6 +1987,24 @@ export function SettingsPage({
                     setPresetForm({ ...presetForm, name: e.target.value })
                   }
                   placeholder="VD: Tiên hiệp cổ trang, Light Novel đời thường..."
+                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  Mô tả ngắn (1 dòng)
+                </label>
+                <input
+                  type="text"
+                  value={presetForm.description ?? ''}
+                  onChange={(e) =>
+                    setPresetForm({
+                      ...presetForm,
+                      description: e.target.value,
+                    })
+                  }
+                  placeholder="VD: Văn phong gọn gàng, bám sát nguyên tác, phù hợp Light Novel hiện đại..."
                   className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
@@ -1833,6 +2085,10 @@ export function SettingsPage({
                     placeholder="VD: Dịch đầy đủ nội dung sang tiếng Việt, bám sát bảng thuật ngữ và xưng hô..."
                     className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
+                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
+                    Khung đánh dấu đầu ra và dữ liệu chương do ứng dụng tự động
+                    ghép, không cần tự nhập.
+                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
@@ -1866,7 +2122,7 @@ export function SettingsPage({
                   disabled={savingPreset}
                   className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
                 >
-                  {savingPreset ? 'Đang lưu...' : 'Lưu mẫu lệnh'}
+                  {savingPreset ? 'Đang lưu...' : 'Lưu Prompt mẫu'}
                 </button>
               </div>
             </form>

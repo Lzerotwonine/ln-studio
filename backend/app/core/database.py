@@ -79,18 +79,124 @@ DEFAULT_TASK_MODELS: dict[str, dict[str, Any]] = {
     },
 }
 
+ECONOMY_TASK_MODELS: dict[str, dict[str, Any]] = {
+    "translate_main": {
+        "primary": "gemini-3.6-flash",
+        "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+    },
+    "glossary_translate": {
+        "primary": "gemini-3.1-flash-lite",
+        "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    },
+    "continuity_map": {
+        "primary": "gemini-3.1-flash-lite",
+        "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+    },
+    "continuity_reduce": {
+        "primary": "gemini-3.5-flash-lite",
+        "fallbacks": ["gemini-3.6-flash", "gemini-flash-latest"],
+    },
+    "sensitive_scan": {
+        "primary": "gemini-3.1-flash-lite",
+        "fallbacks": ["gemini-flash-lite-latest"],
+    },
+    "proofread_retranslate": {
+        "primary": "gemini-3.6-flash",
+        "fallbacks": ["gemini-3-flash", "gemini-flash-latest"],
+    },
+}
+
+QUALITY_TASK_MODELS: dict[str, dict[str, Any]] = {
+    "translate_main": {
+        "primary": "gemini-4-hydrogen",
+        "fallbacks": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-flash-latest"],
+    },
+    "glossary_translate": {
+        "primary": "gemini-3.6-flash",
+        "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+    },
+    "continuity_map": {
+        "primary": "gemini-3.6-flash",
+        "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+    },
+    "continuity_reduce": {
+        "primary": "gemini-3.8-flash",
+        "fallbacks": ["gemini-4-hydrogen", "gemini-3.6-flash"],
+    },
+    "sensitive_scan": {
+        "primary": "gemini-3.5-flash-lite",
+        "fallbacks": ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
+    },
+    "proofread_retranslate": {
+        "primary": "gemini-4-hydrogen",
+        "fallbacks": ["gemini-3.8-flash", "gemini-flash-latest"],
+    },
+}
+
+
+def build_default_task_model_profiles(
+    custom_tasks: dict[str, dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Build the 3 canonical Task Model Routing profiles (2 standard + 1 personal)."""
+    personal = {
+        k: {
+            "primary": str((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("primary") or DEFAULT_TASK_MODELS[k]["primary"]),
+            "fallbacks": list((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("fallbacks") or DEFAULT_TASK_MODELS[k]["fallbacks"]),
+        }
+        for k in TASK_MODEL_KEYS
+    }
+    return [
+        {
+            "id": "custom",
+            "name": "Cấu hình của tôi",
+            "is_builtin": False,
+            "is_protected": True,
+            "tasks": personal,
+        },
+        {
+            "id": "economy",
+            "name": "Tiết kiệm hạn mức",
+            "is_builtin": True,
+            "is_protected": True,
+            "tasks": {k: {"primary": v["primary"], "fallbacks": list(v["fallbacks"])} for k, v in ECONOMY_TASK_MODELS.items()},
+        },
+        {
+            "id": "quality",
+            "name": "Chất lượng tối đa",
+            "is_builtin": True,
+            "is_protected": True,
+            "tasks": {k: {"primary": v["primary"], "fallbacks": list(v["fallbacks"])} for k, v in QUALITY_TASK_MODELS.items()},
+        },
+    ]
+
+
+DEFAULT_ROLE_FALLBACK = "Bạn là dịch giả tiểu thuyết chuyên nghiệp sang tiếng Việt."
+DEFAULT_TASK_FALLBACK = (
+    "- Dịch đầy đủ toàn bộ văn bản gốc sang tiếng Việt, không tóm tắt hay bỏ sót câu đoạn.\n"
+    "- Tuân thủ chặt chẽ bảng thuật ngữ, danh sách nhân vật và các cặp xưng hô đã khóa trong ngữ cảnh."
+)
+DEFAULT_STYLE_FALLBACK = (
+    "- Diễn đạt tiếng Việt tự nhiên, mạch lạc, giữ đúng sắc thái cảm xúc và nhịp kể của nguyên tác."
+)
+
 
 def compose_structured_prompt(
     role_prompt: str = "",
     task_prompt: str = "",
     style_prompt: str = "",
     fallback: str = "",
+    *,
+    ensure_all_sections: bool = False,
 ) -> str:
     """Compose Role / Task / Style fields cleanly into a unified system_prompt string."""
     parts: list[str] = []
     r = (role_prompt or "").strip()
     t = (task_prompt or "").strip()
     s = (style_prompt or "").strip()
+    if ensure_all_sections:
+        r = r or DEFAULT_ROLE_FALLBACK
+        t = t or DEFAULT_TASK_FALLBACK
+        s = s or DEFAULT_STYLE_FALLBACK
     if r:
         parts.append(f"[VAI TRÒ]\n{r}")
     if t:
@@ -127,109 +233,139 @@ def split_legacy_prompt_to_parts(raw_text: str) -> tuple[str, str, str]:
     return lines[0], "", "\n".join(lines[1:])
 
 
+def _preset_entry(
+    *,
+    name: str,
+    source_lang: str,
+    mode: str,
+    description: str,
+    role_prompt: str,
+    task_prompt: str,
+    style_prompt: str,
+) -> dict[str, str]:
+    return {
+        "name": name,
+        "source_lang": source_lang,
+        "mode": mode,
+        "description": description,
+        "role_prompt": role_prompt,
+        "task_prompt": task_prompt,
+        "style_prompt": style_prompt,
+        "content": compose_structured_prompt(role_prompt, task_prompt, style_prompt),
+    }
+
+
 DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
-    {
-        "name": "LN-VN Nhật chuẩn",
-        "source_lang": "ja",
-        "mode": "ln_vn",
-        "role_prompt": "Bạn là biên dịch viên Light Novel tiếng Nhật chuyên nghiệp sang tiếng Việt chuẩn xuất bản.",
-        "task_prompt": (
-            "- Dịch đầy đủ 1:1 nguyên văn từng câu, tuyệt đối không tóm tắt hay bỏ sót ý.\n"
-            "- Tuân thủ tuyệt đối bảng thuật ngữ, danh sách nhân vật và ma trận xưng hô hai chiều đã chốt.\n"
-            "- Giữ nguyên tên riêng theo quy ước đã duyệt; không tự ý đổi cách gọi giữa chừng."
+    # 3 mẫu theo triết lý dịch (dùng được cho mọi ngôn ngữ)
+    _preset_entry(
+        name="Sát nguyên tác",
+        source_lang="any",
+        mode="hybrid",
+        description="Ưu tiên độ chính xác tối đa về lượng thông tin, cấu trúc câu và sắc thái gốc.",
+        role_prompt=(
+            "Bạn là biên dịch viên văn học đề cao tính trung thực học thuật và độ chính xác từng lớp nghĩa của bản gốc."
         ),
-        "style_prompt": (
-            "- Giữ nhịp văn mượt mà, giàu sắc thái nội tâm và dấu câu chuẩn tiểu thuyết Nhật.\n"
-            "- Lời thoại tự nhiên đúng tính cách nhân vật và độ thân mật, phân biệt rõ lời thoại với suy nghĩ."
+        task_prompt=(
+            "- Chuyển ngữ đầy đủ 1:1 toàn bộ câu chữ, mệnh đề và chi tiết nhỏ trong nguyên tác; không gộp ý, không thêm chi tiết suy diễn.\n"
+            "- Giữ đúng thứ tự trình bày thông tin, phép lặp nhấn mạnh và mức độ mơ hồ có chủ ý của tác giả.\n"
+            "- Bám sát bảng thuật ngữ, hồ sơ nhân vật và các cặp xưng hô đã khóa trong ngữ cảnh."
         ),
-        "content": compose_structured_prompt(
-            "Bạn là biên dịch viên Light Novel tiếng Nhật chuyên nghiệp sang tiếng Việt chuẩn xuất bản.",
-            (
-                "- Dịch đầy đủ 1:1 nguyên văn từng câu, tuyệt đối không tóm tắt hay bỏ sót ý.\n"
-                "- Tuân thủ tuyệt đối bảng thuật ngữ, danh sách nhân vật và ma trận xưng hô hai chiều đã chốt.\n"
-                "- Giữ nguyên tên riêng theo quy ước đã duyệt; không tự ý đổi cách gọi giữa chừng."
-            ),
-            (
-                "- Giữ nhịp văn mượt mà, giàu sắc thái nội tâm và dấu câu chuẩn tiểu thuyết Nhật.\n"
-                "- Lời thoại tự nhiên đúng tính cách nhân vật và độ thân mật, phân biệt rõ lời thoại với suy nghĩ."
-            ),
+        style_prompt=(
+            "- Câu văn tiếng Việt sáng rõ, mạch lạc, không dịch word-by-word cứng nhắc nhưng hạn chế tối đa phóng tác.\n"
+            "- Giữ nguyên sắc thái trang trọng, lạnh lùng hay hài hước vốn có của từng phân đoạn."
         ),
-    },
-    {
-        "name": "Nhật Tự Do (Freeform)",
-        "source_lang": "ja",
-        "mode": "freeform",
-        "role_prompt": "Bạn là dịch giả Light Novel và Web Novel tiếng Nhật giàu cảm xúc, dịch mượt mà tự nhiên như người Việt viết.",
-        "task_prompt": (
-            "- Truyền tải trọn vẹn tình tiết, sắc thái cảm xúc, chơi chữ và từ tượng thanh/tượng hình của bản gốc.\n"
-            "- Tuân thủ các thuật ngữ đã chốt và mạch câu nối tiếp từ chương trước."
+    ),
+    _preset_entry(
+        name="Cân bằng chuẩn mực",
+        source_lang="any",
+        mode="hybrid",
+        description="Trung thực nội dung gốc nhưng diễn đạt mượt mà, tự nhiên theo ngữ pháp tiếng Việt.",
+        role_prompt=(
+            "Bạn là dịch giả tiểu thuyết chuyên nghiệp, cân bằng hài hòa giữa độ trung thực nguyên tác và độ mượt mà của tiếng Việt chuẩn xuất bản."
         ),
-        "style_prompt": (
-            "- Ưu tiên văn phong sống động, uyển chuyển, thoát khỏi cấu trúc ngữ pháp dịch thô.\n"
-            "- Chọn đại từ xưng hô linh hoạt theo cảm xúc, vai vế và hoàn cảnh hội thoại."
+        task_prompt=(
+            "- Dịch trọn vẹn mọi tình tiết, cảm xúc và ngụ ý của bản gốc mà không cắt bỏ hay tóm lược.\n"
+            "- Chuyển đổi tự nhiên cấu trúc ngữ pháp ngoại ngữ sang câu tiếng Việt gọn gàng, dễ theo dõi.\n"
+            "- Tuân thủ tuyệt đối bảng thuật ngữ và ma trận xưng hô đã khóa xuyên suốt tập truyện."
         ),
-        "content": compose_structured_prompt(
-            "Bạn là dịch giả Light Novel và Web Novel tiếng Nhật giàu cảm xúc, dịch mượt mà tự nhiên như người Việt viết.",
-            (
-                "- Truyền tải trọn vẹn tình tiết, sắc thái cảm xúc, chơi chữ và từ tượng thanh/tượng hình của bản gốc.\n"
-                "- Tuân thủ các thuật ngữ đã chốt và mạch câu nối tiếp từ chương trước."
-            ),
-            (
-                "- Ưu tiên văn phong sống động, uyển chuyển, thoát khỏi cấu trúc ngữ pháp dịch thô.\n"
-                "- Chọn đại từ xưng hô linh hoạt theo cảm xúc, vai vế và hoàn cảnh hội thoại."
-            ),
+        style_prompt=(
+            "- Văn phong chuẩn mực, trôi chảy, giàu nhịp điệu khi đọc liền mạch nhiều chương.\n"
+            "- Lời thoại phản ánh đúng tính cách, tuổi tác và khoảng cách tâm lý giữa các nhân vật."
         ),
-    },
-    {
-        "name": "Tiên hiệp / Huyền huyễn Trung",
-        "source_lang": "zh",
-        "mode": "hybrid",
-        "role_prompt": "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong.",
-        "task_prompt": (
-            "- Dịch đầy đủ nguyên văn, giữ chính xác tên cảnh giới tu luyện, công pháp, pháp bảo, tông môn, danh hiệu và chiêu thức.\n"
-            "- Nhất quán xưng hô cổ trang (tại hạ, đạo hữu, tiền bối, vãn bối, bản tọa, sư tôn...) theo bảng quan hệ và thuật ngữ."
+    ),
+    _preset_entry(
+        name="Văn chương giàu cảm xúc",
+        source_lang="any",
+        mode="hybrid",
+        description="Trau chuốt nhịp điệu, hình ảnh và chiều sâu cảm xúc nhưng vẫn giữ trọn hồn câu chữ.",
+        role_prompt=(
+            "Bạn là dịch giả văn học giàu mỹ cảm ngôn từ, chuyên chuyển ngữ tiểu thuyết theo phong cách giàu hình ảnh và chiều sâu nội tâm."
         ),
-        "style_prompt": (
-            "- Dùng Hán-Việt chuẩn xác, hào hùng khi miêu tả đại chiến, ngộ đạo hoặc tuyên ngôn nhân vật.\n"
-            "- Tránh lạm dụng Hán-Việt tối nghĩa trong hội thoại đời thường để câu văn dễ đọc và giàu nhịp điệu."
+        task_prompt=(
+            "- Chuyển tải trọn vẹn nội dung, bầu không khí và ẩn ý tinh tế của nguyên tác mà không làm sai lệch sự kiện.\n"
+            "- Biến hóa linh hoạt từ tượng thanh, từ tượng hình, thành ngữ và chơi chữ sang cách diễn đạt tiếng Việt đắt giá.\n"
+            "- Giữ chặt tên riêng, thuật ngữ và đại từ xưng hô nền đã khóa trong bộ nhớ tập."
         ),
-        "content": compose_structured_prompt(
-            "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong.",
-            (
-                "- Dịch đầy đủ nguyên văn, giữ chính xác tên cảnh giới tu luyện, công pháp, pháp bảo, tông môn, danh hiệu và chiêu thức.\n"
-                "- Nhất quán xưng hô cổ trang (tại hạ, đạo hữu, tiền bối, vãn bối, bản tọa, sư tôn...) theo bảng quan hệ và thuật ngữ."
-            ),
-            (
-                "- Dùng Hán-Việt chuẩn xác, hào hùng khi miêu tả đại chiến, ngộ đạo hoặc tuyên ngôn nhân vật.\n"
-                "- Tránh lạm dụng Hán-Việt tối nghĩa trong hội thoại đời thường để câu văn dễ đọc và giàu nhịp điệu."
-            ),
+        style_prompt=(
+            "- Câu văn uyển chuyển, chọn lọc động từ và tính từ gợi hình, có độ lắng ở các đoạn độc thoại nội tâm.\n"
+            "- Tạo nhịp kéo-buông rõ rệt giữa cảnh trữ tình sâu lắng và cao trào đối đầu."
         ),
-    },
-    {
-        "name": "Hunter / Hệ thống Hàn",
-        "source_lang": "ko",
-        "mode": "hybrid",
-        "role_prompt": "Bạn là dịch giả Web Novel Hàn Quốc thể loại Hunter / Hầm ngục / Hệ thống sang tiếng Việt hiện đại.",
-        "task_prompt": (
-            "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm và cấp bậc (Rank S/A/B/C/D/E).\n"
-            "- Chuyển ngữ tự nhiên kính ngữ Hàn Quốc sang cách xưng hô tiếng Việt hợp bối cảnh hiện đại."
+    ),
+    # 3 mẫu chuyên theo thể loại / ngôn ngữ
+    _preset_entry(
+        name="Light Novel Nhật hiện đại",
+        source_lang="ja",
+        mode="hybrid",
+        description="Văn phong tiểu thuyết Nhật hiện đại giàu nội tâm, giữ trọn sắc thái kính ngữ và lời thoại tự nhiên.",
+        role_prompt=(
+            "Bạn là biên dịch viên Light Novel và Web Novel tiếng Nhật chuyên nghiệp sang tiếng Việt hiện đại."
         ),
-        "style_prompt": (
-            "- Giữ nhịp văn dứt khoát, kịch tính, giàu tốc độ trong các phân đoạn chiến đấu.\n"
-            "- Trình bày rõ ràng, gọn gàng các khung thông báo Hệ thống, bảng kỹ năng và chỉ số nhân vật."
+        task_prompt=(
+            "- Dịch đầy đủ nguyên văn, truyền tải chính xác sắc thái kính ngữ, cách gọi tên, độc thoại hài hước và dòng suy nghĩ của nhân vật.\n"
+            "- Phân tách rõ lời thoại trực tiếp với độc thoại nội tâm, giữ nguyên nhịp xuống dòng đặc trưng của Light Novel.\n"
+            "- Tuân thủ tuyệt đối bảng thuật ngữ, nhân vật và các cặp xưng hô đã khóa."
         ),
-        "content": compose_structured_prompt(
-            "Bạn là dịch giả Web Novel Hàn Quốc thể loại Hunter / Hầm ngục / Hệ thống sang tiếng Việt hiện đại.",
-            (
-                "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm và cấp bậc (Rank S/A/B/C/D/E).\n"
-                "- Chuyển ngữ tự nhiên kính ngữ Hàn Quốc sang cách xưng hô tiếng Việt hợp bối cảnh hiện đại."
-            ),
-            (
-                "- Giữ nhịp văn dứt khoát, kịch tính, giàu tốc độ trong các phân đoạn chiến đấu.\n"
-                "- Trình bày rõ ràng, gọn gàng các khung thông báo Hệ thống, bảng kỹ năng và chỉ số nhân vật."
-            ),
+        style_prompt=(
+            "- Văn phong trẻ trung, sống động, gần gũi với độc giả tiểu thuyết Nhật tại Việt Nam.\n"
+            "- Xử lý tự nhiên các thán từ, câu bỏ lửng và từ láy tiếng Nhật mà không gây sượng."
         ),
-    },
+    ),
+    _preset_entry(
+        name="Tiên hiệp / Huyền huyễn Trung",
+        source_lang="zh",
+        mode="hybrid",
+        description="Hán-Việt hào hùng chuẩn xác cho cảnh giới, công pháp và xưng hô cổ trang, tránh tối nghĩa.",
+        role_prompt=(
+            "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong."
+        ),
+        task_prompt=(
+            "- Dịch trọn vẹn từng câu chữ, giữ chuẩn tên cảnh giới tu luyện, công pháp, pháp bảo, đan dược, tông môn và chiêu thức.\n"
+            "- Giữ nhất quán xưng hô cổ trang (tại hạ, đạo hữu, tiền bối, vãn bối, bản tọa, sư tôn...) theo hồ sơ quan hệ đã chốt.\n"
+            "- Bảo toàn các câu thơ, khẩu quyết và thành ngữ cổ điển với chú giải ngữ nghĩa tự nhiên trong câu."
+        ),
+        style_prompt=(
+            "- Sử dụng Hán-Việt chọn lọc, hào sảng ở các phân đoạn đại chiến, độ kiếp, ngộ đạo và tuyên ngôn khí thế.\n"
+            "- Giữ hội thoại thường ngày gọn sáng, tránh lạm dụng Hán-Việt sống sượng hay khó hiểu."
+        ),
+    ),
+    _preset_entry(
+        name="Hunter / Hệ thống Hàn",
+        source_lang="ko",
+        mode="hybrid",
+        description="Nhịp văn dứt khoát, kịch tính, trình bày gọn khung thông báo Hệ thống và cấp bậc hiện đại.",
+        role_prompt=(
+            "Bạn là dịch giả Web Novel Hàn Quốc thể loại Hunter / Hầm ngục / Hệ thống sang tiếng Việt hiện đại."
+        ),
+        task_prompt=(
+            "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm và thứ hạng (Rank S/A/B/C/D/E).\n"
+            "- Chuyển ngữ tự nhiên kính ngữ Hàn Quốc sang cách xưng hô tiếng Việt hợp bối cảnh đô thị và đồng đội.\n"
+            "- Giữ nguyên cấu trúc khung thông báo Hệ thống [ ... ], chỉ số và tên kỹ năng theo bảng thuật ngữ."
+        ),
+        style_prompt=(
+            "- Nhịp câu dứt khoát, tốc độ nhanh, đẩy cao kịch tính trong các pha giao chiến và mở cổng hầm ngục.\n"
+            "- Lời thoại gọn gàng, hiện đại, tránh kéo dài lê thê hay cổ trang hóa không phù hợp."
+        ),
+    ),
 ]
 
 
@@ -272,20 +408,21 @@ def db_session(
 
 
 def seed_default_presets(conn: sqlite3.Connection) -> int:
-    """Insert built-in prompt presets (with 3-part Role/Task/Style) if absent, and backfill 3-part fields."""
+    """Insert built-in prompt presets (6 curated 3-part prompts with descriptions) if absent, and backfill fields."""
     inserted = 0
     for preset in DEFAULT_PROMPT_PRESETS:
         cur = conn.execute(
             """
             INSERT OR IGNORE INTO prompt_presets (
-                name, source_lang, mode, content, role_prompt, task_prompt, style_prompt
+                name, source_lang, mode, description, content, role_prompt, task_prompt, style_prompt
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 preset["name"],
                 preset["source_lang"],
                 preset["mode"],
+                preset.get("description", ""),
                 preset["content"],
                 preset.get("role_prompt", ""),
                 preset.get("task_prompt", ""),
@@ -293,17 +430,18 @@ def seed_default_presets(conn: sqlite3.Connection) -> int:
             ),
         )
         inserted += cur.rowcount
-        # Backfill structured 3-part fields for existing default presets that were seeded before Batch F
+        # Backfill description & 3-part fields for matching built-in presets without overwriting customized ones
         conn.execute(
             """
             UPDATE prompt_presets
-            SET role_prompt = ?, task_prompt = ?, style_prompt = ?
+            SET description = CASE WHEN TRIM(COALESCE(description, '')) = '' THEN ? ELSE description END,
+                role_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE role_prompt END,
+                task_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE task_prompt END,
+                style_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE style_prompt END
             WHERE name = ?
-              AND TRIM(COALESCE(role_prompt, '')) = ''
-              AND TRIM(COALESCE(task_prompt, '')) = ''
-              AND TRIM(COALESCE(style_prompt, '')) = ''
             """,
             (
+                preset.get("description", ""),
                 preset.get("role_prompt", ""),
                 preset.get("task_prompt", ""),
                 preset.get("style_prompt", ""),
@@ -431,7 +569,29 @@ def init_db(db_path: Path | str | None = None) -> Path:
             if changed:
                 set_setting(conn, "task_models", migrated_tasks)
 
-        # Idempotent schema migration: 3-part prompts on series & prompt_presets
+        # Seed / ensure persistent Task Model Routing Profiles (economy, quality, custom)
+        current_task_models = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
+        if not isinstance(current_task_models, dict):
+            current_task_models = dict(DEFAULT_TASK_MODELS)
+        existing_profiles = get_setting(conn, "task_model_profiles")
+        if not isinstance(existing_profiles, list) or len(existing_profiles) == 0:
+            default_profiles = build_default_task_model_profiles(current_task_models)
+            set_setting(conn, "task_model_profiles", default_profiles)
+            set_setting(conn, "active_task_profile_id", "custom")
+        else:
+            # Ensure the 3 core profiles always exist and have no retired 2.5/preview models
+            by_id = {str(p.get("id")): p for p in existing_profiles if isinstance(p, dict) and p.get("id")}
+            changed_profiles = False
+            for core_prof in build_default_task_model_profiles(current_task_models):
+                if core_prof["id"] not in by_id:
+                    existing_profiles.append(core_prof)
+                    changed_profiles = True
+            if changed_profiles:
+                set_setting(conn, "task_model_profiles", existing_profiles)
+            if not get_setting(conn, "active_task_profile_id"):
+                set_setting(conn, "active_task_profile_id", "custom")
+
+        # Idempotent schema migration: 3-part prompts on series & prompt_presets (+ description)
         series_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(series)").fetchall()
         }
@@ -442,7 +602,7 @@ def init_db(db_path: Path | str | None = None) -> Path:
         preset_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(prompt_presets)").fetchall()
         }
-        for col in ("role_prompt", "task_prompt", "style_prompt"):
+        for col in ("description", "role_prompt", "task_prompt", "style_prompt"):
             if col not in preset_cols:
                 conn.execute(f"ALTER TABLE prompt_presets ADD COLUMN {col} TEXT DEFAULT ''")
 
@@ -488,25 +648,40 @@ def init_db(db_path: Path | str | None = None) -> Path:
         seed_reference_files_from_disk(conn, force_sync=False)
 
         # Migrate legacy preset naming cleanly if an existing DB has the old default name
-        freeform_default = DEFAULT_PROMPT_PRESETS[1]
+        ja_modern_default = next(
+            (p for p in DEFAULT_PROMPT_PRESETS if p["name"] == "Light Novel Nhật hiện đại"),
+            DEFAULT_PROMPT_PRESETS[0],
+        )
         legacy_row = conn.execute(
             "SELECT id FROM prompt_presets WHERE name LIKE '%-style Nhật tự do' AND name != ?",
-            (freeform_default["name"],),
+            (ja_modern_default["name"],),
         ).fetchone()
         if legacy_row is not None:
             exists_new = conn.execute(
                 "SELECT id FROM prompt_presets WHERE name = ?",
-                (freeform_default["name"],),
+                (ja_modern_default["name"],),
             ).fetchone()
             if exists_new is not None:
                 conn.execute("DELETE FROM prompt_presets WHERE id = ?", (legacy_row["id"],))
             else:
                 conn.execute(
-                    "UPDATE prompt_presets SET name = ?, content = ? WHERE id = ?",
-                    (freeform_default["name"], freeform_default["content"], legacy_row["id"]),
+                    """
+                    UPDATE prompt_presets
+                    SET name = ?, description = ?, content = ?, role_prompt = ?, task_prompt = ?, style_prompt = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        ja_modern_default["name"],
+                        ja_modern_default.get("description", ""),
+                        ja_modern_default["content"],
+                        ja_modern_default.get("role_prompt", ""),
+                        ja_modern_default.get("task_prompt", ""),
+                        ja_modern_default.get("style_prompt", ""),
+                        legacy_row["id"],
+                    ),
                 )
 
-        # Seed 4 default prompt presets
+        # Seed 6 curated default prompt presets
         seed_default_presets(conn)
 
     return resolved_path

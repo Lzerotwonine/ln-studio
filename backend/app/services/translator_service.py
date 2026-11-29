@@ -17,7 +17,15 @@ from typing import Any, AsyncIterator, Callable
 
 from google.genai import types
 
-from app.core.database import PROJECT_ROOT, db_session
+from app.core.database import (
+    DEFAULT_ROLE_FALLBACK,
+    DEFAULT_STYLE_FALLBACK,
+    DEFAULT_TASK_FALLBACK,
+    PROJECT_ROOT,
+    compose_structured_prompt,
+    db_session,
+    split_legacy_prompt_to_parts,
+)
 from app.core.gemini_pool import GeminiPool, NoAvailableSlotsError, gemini_pool
 from app.services.continuity_service import build_relevant_context
 from app.services.mask_service import apply_masks_to_chapter
@@ -35,6 +43,29 @@ _IMAGE_MARKER_RULE = (
     "\n[QUY TẮC ẢNH MINH HỌA]: Văn bản có chứa mã giữ chỗ ảnh dạng [[IMAGE_001]], [[IMAGE_002]]... "
     "PHẢI giữ nguyên chính xác 100% từng mã giữ chỗ này ở đúng vị trí tương ứng trên dòng riêng; "
     "KHÔNG dịch, KHÔNG sửa ký tự, KHÔNG xóa hay nhân bản mã ảnh."
+)
+
+_CORE_TRANSLATION_RULES = (
+    "[QUY TẮC CỐT LÕI DỊCH THUẬT]\n"
+    "1. Dẫn truyện vs Hội thoại: Phân biệt rõ đoạn dẫn truyện (tuân thủ ngôi kể và đại từ ngôi 3 trong hồ sơ nhân vật) "
+    "với lời thoại trực tiếp (dùng đúng cặp xưng hô nền người nói → người nghe).\n"
+    "2. Thứ tự ưu tiên xưng hô: Quy tắc đã khóa (locked=\"true\" / ĐÃ KHÓA) > Xưng hô nền trong bộ nhớ tập (<BOOK_CONTEXT>) "
+    "> Suy luận từ vai vế, tuổi tác và kính ngữ nguyên tác. KHÔNG tự ý đổi đại từ nền vì cảm xúc nhất thời; "
+    "chỉ thay đổi khi có biến cố quan hệ rõ ràng trong mạch truyện.\n"
+    "3. Bảo toàn mức độ xác định và phép lược chủ ngữ: KHÔNG tự đoán hoặc thêm từ chỉ định giới tính/quan hệ "
+    "(như “em trai/em gái”, “ông ta/bà ta”, “anh ấy/cô ấy”) khi nguyên tác cố ý để trung tính hoặc lược chủ ngữ.\n"
+    "4. Trình bày sạch: Giữ nguyên dấu hội thoại chuẩn (“ ”, ‘ ’) và các thẻ giữ chỗ ảnh [[IMAGE_NNN]] (nếu có); "
+    "KHÔNG tự ý thêm định dạng Markdown thừa (như tiêu đề #, danh sách -, hoặc in đậm không có trong bản gốc)."
+)
+
+_WEB_OUTPUT_REQUIREMENT = (
+    "TUYỆT ĐỐI KHÔNG viết lời chào, lời mở đầu, giải thích, ghi chú biên dịch hay câu hỏi có muốn dịch tiếp hay không.\n"
+    "Chỉ xuất duy nhất kết quả theo ĐÚNG khung đánh dấu sau:\n\n"
+    "===TITLE===\n"
+    "<tiêu đề chương đã dịch sang tiếng Việt>\n"
+    "===CONTENT===\n"
+    "<toàn bộ nội dung bản dịch tiếng Việt hoàn chỉnh cho <RAW_TEXT>>\n"
+    "===END==="
 )
 
 
@@ -171,12 +202,15 @@ class ChapterTranslationContext:
     source_lang: str
     series_mode: str
     series_system_prompt: str
-    master_prompt_file: str
-    series_hybrid_config: HybridOptions
-    raw_text: str
-    masked_raw_text: str | None
-    previous_translated_text: str
-    relevant_context: dict[str, Any]
+    series_role_prompt: str = ""
+    series_task_prompt: str = ""
+    series_style_prompt: str = ""
+    master_prompt_file: str = "master_prompt_vn.xml"
+    series_hybrid_config: HybridOptions = field(default_factory=HybridOptions)
+    raw_text: str = ""
+    masked_raw_text: str | None = None
+    previous_translated_text: str = ""
+    relevant_context: dict[str, Any] = field(default_factory=dict)
     reference_block: str = ""
     reference_files_used: list[str] = field(default_factory=list)
     protected_images: list[str] = field(default_factory=list)
@@ -276,18 +310,24 @@ def _render_book_context_xml(
 
     if include_relationships and rel_ctx.get("matched_relationships"):
         rels_el = ET.SubElement(root, "RELATIONSHIPS")
-        for r in rel_ctx["matched_relationships"]:
-            ET.SubElement(
-                rels_el,
-                "PAIR",
-                {
-                    "source": str(r["source_name"]),
-                    "target": str(r["target_name"]),
-                    "pair": str(r["pair_pronoun"]),
-                    "rtas": f"{float(r.get('rtas_score') or 3.5):.1f}",
-                    "notes": str(r.get("notes") or ""),
-                },
-            )
+        # Sort locked rules first so AI treats them with absolute priority
+        sorted_rels = sorted(
+            rel_ctx["matched_relationships"],
+            key=lambda item: (0 if item.get("is_locked") else 1, str(item.get("source_name") or "")),
+        )
+        for r in sorted_rels:
+            is_locked = bool(r.get("is_locked"))
+            pair_attrs: dict[str, str] = {
+                "source": str(r["source_name"]),
+                "target": str(r["target_name"]),
+                "pair": str(r["pair_pronoun"]),
+                "rtas": f"{float(r.get('rtas_score') or 3.5):.1f}",
+            }
+            if is_locked:
+                pair_attrs["locked"] = "true"
+                pair_attrs["priority"] = "ĐÃ KHÓA"
+            pair_attrs["notes"] = str(r.get("notes") or "")
+            ET.SubElement(rels_el, "PAIR", pair_attrs)
 
     if include_glossary and rel_ctx.get("matched_glossary"):
         gl_el = ET.SubElement(root, "GLOSSARY")
@@ -374,6 +414,26 @@ class LnVnStrategy(BaseTranslationStrategy):
         )
 
 
+def _resolve_structured_system_prompt(
+    ctx: ChapterTranslationContext, options: TranslationOptions
+) -> str:
+    """Guarantee [VAI TRÒ], [NHIỆM VỤ], [VĂN PHONG] sections are ALWAYS present, followed by core translation rules."""
+    override_raw = (options.system_prompt_override or "").strip()
+    if override_raw:
+        r, t, s = split_legacy_prompt_to_parts(override_raw)
+    elif ctx.series_role_prompt or ctx.series_task_prompt or ctx.series_style_prompt:
+        r = ctx.series_role_prompt.strip()
+        t = ctx.series_task_prompt.strip()
+        s = ctx.series_style_prompt.strip()
+    elif ctx.series_system_prompt.strip():
+        r, t, s = split_legacy_prompt_to_parts(ctx.series_system_prompt)
+    else:
+        r, t, s = DEFAULT_ROLE_FALLBACK, DEFAULT_TASK_FALLBACK, DEFAULT_STYLE_FALLBACK
+
+    structured = compose_structured_prompt(r, t, s, ensure_all_sections=True)
+    return f"{structured}\n\n{_CORE_TRANSLATION_RULES}"
+
+
 class FreeformStrategy(BaseTranslationStrategy):
     mode_name = "freeform"
 
@@ -384,11 +444,7 @@ class FreeformStrategy(BaseTranslationStrategy):
         *,
         fiction_retry: bool = False,
     ) -> BuiltPrompt:
-        system_instruction = (
-            (options.system_prompt_override or "").strip()
-            or ctx.series_system_prompt.strip()
-            or _DEFAULT_FREEFORM_PROMPT
-        )
+        system_instruction = _resolve_structured_system_prompt(ctx, options)
         if ctx.protected_images:
             system_instruction = f"{system_instruction}\n{_IMAGE_MARKER_RULE}"
         cfg = options.hybrid_config or ctx.series_hybrid_config
@@ -414,8 +470,7 @@ class FreeformStrategy(BaseTranslationStrategy):
             )
 
         parts.append(
-            f"### Văn bản cần dịch (Chương {ctx.chapter_index}: {ctx.chapter_title}):\n"
-            + ctx.effective_source_text
+            f"<INPUT>\n<RAW_TEXT>\n{ctx.effective_source_text}\n</RAW_TEXT>\n</INPUT>"
         )
         return BuiltPrompt(
             mode=self.mode_name,
@@ -435,11 +490,7 @@ class HybridStrategy(BaseTranslationStrategy):
         *,
         fiction_retry: bool = False,
     ) -> BuiltPrompt:
-        base_prompt = (
-            (options.system_prompt_override or "").strip()
-            or ctx.series_system_prompt.strip()
-            or _DEFAULT_FREEFORM_PROMPT
-        )
+        base_prompt = _resolve_structured_system_prompt(ctx, options)
         system_instruction = (
             f"{base_prompt}\n\n"
             "Tuân thủ nghiêm ngặt các khối ngữ cảnh được cung cấp trong <BOOK_CONTEXT> (nếu có) "
@@ -513,7 +564,11 @@ def _load_chapter_context(
                    c.raw_text, c.masked_raw_text,
                    v.series_id, v.volume_number,
                    s.title AS series_title, s.source_lang, s.translation_mode,
-                   s.system_prompt, s.master_prompt_file, s.hybrid_config_json
+                   s.system_prompt,
+                   COALESCE(s.role_prompt, '') AS role_prompt,
+                   COALESCE(s.task_prompt, '') AS task_prompt,
+                   COALESCE(s.style_prompt, '') AS style_prompt,
+                   s.master_prompt_file, s.hybrid_config_json
             FROM chapters c
             JOIN volumes v ON v.id = c.volume_id
             JOIN series s ON s.id = v.series_id
@@ -555,6 +610,9 @@ def _load_chapter_context(
         source_lang=str(row["source_lang"]),
         series_mode=str(row["translation_mode"]),
         series_system_prompt=str(row["system_prompt"] or ""),
+        series_role_prompt=str(row["role_prompt"] or ""),
+        series_task_prompt=str(row["task_prompt"] or ""),
+        series_style_prompt=str(row["style_prompt"] or ""),
         master_prompt_file=str(row["master_prompt_file"] or "master_prompt_vn.xml"),
         series_hybrid_config=HybridOptions.from_json_or_dict(row["hybrid_config_json"]),
         raw_text=str(row["raw_text"]),
@@ -609,13 +667,72 @@ def _strip_outer_code_fence(text: str) -> str:
     return stripped
 
 
+_WEB_TITLE_MARKER_RE = re.compile(r"###\s*TITLE\s*###", re.IGNORECASE)
+_WEB_CONTENT_MARKER_RE = re.compile(r"###\s*CONTENT\s*###", re.IGNORECASE)
+_WEB_END_MARKER_RE = re.compile(r"###\s*END\s*###", re.IGNORECASE)
+
+
+def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
+    """Parse ===TITLE=== / ===CONTENT=== / ===END=== framed output from Web AI, stripping extraneous chatter.
+
+    Returns (extracted_title, cleaned_content, marker_parsed).
+    Falls back safely if the AI forgot to emit markers.
+    """
+    cleaned = _strip_outer_code_fence(raw_pasted)
+    if not cleaned:
+        return "", "", False
+
+    content_match = _WEB_CONTENT_MARKER_RE.search(cleaned)
+    title_match = _WEB_TITLE_MARKER_RE.search(cleaned)
+    end_match = _WEB_END_MARKER_RE.search(cleaned)
+
+    if content_match is None and title_match is None:
+        # Safe fallback: trim only trailing ===END=== if somehow present alone
+        if end_match is not None:
+            return "", _strip_outer_code_fence(cleaned[: end_match.start()]), True
+        return "", cleaned, False
+
+    extracted_title = ""
+    if title_match is not None:
+        t_start = title_match.end()
+        t_end = (
+            content_match.start()
+            if (content_match is not None and content_match.start() >= t_start)
+            else (end_match.start() if (end_match is not None and end_match.start() >= t_start) else len(cleaned))
+        )
+        raw_title_block = cleaned[t_start:t_end].strip()
+        # Take the first non-empty line as translated title
+        for ln in raw_title_block.splitlines():
+            cand = ln.strip().strip("#").strip()
+            if cand:
+                extracted_title = cand[:200]
+                break
+
+    if content_match is not None:
+        c_start = content_match.end()
+        c_end = (
+            end_match.start()
+            if (end_match is not None and end_match.start() >= c_start)
+            else len(cleaned)
+        )
+        body = _strip_outer_code_fence(cleaned[c_start:c_end])
+        return extracted_title, body, True
+
+    # Title marker existed without content marker -> use remaining lines after first title line
+    t_start = title_match.end() if title_match is not None else 0
+    t_end = end_match.start() if end_match is not None else len(cleaned)
+    rest_lines = [ln for ln in cleaned[t_start:t_end].strip().splitlines()]
+    body = "\n".join(rest_lines[1:]).strip() if len(rest_lines) > 1 else ""
+    return extracted_title, body, True
+
+
 def build_chapter_web_prompt(
     chapter_id: int,
     options: TranslationOptions | None = None,
     *,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Build a complete copy-paste translation package for Gemini Web / Google AI Studio."""
+    """Build a complete 3-block copy-paste translation package for Gemini Web / Google AI Studio."""
     opts = options or TranslationOptions()
     pre_masked_count = 0
     if opts.pre_mask:
@@ -627,13 +744,26 @@ def build_chapter_web_prompt(
     strategy = get_translation_strategy(effective_mode)
     built = strategy.build_prompt(ctx, opts, fiction_retry=opts.mature_mode)
 
+    # Ensure <CHAPTER_TITLE> is always included beside <RAW_TEXT> in Web Prompt
+    ch_title_tag = f"<CHAPTER_TITLE>{ctx.chapter_title or f'Chương {ctx.chapter_index}'}</CHAPTER_TITLE>"
+    web_user_prompt = built.user_prompt
+    if "<CHAPTER_TITLE>" not in web_user_prompt:
+        if "<INPUT>\n<RAW_TEXT>" in web_user_prompt:
+            web_user_prompt = web_user_prompt.replace(
+                "<INPUT>\n<RAW_TEXT>",
+                f"<INPUT>\n{ch_title_tag}\n<RAW_TEXT>",
+                1,
+            )
+        else:
+            web_user_prompt = f"{ch_title_tag}\n\n{web_user_prompt}"
+
     combined_prompt = (
         "=== SYSTEM INSTRUCTIONS ===\n"
         f"{built.system_instruction}\n\n"
         "=== INPUT TO TRANSLATE ===\n"
-        f"{built.user_prompt}\n\n"
+        f"{web_user_prompt}\n\n"
         "=== OUTPUT REQUIREMENT ===\n"
-        "Chỉ trả về duy nhất bản dịch tiếng Việt hoàn chỉnh cho đoạn <RAW_TEXT> ở trên, không kèm lời bình hay giải thích."
+        f"{_WEB_OUTPUT_REQUIREMENT}"
     )
     estimated_tokens = max(1, len(combined_prompt) // 3)
 
@@ -643,7 +773,7 @@ def build_chapter_web_prompt(
         "chapter_title": ctx.chapter_title,
         "mode": built.mode,
         "system_instruction": built.system_instruction,
-        "user_prompt": built.user_prompt,
+        "user_prompt": web_user_prompt,
         "combined_prompt": combined_prompt,
         "protected_images": list(ctx.protected_images),
         "using_masked_text": ctx.using_masked_text,
@@ -658,16 +788,17 @@ def import_web_translation(
     translated_text: str,
     *,
     protected_images: list[str] | None = None,
+    update_title: bool = True,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Save a translation pasted from Gemini Web / AI Studio, restoring [[IMAGE_NNN]] markers and computing char_ratio."""
-    cleaned = _strip_outer_code_fence(translated_text)
-    if not cleaned:
+    """Save a translation pasted from Gemini Web / AI Studio, parsing ===TITLE===/===CONTENT===/===END=== and restoring images."""
+    extracted_title, cleaned_body, marker_parsed = parse_web_translation_markers(translated_text)
+    if not cleaned_body:
         raise ValueError("Bản dịch dán vào không được để trống.")
 
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT id, chapter_index, raw_text, masked_raw_text FROM chapters WHERE id = ?",
+            "SELECT id, chapter_index, title, raw_text, masked_raw_text FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
         if row is None:
@@ -682,23 +813,40 @@ def import_web_translation(
             if protected_images is not None
             else protect_image_markers(src_ref)[1]
         )
-        restored_text, missing_count = restore_image_markers(cleaned, images)
+        restored_text, missing_count = restore_image_markers(cleaned_body, images)
         restored_count = max(0, len(images) - missing_count)
         ratio = _compute_char_ratio(src_ref, restored_text)
 
-        conn.execute(
-            """
-            UPDATE chapters
-            SET translated_text = ?,
-                char_ratio = ?,
-                status = 'completed',
-                used_slot = 'web_manual',
-                error_message = NULL,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
-            """,
-            (restored_text, ratio, chapter_id),
-        )
+        should_update_title = bool(update_title and extracted_title)
+        if should_update_title:
+            conn.execute(
+                """
+                UPDATE chapters
+                SET title = ?,
+                    translated_text = ?,
+                    char_ratio = ?,
+                    status = 'completed',
+                    used_slot = 'web_manual',
+                    error_message = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (extracted_title, restored_text, ratio, chapter_id),
+            )
+        else:
+            conn.execute(
+                """
+                UPDATE chapters
+                SET translated_text = ?,
+                    char_ratio = ?,
+                    status = 'completed',
+                    used_slot = 'web_manual',
+                    error_message = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+                WHERE id = ?
+                """,
+                (restored_text, ratio, chapter_id),
+            )
 
     return {
         "chapter_id": chapter_id,
@@ -708,6 +856,9 @@ def import_web_translation(
         "translated_chars": len(restored_text),
         "restored_images_count": restored_count,
         "missing_images_count": missing_count,
+        "extracted_title": extracted_title,
+        "title_updated": should_update_title,
+        "marker_parsed": marker_parsed,
     }
 
 

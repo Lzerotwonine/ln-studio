@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS prompt_presets (
     name TEXT NOT NULL UNIQUE,
     source_lang TEXT NOT NULL,              -- ja | zh | ko | any
     mode TEXT NOT NULL,                     -- ln_vn | freeform | hybrid
+    description TEXT DEFAULT '',
     content TEXT NOT NULL,
     role_prompt TEXT DEFAULT '',
     task_prompt TEXT DEFAULT '',

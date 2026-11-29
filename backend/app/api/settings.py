@@ -15,6 +15,7 @@ from app.core.database import (
     DEFAULT_MODELS,
     DEFAULT_TASK_MODELS,
     TASK_MODEL_KEYS,
+    build_default_task_model_profiles,
     db_session,
     get_setting,
     set_setting,
@@ -38,6 +39,10 @@ from app.models.schemas import (
     QuotaStatusResponse,
     QuotaSummary,
     TaskModelAssignment,
+    TaskModelProfileCreate,
+    TaskModelProfileItem,
+    TaskModelProfilesResponse,
+    TaskModelProfileUpdate,
     TaskModelsResponse,
     TaskModelsUpdatePayload,
 )
@@ -342,26 +347,105 @@ def test_live_model(payload: ModelTestRequest) -> ModelTestResponse:
 
 # ---------- Task-based Model Routing ----------
 
-@router.get("/task-models", response_model=TaskModelsResponse)
-def get_task_models_config() -> TaskModelsResponse:
-    with db_session() as conn:
-        raw = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
-        global_models = sanitize_models(get_setting(conn, "model_priority", DEFAULT_MODELS))
-
-    tasks: dict[str, TaskModelAssignment] = {}
-    all_available: list[str] = list(global_models)
+def _normalize_task_map(raw_tasks: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
+    normalized: dict[str, dict[str, Any]] = {}
     for key in TASK_MODEL_KEYS:
         default_cfg = DEFAULT_TASK_MODELS[key]
-        entry = raw.get(key) if isinstance(raw, dict) else None
+        entry = raw_tasks.get(key) if isinstance(raw_tasks, dict) else None
         if isinstance(entry, dict):
             primary = str(entry.get("primary") or default_cfg["primary"]).strip() or default_cfg["primary"]
             fallbacks = [m for m in sanitize_models(entry.get("fallbacks")) if m != primary]
         else:
             primary = default_cfg["primary"]
             fallbacks = list(default_cfg["fallbacks"])
-        tasks[key] = TaskModelAssignment(primary=primary, fallbacks=fallbacks)
-        all_available.append(primary)
-        all_available.extend(fallbacks)
+        normalized[key] = {"primary": primary, "fallbacks": fallbacks}
+    return normalized
+
+
+def _load_profiles_state(conn: sqlite3.Connection) -> tuple[str, list[dict[str, Any]], list[str]]:
+    global_models = sanitize_models(get_setting(conn, "model_priority", DEFAULT_MODELS))
+    raw_tasks = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
+    raw_profiles = get_setting(conn, "task_model_profiles")
+    if not isinstance(raw_profiles, list) or len(raw_profiles) == 0:
+        profiles = build_default_task_model_profiles(
+            raw_tasks if isinstance(raw_tasks, dict) else DEFAULT_TASK_MODELS
+        )
+        set_setting(conn, "task_model_profiles", profiles)
+    else:
+        profiles = []
+        seen_ids: set[str] = set()
+        for item in raw_profiles:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            pid = str(item["id"]).strip()
+            if not pid or pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            profiles.append(
+                {
+                    "id": pid,
+                    "name": str(item.get("name") or pid).strip() or pid,
+                    "is_builtin": bool(item.get("is_builtin", False)),
+                    "is_protected": bool(item.get("is_protected", pid in ("custom", "economy", "quality"))),
+                    "tasks": _normalize_task_map(item.get("tasks")),
+                }
+            )
+        for core in build_default_task_model_profiles(
+            raw_tasks if isinstance(raw_tasks, dict) else DEFAULT_TASK_MODELS
+        ):
+            if core["id"] not in seen_ids:
+                profiles.append(core)
+                seen_ids.add(core["id"])
+
+    active_id = str(get_setting(conn, "active_task_profile_id", "custom") or "custom")
+    if not any(p["id"] == active_id for p in profiles):
+        active_id = profiles[0]["id"]
+        set_setting(conn, "active_task_profile_id", active_id)
+
+    all_available: list[str] = list(global_models)
+    for p in profiles:
+        for cfg in p["tasks"].values():
+            all_available.append(cfg["primary"])
+            all_available.extend(cfg["fallbacks"])
+
+    return active_id, profiles, sanitize_models(all_available)
+
+
+def _profiles_to_response(
+    active_id: str, profiles: list[dict[str, Any]], available_models: list[str]
+) -> TaskModelProfilesResponse:
+    return TaskModelProfilesResponse(
+        active_profile_id=active_id,
+        profiles=[
+            TaskModelProfileItem(
+                id=p["id"],
+                name=p["name"],
+                is_builtin=bool(p.get("is_builtin", False)),
+                is_protected=bool(p.get("is_protected", False)),
+                tasks={
+                    k: TaskModelAssignment(primary=v["primary"], fallbacks=list(v["fallbacks"]))
+                    for k, v in p["tasks"].items()
+                },
+            )
+            for p in profiles
+        ],
+        available_models=available_models,
+    )
+
+
+@router.get("/task-models", response_model=TaskModelsResponse)
+def get_task_models_config() -> TaskModelsResponse:
+    with db_session() as conn:
+        raw = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
+        global_models = sanitize_models(get_setting(conn, "model_priority", DEFAULT_MODELS))
+
+    normalized = _normalize_task_map(raw if isinstance(raw, dict) else None)
+    tasks: dict[str, TaskModelAssignment] = {}
+    all_available: list[str] = list(global_models)
+    for key, cfg in normalized.items():
+        tasks[key] = TaskModelAssignment(primary=cfg["primary"], fallbacks=cfg["fallbacks"])
+        all_available.append(cfg["primary"])
+        all_available.extend(cfg["fallbacks"])
 
     return TaskModelsResponse(
         tasks=tasks,
@@ -389,7 +473,159 @@ def update_task_models_config(payload: TaskModelsUpdatePayload) -> TaskModelsRes
                 prev = existing_raw.get(key) if isinstance(existing_raw, dict) else None
                 next_map[key] = prev if isinstance(prev, dict) else dict(DEFAULT_TASK_MODELS[key])
         set_setting(conn, "task_models", next_map)
+        # Keep active profile synchronized when updating via legacy endpoint
+        active_id, profiles, _avail = _load_profiles_state(conn)
+        for p in profiles:
+            if p["id"] == active_id:
+                p["tasks"] = next_map
+                break
+        set_setting(conn, "task_model_profiles", profiles)
     return get_task_models_config()
+
+
+@router.get("/task-model-profiles", response_model=TaskModelProfilesResponse)
+def get_task_model_profiles() -> TaskModelProfilesResponse:
+    with db_session() as conn:
+        active_id, profiles, avail = _load_profiles_state(conn)
+    return _profiles_to_response(active_id, profiles, avail)
+
+
+@router.post(
+    "/task-model-profiles",
+    response_model=TaskModelProfilesResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_task_model_profile(
+    payload: TaskModelProfileCreate,
+) -> TaskModelProfilesResponse:
+    with db_session() as conn:
+        active_id, profiles, _avail = _load_profiles_state(conn)
+        if any(p["name"].lower() == payload.name.lower() for p in profiles):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Hồ sơ '{payload.name}' đã tồn tại.",
+            )
+
+        base_tasks: dict[str, dict[str, Any]]
+        if payload.tasks is not None:
+            base_tasks = _normalize_task_map(
+                {k: v.model_dump() for k, v in payload.tasks.items()}
+            )
+        else:
+            source_id = payload.clone_from_profile_id or active_id
+            src = next((p for p in profiles if p["id"] == source_id), profiles[0])
+            base_tasks = _normalize_task_map(src["tasks"])
+
+        slug_base = "".join(
+            ch if ch.isalnum() else "_" for ch in payload.name.lower()
+        ).strip("_")[:24] or "profile"
+        new_id = f"prof_{slug_base}"
+        suffix = 2
+        existing_ids = {p["id"] for p in profiles}
+        while new_id in existing_ids:
+            new_id = f"prof_{slug_base}_{suffix}"
+            suffix += 1
+
+        profiles.append(
+            {
+                "id": new_id,
+                "name": payload.name,
+                "is_builtin": False,
+                "is_protected": False,
+                "tasks": base_tasks,
+            }
+        )
+        set_setting(conn, "task_model_profiles", profiles)
+        set_setting(conn, "active_task_profile_id", new_id)
+        set_setting(conn, "task_models", base_tasks)
+        active_id, profiles, avail = _load_profiles_state(conn)
+    return _profiles_to_response(active_id, profiles, avail)
+
+
+@router.put("/task-model-profiles/{profile_id}", response_model=TaskModelProfilesResponse)
+def update_task_model_profile(
+    profile_id: str, payload: TaskModelProfileUpdate
+) -> TaskModelProfilesResponse:
+    with db_session() as conn:
+        active_id, profiles, _avail = _load_profiles_state(conn)
+        target = next((p for p in profiles if p["id"] == profile_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ phân bổ Model.")
+
+        if payload.name is not None and payload.name != target["name"]:
+            if any(
+                p["id"] != profile_id and p["name"].lower() == payload.name.lower()
+                for p in profiles
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Hồ sơ '{payload.name}' đã tồn tại.",
+                )
+            target["name"] = payload.name
+
+        if payload.tasks is not None:
+            next_tasks: dict[str, dict[str, Any]] = {}
+            for key in TASK_MODEL_KEYS:
+                if key in payload.tasks:
+                    cfg = payload.tasks[key]
+                    primary = cfg.primary.strip()
+                    if not primary:
+                        raise HTTPException(
+                            status_code=422,
+                            detail=f"Model ưu tiên cho tác vụ '{key}' không được để trống.",
+                        )
+                    fallbacks = [m for m in sanitize_models(cfg.fallbacks) if m != primary]
+                    next_tasks[key] = {"primary": primary, "fallbacks": fallbacks}
+                else:
+                    next_tasks[key] = dict(target["tasks"].get(key, DEFAULT_TASK_MODELS[key]))
+            target["tasks"] = next_tasks
+
+        set_setting(conn, "task_model_profiles", profiles)
+        if profile_id == active_id:
+            set_setting(conn, "task_models", target["tasks"])
+        active_id, profiles, avail = _load_profiles_state(conn)
+    return _profiles_to_response(active_id, profiles, avail)
+
+
+@router.post(
+    "/task-model-profiles/{profile_id}/activate",
+    response_model=TaskModelProfilesResponse,
+)
+def activate_task_model_profile(profile_id: str) -> TaskModelProfilesResponse:
+    with db_session() as conn:
+        _active_id, profiles, _avail = _load_profiles_state(conn)
+        target = next((p for p in profiles if p["id"] == profile_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ phân bổ Model.")
+        set_setting(conn, "active_task_profile_id", profile_id)
+        set_setting(conn, "task_models", target["tasks"])
+        active_id, profiles, avail = _load_profiles_state(conn)
+    return _profiles_to_response(active_id, profiles, avail)
+
+
+@router.delete(
+    "/task-model-profiles/{profile_id}",
+    response_model=TaskModelProfilesResponse,
+)
+def delete_task_model_profile(profile_id: str) -> TaskModelProfilesResponse:
+    with db_session() as conn:
+        active_id, profiles, _avail = _load_profiles_state(conn)
+        target = next((p for p in profiles if p["id"] == profile_id), None)
+        if target is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy hồ sơ phân bổ Model.")
+        if target.get("is_protected") or target["id"] in ("custom", "economy", "quality"):
+            raise HTTPException(
+                status_code=400,
+                detail="Không thể xóa hồ sơ mặc định hoặc Cấu hình của tôi.",
+            )
+        remaining = [p for p in profiles if p["id"] != profile_id]
+        set_setting(conn, "task_model_profiles", remaining)
+        if active_id == profile_id:
+            fallback = next((p for p in remaining if p["id"] == "custom"), remaining[0])
+            set_setting(conn, "active_task_profile_id", fallback["id"])
+            set_setting(conn, "task_models", fallback["tasks"])
+        active_id, profiles, avail = _load_profiles_state(conn)
+    return _profiles_to_response(active_id, profiles, avail)
 
 
 # ---------- Quota Slots ----------

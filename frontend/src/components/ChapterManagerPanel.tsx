@@ -5,7 +5,6 @@ import {
   Merge,
   Scissors,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -25,12 +24,15 @@ import type {
   ChapterSummary,
   Volume,
 } from '../types'
-import { CHAPTER_STATUS_META, formatVolumeLabel } from '../types'
+import {
+  CHAPTER_STATUS_META,
+  formatChapterDisplayTitle,
+  formatVolumeLabel,
+} from '../types'
 
 interface ChapterManagerPanelProps {
   volume: Volume
   refreshSignal?: number
-  onOpenImportModal: () => void
   onNotify: (msg: string) => void
   onError: (msg: string) => void
 }
@@ -38,7 +40,6 @@ interface ChapterManagerPanelProps {
 export function ChapterManagerPanel({
   volume,
   refreshSignal = 0,
-  onOpenImportModal,
   onNotify,
   onError,
 }: ChapterManagerPanelProps) {
@@ -222,18 +223,10 @@ export function ChapterManagerPanel({
               setPasteRaw('')
               setPasteOpen(true)
             }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
           >
-            <FilePlus2 className="w-3.5 h-3.5 text-indigo-500" />
+            <FilePlus2 className="w-3.5 h-3.5" />
             Dán thêm chương
-          </button>
-          <button
-            type="button"
-            onClick={onOpenImportModal}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            Nhập tệp EPUB / TXT / Word
           </button>
         </div>
       </div>
@@ -245,8 +238,9 @@ export function ChapterManagerPanel({
       ) : chapters.length === 0 ? (
         <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400 space-y-2">
           <p>
-            Tập này chưa có chương nào. Bạn có thể nhập tệp EPUB, TXT, Word hoặc
-            dán trực tiếp văn bản gốc.
+            Tập này chưa có chương nào. Hãy nhập tệp sách tại mục{' '}
+            <strong>Quản lý truyện</strong> hoặc bấm{' '}
+            <strong>Dán thêm chương</strong> ngay tại đây.
           </p>
         </div>
       ) : (
@@ -254,13 +248,12 @@ export function ChapterManagerPanel({
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
               <tr>
-                <th className="w-12 px-3 py-2.5 text-center font-semibold">
-                  STT
+                <th className="px-3 py-2.5 font-semibold min-w-[240px]">
+                  Chương & Tiêu đề
                 </th>
-                <th className="px-3 py-2.5 font-semibold min-w-[200px]">
-                  Tiêu đề chương
+                <th className="px-2.5 py-2.5 text-right font-semibold">
+                  Bản gốc
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-semibold">Raw</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold">Dịch</th>
                 <th className="px-2.5 py-2.5 font-semibold">Trạng thái</th>
                 <th className="px-3 py-2.5 text-right font-semibold">
@@ -274,19 +267,27 @@ export function ChapterManagerPanel({
                   CHAPTER_STATUS_META[ch.status as ChapterStatus] ??
                   CHAPTER_STATUS_META.pending
                 const isLast = idx === chapters.length - 1
+                const displayLabel = formatChapterDisplayTitle(
+                  ch.chapter_index,
+                  ch.title,
+                )
                 return (
                   <tr
                     key={ch.id}
                     className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40"
                   >
-                    <td className="px-3 py-2 text-center font-mono font-semibold text-slate-500">
-                      {ch.chapter_index}
-                    </td>
-                    <td className="px-2 py-1.5">
-                      <InlineChapterTitle
-                        value={ch.title || `Chương ${ch.chapter_index}`}
-                        onSave={(v) => void handleRename(ch, v)}
-                      />
+                    <td className="px-3 py-1.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="shrink-0 font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                          #{ch.chapter_index} Chương {ch.chapter_index}
+                        </span>
+                        <div className="flex-1 min-w-0" title={displayLabel}>
+                          <InlineChapterTitle
+                            value={ch.title || `Chương ${ch.chapter_index}`}
+                            onSave={(v) => void handleRename(ch, v)}
+                          />
+                        </div>
+                      </div>
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300">
                       {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}

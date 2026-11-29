@@ -34,9 +34,10 @@ def client(isolated_db: Path) -> TestClient:
 def test_default_presets_have_freeform_name_and_legacy_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Ensure default preset names use "Nhật Tự Do (Freeform)" and contain no legacy name
+    # Ensure default presets contain the 6 curated Batch G prompts and no legacy name
     preset_names = [p["name"] for p in DEFAULT_PROMPT_PRESETS]
-    assert "Nhật Tự Do (Freeform)" in preset_names
+    assert "Light Novel Nhật hiện đại" in preset_names
+    assert len(preset_names) == 6
     legacy_token = "ai" + "ko"
     for preset in DEFAULT_PROMPT_PRESETS:
         assert legacy_token not in preset["name"].lower()
@@ -49,7 +50,7 @@ def test_default_presets_have_freeform_name_and_legacy_migration(
 
     legacy_name = ("Ai" + "ko") + "-style Nhật tự do"
     with db_session(db_file) as conn:
-        conn.execute("DELETE FROM prompt_presets WHERE name = 'Nhật Tự Do (Freeform)'")
+        conn.execute("DELETE FROM prompt_presets WHERE name = 'Light Novel Nhật hiện đại'")
         conn.execute(
             """
             INSERT INTO prompt_presets (name, source_lang, mode, content)
@@ -58,12 +59,12 @@ def test_default_presets_have_freeform_name_and_legacy_migration(
             (legacy_name,),
         )
 
-    # Re-running init_db must rename the legacy preset to "Nhật Tự Do (Freeform)"
+    # Re-running init_db must rename the legacy preset to "Light Novel Nhật hiện đại"
     init_db(db_file)
     with db_session(db_file) as conn:
         rows = conn.execute("SELECT name, content FROM prompt_presets").fetchall()
         names = [r["name"] for r in rows]
-        assert "Nhật Tự Do (Freeform)" in names
+        assert "Light Novel Nhật hiện đại" in names
         assert legacy_name not in names
 
 

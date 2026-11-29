@@ -213,6 +213,49 @@ class TaskModelsUpdatePayload(BaseModel):
     tasks: dict[str, TaskModelAssignment]
 
 
+class TaskModelProfileItem(BaseModel):
+    id: str
+    name: str
+    is_builtin: bool = False
+    is_protected: bool = False
+    tasks: dict[str, TaskModelAssignment]
+
+
+class TaskModelProfilesResponse(BaseModel):
+    active_profile_id: str
+    profiles: list[TaskModelProfileItem]
+    available_models: list[str] = Field(default_factory=list)
+
+
+class TaskModelProfileCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    tasks: dict[str, TaskModelAssignment] | None = None
+    clone_from_profile_id: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_profile_name(cls, v: str) -> str:
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Tên hồ sơ không được để trống.")
+        return cleaned
+
+
+class TaskModelProfileUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    tasks: dict[str, TaskModelAssignment] | None = None
+
+    @field_validator("name")
+    @classmethod
+    def strip_optional_profile_name(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            raise ValueError("Tên hồ sơ không được để trống.")
+        return cleaned
+
+
 class DiscoveredModelItem(BaseModel):
     id: str
     display_name: str = ""
@@ -292,6 +335,7 @@ class PromptPresetCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=150)
     source_lang: PresetSourceLang = "ja"
     mode: TranslationMode = "ln_vn"
+    description: str = ""
     content: str = ""
     role_prompt: str = ""
     task_prompt: str = ""
@@ -310,6 +354,7 @@ class PromptPresetUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=150)
     source_lang: PresetSourceLang | None = None
     mode: TranslationMode | None = None
+    description: str | None = None
     content: str | None = None
     role_prompt: str | None = None
     task_prompt: str | None = None
@@ -331,6 +376,7 @@ class PromptPresetResponse(BaseModel):
     name: str
     source_lang: PresetSourceLang
     mode: TranslationMode
+    description: str = ""
     content: str
     role_prompt: str = ""
     task_prompt: str = ""
@@ -867,6 +913,7 @@ class WebPromptResponse(BaseModel):
 class WebImportTranslationRequest(BaseModel):
     translated_text: str = Field(..., min_length=1)
     protected_images: list[str] | None = None
+    update_title: bool = True
 
 
 class WebImportTranslationResponse(BaseModel):
@@ -877,6 +924,9 @@ class WebImportTranslationResponse(BaseModel):
     translated_chars: int
     restored_images_count: int = 0
     missing_images_count: int = 0
+    extracted_title: str = ""
+    title_updated: bool = False
+    marker_parsed: bool = False
 
 
 MaskSourceLang = Literal["all", "ja", "zh", "ko"]
@@ -893,6 +943,22 @@ class SensitiveMaskUpdate(BaseModel):
     source_lang: MaskSourceLang | None = None
     raw_phrase: str | None = Field(default=None, min_length=1, max_length=255)
     safe_replacement: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class SensitiveMaskBulkDeleteRequest(BaseModel):
+    mask_ids: list[int] = Field(default_factory=list)
+
+
+class SensitiveMaskBulkUpdateRequest(BaseModel):
+    mask_ids: list[int] = Field(default_factory=list)
+    source_lang: MaskSourceLang | None = None
+    update_scope: bool = False
+    series_id: int | None = None
+
+
+class SensitiveMaskBulkUpdateResponse(BaseModel):
+    updated: int
+    merged: int = 0
 
 
 class SensitiveMaskResponse(BaseModel):

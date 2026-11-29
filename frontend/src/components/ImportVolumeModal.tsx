@@ -30,6 +30,8 @@ export function ImportVolumeModal({
   const [keepFurigana, setKeepFurigana] = useState(true)
   const [chunkMin, setChunkMin] = useState(4000)
   const [chunkMax, setChunkMax] = useState(5000)
+  const [autoSplitLong, setAutoSplitLong] = useState(true)
+  const [longChapterThreshold, setLongChapterThreshold] = useState(5000)
   const [replaceExisting, setReplaceExisting] = useState(true)
   const [importing, setImporting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -63,6 +65,8 @@ export function ImportVolumeModal({
         chunk_min: chunkMin,
         chunk_max: chunkMax,
         replace_existing: replaceExisting,
+        auto_split_long: autoSplitLong,
+        long_chapter_threshold: longChapterThreshold,
       })
       setResult(res)
       const updated = await fetchVolumeChapters(volume.id)
@@ -164,11 +168,11 @@ export function ImportVolumeModal({
                 }`}
               >
                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                  Theo file chương gốc EPUB
+                  Theo chương gốc
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                  Giữ nguyên từng chương theo cấu trúc spine của EPUB (hoặc tiêu
-                  đề chương trong TXT/DOCX).
+                  Nhận diện mục lục EPUB, Heading Word và tiêu đề chương (Chương,
+                  Chapter, Hồi, Phần, 第…章).
                 </div>
               </button>
 
@@ -182,7 +186,7 @@ export function ImportVolumeModal({
                 }`}
               >
                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                  Chia chunk 4.000–5.000 ký tự
+                  Chia đều 4.000–5.000 ký tự
                 </div>
                 <div className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
                   Gộp toàn bộ văn bản rồi cắt đều theo ranh giới đoạn văn (tối
@@ -191,6 +195,44 @@ export function ImportVolumeModal({
               </button>
             </div>
           </div>
+
+          {splitMode === 'epub_chapters' && (
+            <div className="rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-zinc-800 p-3.5 space-y-2.5">
+              <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-zinc-200 cursor-pointer font-medium">
+                <input
+                  type="checkbox"
+                  checked={autoSplitLong}
+                  onChange={(e) => setAutoSplitLong(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                />
+                <span>Tự chia nhỏ chương dài vượt ngưỡng</span>
+              </label>
+              {autoSplitLong && (
+                <div className="flex flex-wrap items-center gap-3 pl-6 text-xs text-slate-600 dark:text-zinc-400">
+                  <label className="flex items-center gap-2">
+                    <span>Ngưỡng tối đa mỗi phần (ký tự):</span>
+                    <input
+                      type="number"
+                      min={1000}
+                      max={30000}
+                      step={500}
+                      value={longChapterThreshold}
+                      onChange={(e) =>
+                        setLongChapterThreshold(
+                          Math.max(1000, Number(e.target.value) || 5000),
+                        )
+                      }
+                      className="w-24 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-900 dark:text-zinc-100 font-mono"
+                    />
+                  </label>
+                  <span className="text-[11px] text-slate-400">
+                    Tự cắt sạch tại ranh giới đoạn văn, giữ nguyên thứ tự và tên
+                    chương gốc.
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
 
           {splitMode === 'chunk_chars' && (
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-slate-50 dark:bg-zinc-950/60 border border-slate-200 dark:border-zinc-800 p-3.5">

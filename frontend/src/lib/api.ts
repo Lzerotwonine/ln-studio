@@ -226,6 +226,8 @@ export async function importVolumeBook(
     chunk_min?: number
     chunk_max?: number
     replace_existing?: boolean
+    auto_split_long?: boolean
+    long_chapter_threshold?: number
   },
 ): Promise<VolumeImportResponse> {
   const form = new FormData()
@@ -235,6 +237,11 @@ export async function importVolumeBook(
   form.append('chunk_min', String(options.chunk_min ?? 4000))
   form.append('chunk_max', String(options.chunk_max ?? 5000))
   form.append('replace_existing', String(options.replace_existing ?? true))
+  form.append('auto_split_long', String(options.auto_split_long ?? true))
+  form.append(
+    'long_chapter_threshold',
+    String(options.long_chapter_threshold ?? 5000),
+  )
 
   const { data } = await http.post<VolumeImportResponse>(
     `/api/volumes/${volumeId}/import`,
@@ -1004,6 +1011,82 @@ export async function updateTaskModels(
   return data
 }
 
+export async function fetchTaskModelProfiles(): Promise<
+  import('../types').TaskModelProfilesResponse
+> {
+  const { data } = await http.get<import('../types').TaskModelProfilesResponse>(
+    '/api/settings/task-model-profiles',
+  )
+  return data
+}
+
+export async function createTaskModelProfile(payload: {
+  name: string
+  tasks?: Record<string, import('../types').TaskModelAssignment>
+  clone_from_profile_id?: string | null
+}): Promise<import('../types').TaskModelProfilesResponse> {
+  const { data } = await http.post<import('../types').TaskModelProfilesResponse>(
+    '/api/settings/task-model-profiles',
+    payload,
+  )
+  return data
+}
+
+export async function updateTaskModelProfile(
+  profileId: string,
+  payload: {
+    name?: string
+    tasks?: Record<string, import('../types').TaskModelAssignment>
+  },
+): Promise<import('../types').TaskModelProfilesResponse> {
+  const { data } = await http.put<import('../types').TaskModelProfilesResponse>(
+    `/api/settings/task-model-profiles/${encodeURIComponent(profileId)}`,
+    payload,
+  )
+  return data
+}
+
+export async function activateTaskModelProfile(
+  profileId: string,
+): Promise<import('../types').TaskModelProfilesResponse> {
+  const { data } = await http.post<import('../types').TaskModelProfilesResponse>(
+    `/api/settings/task-model-profiles/${encodeURIComponent(profileId)}/activate`,
+  )
+  return data
+}
+
+export async function deleteTaskModelProfile(
+  profileId: string,
+): Promise<import('../types').TaskModelProfilesResponse> {
+  const { data } = await http.delete<
+    import('../types').TaskModelProfilesResponse
+  >(`/api/settings/task-model-profiles/${encodeURIComponent(profileId)}`)
+  return data
+}
+
+export async function bulkDeleteSensitiveMasks(
+  maskIds: number[],
+): Promise<{ deleted: number }> {
+  const { data } = await http.post<{ deleted: number }>(
+    '/api/masks/bulk-delete',
+    { mask_ids: maskIds },
+  )
+  return data
+}
+
+export async function bulkUpdateSensitiveMasks(payload: {
+  mask_ids: number[]
+  source_lang?: import('../types').MaskSourceLang | null
+  update_scope?: boolean
+  series_id?: number | null
+}): Promise<{ updated: number; merged: number }> {
+  const { data } = await http.post<{ updated: number; merged: number }>(
+    '/api/masks/bulk-update',
+    payload,
+  )
+  return data
+}
+
 export async function fetchAllSensitiveMasks(params?: {
   series_id?: number | null
   include_global?: boolean
@@ -1189,6 +1272,7 @@ export async function importChapterWebTranslation(
   payload: {
     translated_text: string
     protected_images?: string[] | null
+    update_title?: boolean
   },
 ): Promise<import('../types').WebImportTranslationResponse> {
   const { data } = await http.post<

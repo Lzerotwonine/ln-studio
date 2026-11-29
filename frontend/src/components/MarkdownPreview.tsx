@@ -8,6 +8,8 @@ interface MarkdownPreviewProps {
   emptyPlaceholder?: string
   searchQuery?: string
   searchCaseSensitive?: boolean
+  searchWholeWord?: boolean
+  searchRegex?: boolean
   activeSearchIndex?: number
 }
 
@@ -31,29 +33,51 @@ function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+function compilePreviewSearch(
+  query: string,
+  caseSensitive: boolean,
+  wholeWord: boolean,
+  useRegex: boolean,
+): RegExp | null {
+  if (!query) return null
+  try {
+    let src = useRegex ? query : escapeRegExp(query)
+    if (wholeWord) {
+      src = `(?<![\\p{L}\\p{N}_])(?:${src})(?![\\p{L}\\p{N}_])`
+    }
+    return new RegExp(src, caseSensitive ? 'gu' : 'giu')
+  } catch {
+    return null
+  }
+}
+
 function highlightPlainText(
   text: string,
-  searchQuery: string,
-  caseSensitive: boolean,
+  searchRe: RegExp | null,
   counter: { current: number },
   activeIndex: number,
   keyPrefix: string,
 ): React.ReactNode {
-  if (!searchQuery) return text
-  const re = new RegExp(`(${escapeRegExp(searchQuery)})`, caseSensitive ? 'g' : 'gi')
-  const parts = text.split(re)
-  if (parts.length === 1) return text
-  return parts.map((p, i) => {
-    if (!p) return null
-    const isMatch = caseSensitive
-      ? p === searchQuery
-      : p.toLowerCase() === searchQuery.toLowerCase()
-    if (!isMatch) return <span key={`${keyPrefix}-${i}`}>{p}</span>
+  if (!searchRe || !text) return text
+  const re = new RegExp(searchRe.source, searchRe.flags)
+  const nodes: React.ReactNode[] = []
+  let last = 0
+  let m: RegExpExecArray | null
+  let step = 0
+  while ((m = re.exec(text)) !== null && step < 4000) {
+    step += 1
+    if (m[0].length === 0) {
+      re.lastIndex += 1
+      continue
+    }
+    if (m.index > last) {
+      nodes.push(<span key={`${keyPrefix}-s${step}`}>{text.slice(last, m.index)}</span>)
+    }
     const matchIdx = counter.current++
     const isActive = matchIdx === activeIndex
-    return (
+    nodes.push(
       <mark
-        key={`${keyPrefix}-${i}`}
+        key={`${keyPrefix}-m${step}`}
         data-search-match={matchIdx}
         className={`rounded px-0.5 ${
           isActive
@@ -61,16 +85,21 @@ function highlightPlainText(
             : 'bg-yellow-200 dark:bg-yellow-500/35 text-inherit'
         }`}
       >
-        {p}
-      </mark>
+        {m[0]}
+      </mark>,
     )
-  })
+    last = m.index + m[0].length
+  }
+  if (nodes.length === 0) return text
+  if (last < text.length) {
+    nodes.push(<span key={`${keyPrefix}-tail`}>{text.slice(last)}</span>)
+  }
+  return nodes
 }
 
 function renderInlineMarkdown(
   text: string,
-  searchQuery: string,
-  caseSensitive: boolean,
+  searchRe: RegExp | null,
   counter: { current: number },
   activeIndex: number,
   lineIdx: number,
@@ -82,21 +111,21 @@ function renderInlineMarkdown(
     if (part.startsWith('***') && part.endsWith('***') && part.length > 6) {
       return (
         <strong key={idx} className="font-bold italic">
-          {highlightPlainText(part.slice(3, -3), searchQuery, caseSensitive, counter, activeIndex, kp)}
+          {highlightPlainText(part.slice(3, -3), searchRe, counter, activeIndex, kp)}
         </strong>
       )
     }
     if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
       return (
         <strong key={idx} className="font-bold">
-          {highlightPlainText(part.slice(2, -2), searchQuery, caseSensitive, counter, activeIndex, kp)}
+          {highlightPlainText(part.slice(2, -2), searchRe, counter, activeIndex, kp)}
         </strong>
       )
     }
     if (part.startsWith('*') && part.endsWith('*') && part.length > 2) {
       return (
         <em key={idx} className="italic">
-          {highlightPlainText(part.slice(1, -1), searchQuery, caseSensitive, counter, activeIndex, kp)}
+          {highlightPlainText(part.slice(1, -1), searchRe, counter, activeIndex, kp)}
         </em>
       )
     }
@@ -106,13 +135,13 @@ function renderInlineMarkdown(
           key={idx}
           className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 font-mono text-[0.88em]"
         >
-          {highlightPlainText(part.slice(1, -1), searchQuery, caseSensitive, counter, activeIndex, kp)}
+          {highlightPlainText(part.slice(1, -1), searchRe, counter, activeIndex, kp)}
         </code>
       )
     }
     return (
       <span key={idx}>
-        {highlightPlainText(part, searchQuery, caseSensitive, counter, activeIndex, kp)}
+        {highlightPlainText(part, searchRe, counter, activeIndex, kp)}
       </span>
     )
   })
@@ -125,6 +154,8 @@ export function MarkdownPreview({
   emptyPlaceholder = 'Chưa có nội dung để xem trước.',
   searchQuery = '',
   searchCaseSensitive = false,
+  searchWholeWord = false,
+  searchRegex = false,
   activeSearchIndex = -1,
 }: MarkdownPreviewProps) {
   const [zoomImg, setZoomImg] = useState<{ src: string; alt: string } | null>(
@@ -140,6 +171,12 @@ export function MarkdownPreview({
 
   const lines = trimmed.replace(/\r\n/g, '\n').split('\n')
   const matchCounter = { current: 0 }
+  const searchRe = compilePreviewSearch(
+    searchQuery,
+    searchCaseSensitive,
+    searchWholeWord,
+    searchRegex,
+  )
 
   return (
     <>
@@ -195,7 +232,7 @@ export function MarkdownPreview({
                 key={idx}
                 className="text-lg font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
-                {renderInlineMarkdown(line.slice(4), searchQuery, searchCaseSensitive, matchCounter, activeSearchIndex, idx)}
+                {renderInlineMarkdown(line.slice(4), searchRe, matchCounter, activeSearchIndex, idx)}
               </h3>
             )
           }
@@ -206,7 +243,7 @@ export function MarkdownPreview({
                 key={idx}
                 className="text-xl font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
-                {renderInlineMarkdown(line.slice(3), searchQuery, searchCaseSensitive, matchCounter, activeSearchIndex, idx)}
+                {renderInlineMarkdown(line.slice(3), searchRe, matchCounter, activeSearchIndex, idx)}
               </h2>
             )
           }
@@ -217,7 +254,7 @@ export function MarkdownPreview({
                 key={idx}
                 className="text-2xl font-bold text-center text-slate-900 dark:text-zinc-100 py-2"
               >
-                {renderInlineMarkdown(line.slice(2), searchQuery, searchCaseSensitive, matchCounter, activeSearchIndex, idx)}
+                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
               </h1>
             )
           }
@@ -228,14 +265,14 @@ export function MarkdownPreview({
                 key={idx}
                 className="pl-4 border-l-3 border-indigo-400/70 italic text-slate-600 dark:text-zinc-300"
               >
-                {renderInlineMarkdown(line.slice(2), searchQuery, searchCaseSensitive, matchCounter, activeSearchIndex, idx)}
+                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
               </blockquote>
             )
           }
 
           return (
             <p key={idx} className="indent-6 text-justify">
-              {renderInlineMarkdown(line, searchQuery, searchCaseSensitive, matchCounter, activeSearchIndex, idx)}
+              {renderInlineMarkdown(line, searchRe, matchCounter, activeSearchIndex, idx)}
             </p>
           )
         })}
