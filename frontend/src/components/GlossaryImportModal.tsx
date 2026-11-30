@@ -59,7 +59,6 @@ export function GlossaryImportModal({
   const [duplicateMode, setDuplicateMode] =
     useState<GlossaryDuplicateMode>('upsert')
   const [firstSeenVol, setFirstSeenVol] = useState<number>(0)
-  const [forceDefaultStatus, setForceDefaultStatus] = useState<boolean>(true)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const fileRef = useRef<HTMLInputElement | null>(null)
@@ -81,7 +80,6 @@ export function GlossaryImportModal({
         data.suggested_mapping.status !== undefined
       ) {
         setDefaultStatus('keep')
-        setForceDefaultStatus(false)
       }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -94,14 +92,12 @@ export function GlossaryImportModal({
     setDefaultStatus('ignored')
     setDuplicateMode('skip')
     setFirstSeenVol(0)
-    setForceDefaultStatus(true)
   }
 
   const applyPresetStep2 = () => {
     setDefaultStatus('approved')
     setDuplicateMode('upsert')
     setFirstSeenVol(0)
-    setForceDefaultStatus(true)
   }
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -111,7 +107,7 @@ export function GlossaryImportModal({
       return
     }
     if (preview && (columnMapping.source_term === null || columnMapping.source_term === undefined)) {
-      setErrorMsg('Cần chọn ít nhất cột "Từ gốc (JP/ZH/KO)" để nhập thuật ngữ.')
+      setErrorMsg('Cần chọn ít nhất cột “Từ gốc” để nhập thuật ngữ.')
       return
     }
     setSubmitting(true)
@@ -122,7 +118,7 @@ export function GlossaryImportModal({
         default_status: defaultStatus,
         duplicate_mode: duplicateMode,
         default_first_seen_vol: Math.max(0, firstSeenVol),
-        force_default_status: isPreserveStatus ? false : forceDefaultStatus,
+        force_default_status: !isPreserveStatus,
         preserve_file_status: isPreserveStatus,
         column_mapping: preview ? columnMapping : undefined,
         has_header: preview ? hasHeader : undefined,
@@ -181,14 +177,14 @@ export function GlossaryImportModal({
                 onClick={applyPresetStep1}
                 className="px-2.5 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900 hover:bg-indigo-100/70 dark:hover:bg-indigo-500/20 text-slate-700 dark:text-zinc-200 font-medium cursor-pointer"
               >
-                Bước 1: File tổng chưa lọc → Bỏ qua (Gốc)
+                Bước 1: Tệp tổng → Bỏ qua
               </button>
               <button
                 type="button"
                 onClick={applyPresetStep2}
                 className="px-2.5 py-1.5 rounded-lg border border-emerald-200 dark:border-emerald-500/30 bg-white dark:bg-zinc-900 hover:bg-emerald-50 dark:hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 font-medium cursor-pointer"
               >
-                Bước 2: File đã lọc → Ghi đè Đã duyệt (Gốc)
+                Bước 2: Tệp đã lọc → Đã duyệt
               </button>
             </div>
           </div>
@@ -348,43 +344,17 @@ export function GlossaryImportModal({
             <select
               aria-label="Trạng thái khi nhập"
               value={defaultStatus}
-              onChange={(e) => {
-                const nextVal = e.target.value as GlossaryStatus | 'keep'
-                setDefaultStatus(nextVal)
-                if (nextVal === 'keep') {
-                  setForceDefaultStatus(false)
-                }
-              }}
+              onChange={(e) =>
+                setDefaultStatus(e.target.value as GlossaryStatus | 'keep')
+              }
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-medium"
             >
-              <option value="keep">
-                Giữ nguyên theo tệp (tự đọc cột Trạng thái)
-              </option>
+              <option value="keep">Giữ nguyên</option>
               <option value="approved">Đã duyệt</option>
               <option value="translated">Đã dịch</option>
-              <option value="ignored">
-                Bỏ qua (lưu kho tham khảo)
-              </option>
+              <option value="ignored">Bỏ qua</option>
               <option value="new">Chưa dịch</option>
             </select>
-            {defaultStatus === 'keep' ? (
-              <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
-                Đọc nguyên trạng thái từng dòng trong tệp (hỗ trợ cả tiếng Anh và tiếng Việt: Đã duyệt / Đã dịch / Bỏ qua / Chưa dịch). Dòng trống ô trạng thái sẽ tự đặt Đã dịch (nếu có bản dịch) hoặc Chưa dịch.
-              </p>
-            ) : (
-              <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={forceDefaultStatus}
-                  onChange={(e) => setForceDefaultStatus(e.target.checked)}
-                  className="rounded border-slate-300 text-indigo-600"
-                />
-                <span>
-                  Áp dụng trạng thái này cho tất cả dòng nhập (kể cả khi trống bản
-                  dịch Việt)
-                </span>
-              </label>
-            )}
           </div>
 
           {/* Option 2: Duplicate handling */}
@@ -413,7 +383,7 @@ export function GlossaryImportModal({
                     Bỏ qua từ đã có
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                    Giữ nguyên bản ghi cũ trong Master DB
+                    Giữ nguyên dữ liệu hiện có
                   </div>
                 </div>
               </label>
@@ -438,7 +408,7 @@ export function GlossaryImportModal({
                     Ghi đè trạng thái và bản dịch
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                    Dùng cho Bước 2 để nâng từ đã lọc lên Đã duyệt
+                    Cập nhật lại trạng thái và nghĩa tiếng Việt
                   </div>
                 </div>
               </label>
@@ -448,14 +418,14 @@ export function GlossaryImportModal({
           {/* Option 3: first_seen_vol */}
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-300 mb-1.5">
-              3. Đánh số tập gốc (first_seen_vol)
+              3. Tập gốc
             </label>
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="number"
                 min={0}
                 max={9999}
-                aria-label="Đánh số tập gốc"
+                aria-label="Tập gốc"
                 value={firstSeenVol}
                 onChange={(e) =>
                   setFirstSeenVol(Math.max(0, Number(e.target.value) || 0))
@@ -471,7 +441,7 @@ export function GlossaryImportModal({
                     : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
                 }`}
               >
-                0 = Gốc (Lịch sử)
+                Gốc
               </button>
               {selectedVolume && (
                 <button
@@ -483,14 +453,10 @@ export function GlossaryImportModal({
                       : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300'
                   }`}
                 >
-                  Tập {selectedVolume.volume_number}
+                  Tập hiện tại
                 </button>
               )}
             </div>
-            <p className="text-[11px] text-slate-400 mt-1">
-              Nhập <code>0</code> để đánh dấu nhãn <strong>Gốc</strong> cho dữ
-              liệu lịch sử trước các tập đang dịch.
-            </p>
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-100 dark:border-zinc-800">

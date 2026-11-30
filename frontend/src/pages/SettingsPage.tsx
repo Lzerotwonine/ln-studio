@@ -1020,7 +1020,7 @@ export function SettingsPage({
                 required
                 value={newKeyName}
                 onChange={(e) => setNewKeyName(e.target.value)}
-                placeholder="VD: API_KEY_1, KEY_PHU..."
+                placeholder="Nhập tên gợi nhớ cho khóa API..."
                 className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
               />
             </div>
@@ -1150,7 +1150,7 @@ export function SettingsPage({
                   handleAddModel()
                 }
               }}
-              placeholder="Gõ tự do mã model bất kỳ (VD: gemini-4-hydrogen, gemini-3.8-flash, gemini-flash-latest)..."
+              placeholder="Nhập mã model cần thêm..."
               className="flex-1 min-w-[240px] px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
             />
             <button
@@ -1559,7 +1559,7 @@ export function SettingsPage({
                   required
                   value={newProfileName}
                   onChange={(e) => setNewProfileName(e.target.value)}
-                  placeholder="Tên hồ sơ mới (VD: Dịch đêm nhanh, Dịch xuất bản cao cấp)..."
+                  placeholder="Nhập tên hồ sơ mới..."
                   className="flex-1 min-w-[220px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
                 />
                 <button
@@ -1695,7 +1695,7 @@ export function SettingsPage({
                           },
                         }))
                       }
-                      placeholder="VD: gemini-3.6-flash, gemini-flash-latest"
+                      placeholder="Nhập các mã model dự phòng, cách nhau bởi dấu phẩy..."
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
                     />
                   </div>
@@ -1985,14 +1985,14 @@ export function SettingsPage({
                   onChange={(e) =>
                     setPresetForm({ ...presetForm, name: e.target.value })
                   }
-                  placeholder="VD: Tiên hiệp cổ trang, Light Novel đời thường..."
+                  placeholder="Nhập tên Prompt mẫu..."
                   className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Mô tả ngắn (1 dòng)
+                  Mô tả ngắn
                 </label>
                 <input
                   type="text"
@@ -2003,7 +2003,7 @@ export function SettingsPage({
                       description: e.target.value,
                     })
                   }
-                  placeholder="VD: Văn phong gọn gàng, bám sát nguyên tác, phù hợp Light Novel hiện đại..."
+                  placeholder="Mô tả ngắn gọn về phong cách..."
                   className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
@@ -2064,7 +2064,7 @@ export function SettingsPage({
                         role_prompt: e.target.value,
                       })
                     }
-                    placeholder="VD: Bạn là dịch giả tiểu thuyết chuyên nghiệp giàu kinh nghiệm..."
+                    placeholder="Nhập vai trò dịch giả..."
                     className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
@@ -2081,13 +2081,9 @@ export function SettingsPage({
                         task_prompt: e.target.value,
                       })
                     }
-                    placeholder="VD: Dịch đầy đủ nội dung sang tiếng Việt, bám sát bảng thuật ngữ và xưng hô..."
+                    placeholder="Nhập nhiệm vụ dịch thuật..."
                     className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
-                  <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-1">
-                    Khung đánh dấu đầu ra và dữ liệu chương do ứng dụng tự động
-                    ghép, không cần tự nhập.
-                  </p>
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
@@ -2102,7 +2098,7 @@ export function SettingsPage({
                         style_prompt: e.target.value,
                       })
                     }
-                    placeholder="VD: Câu văn tự nhiên, mượt mà, lời thoại sống động đúng tính cách nhân vật..."
+                    placeholder="Nhập yêu cầu văn phong..."
                     className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>

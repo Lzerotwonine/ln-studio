@@ -1132,7 +1132,7 @@ export function TranslateTab({
                   rows={4}
                   value={rolePrompt}
                   onChange={(e) => setRolePrompt(e.target.value)}
-                  placeholder="VD: Bạn là dịch giả tiểu thuyết chuyên nghiệp giàu kinh nghiệm..."
+                  placeholder="Nhập vai trò dịch giả..."
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 />
               </div>
@@ -1144,13 +1144,9 @@ export function TranslateTab({
                   rows={4}
                   value={taskPrompt}
                   onChange={(e) => setTaskPrompt(e.target.value)}
-                  placeholder="VD: Dịch trọn vẹn nội dung sang tiếng Việt, giữ đúng xưng hô và tên riêng..."
+                  placeholder="Nhập nhiệm vụ dịch thuật..."
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 />
-                <p className="text-[10.5px] text-slate-400 dark:text-zinc-500 italic">
-                  Khung đánh dấu đầu ra và dữ liệu chương do ứng dụng tự động
-                  ghép, không cần tự nhập.
-                </p>
               </div>
               <div className="space-y-1">
                 <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
@@ -1160,7 +1156,7 @@ export function TranslateTab({
                   rows={4}
                   value={stylePrompt}
                   onChange={(e) => setStylePrompt(e.target.value)}
-                  placeholder="VD: Câu văn tự nhiên, mượt mà, thoại có nhịp điệu, tránh cứng nhắc..."
+                  placeholder="Nhập yêu cầu văn phong..."
                   className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 />
               </div>

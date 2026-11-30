@@ -546,7 +546,7 @@ export function GlossaryTab({
     try {
       const res = await extractVolumeGlossary(selectedVolume.id, 1)
       notify(
-        `Đã đếm xong ${res.total_extracted} thuật ngữ cho ${formatVolumeLabel(selectedVolume)}: +${res.new_terms} từ mới, ${res.existing_terms} từ đã có trong Master DB.`,
+        `Đã đếm xong ${res.total_extracted} thuật ngữ cho ${formatVolumeLabel(selectedVolume)}: +${res.new_terms} từ mới, ${res.existing_terms} từ đã có trong Kho thuật ngữ.`,
       )
       setScope('volume')
       await loadGlossary()
@@ -844,7 +844,7 @@ export function GlossaryTab({
         status: 'approved',
         first_seen_vol: selectedVolume ? selectedVolume.volume_number : 0,
       })
-      notify('Đã thêm thuật ngữ mới vào Master Glossary.')
+      notify('Đã thêm thuật ngữ mới vào Kho thuật ngữ.')
       await loadGlossary()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -1013,25 +1013,25 @@ export function GlossaryTab({
               {
                 label: fixingHanViet
                   ? 'Đang chuẩn hóa Hán-Việt...'
-                  : 'Chuẩn hóa cột Hán-Việt (Viết hoa & sửa chữ Hán)',
+                  : 'Chuẩn hóa cột Hán-Việt',
                 icon: <Wand2 className="w-3.5 h-3.5 text-amber-500" />,
                 disabled: anyGlossaryJobRunning,
                 onClick: () => void handleFixHanViet(),
               },
               {
-                label: 'Nhập tệp truyện (.epub/.txt/.docx)',
+                label: 'Nhập tệp truyện',
                 icon: <Upload className="w-3.5 h-3.5 text-indigo-500" />,
                 disabled: !selectedVolume,
                 onClick: () => setImportBookModalOpen(true),
               },
               {
-                label: 'Import TSV / CSV từ Excel (2 bước)',
+                label: 'Nhập tệp TSV / CSV',
                 icon: <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />,
                 dividerBefore: true,
                 onClick: () => setImportTsvModalOpen(true),
               },
               {
-                label: 'Export TSV (Excel — toàn bộ bộ lọc)',
+                label: 'Xuất tệp TSV',
                 icon: <Download className="w-3.5 h-3.5" />,
                 href: getGlossaryExportUrl(
                   selectedSeries.id,
@@ -1040,7 +1040,7 @@ export function GlossaryTab({
                 ),
               },
               {
-                label: 'Export CSV (toàn bộ bộ lọc)',
+                label: 'Xuất tệp CSV',
                 icon: <Download className="w-3.5 h-3.5" />,
                 href: getGlossaryExportUrl(
                   selectedSeries.id,
@@ -1179,7 +1179,7 @@ export function GlossaryTab({
               type="text"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Tìm tức thì theo từ gốc, nghĩa Việt, phiên âm, Hán-Việt, tiếng Anh..."
+              placeholder="Tìm theo từ gốc, nghĩa Việt, phiên âm..."
               className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
             />
           </div>

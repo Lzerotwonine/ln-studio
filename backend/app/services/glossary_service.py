@@ -1661,10 +1661,8 @@ def import_glossary_tabular(
                 row_status = default_status
             elif parsed_file_status is not None:
                 row_status = parsed_file_status
-            elif default_status == "ignored":
-                row_status = "ignored"
             else:
-                row_status = default_status if vi_term else "new"
+                row_status = default_status
 
             try:
                 freq = max(1, int(_cell(row, "total_freq") or 1))

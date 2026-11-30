@@ -365,7 +365,7 @@ export function ChapterManagerPanel({
                   type="text"
                   value={pasteTitle}
                   onChange={(e) => setPasteTitle(e.target.value)}
-                  placeholder="VD: Chương 1 — Khởi đầu"
+                  placeholder="Nhập tiêu đề chương..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>

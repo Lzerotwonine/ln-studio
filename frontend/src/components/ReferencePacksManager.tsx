@@ -208,7 +208,7 @@ export function ReferencePacksManager() {
           type="text"
           value={packName}
           onChange={(e) => setPackName(e.target.value)}
-          placeholder="Tên gói (VD: LN-VN Core)"
+          placeholder="Nhập tên tài liệu tham chiếu..."
           className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 w-44"
         />
         <label className="inline-flex items-center gap-1.5 cursor-pointer">

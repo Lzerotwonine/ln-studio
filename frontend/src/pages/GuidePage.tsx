@@ -89,7 +89,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
     summary:
-      'Biên tập đa con trỏ, đối chiếu đoạn phát hiện sót dịch, xem trước Markdown kèm ảnh và xuất Word / EPUB.',
+      'Biên tập đa con trỏ, đối chiếu đoạn phát hiện sót dịch, tìm và thay thế toàn tập và xuất Docx / Epub.',
   },
 ]
 
@@ -351,7 +351,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 aria-label="Tìm kiếm trong hướng dẫn"
-                placeholder="Tìm nhanh hướng dẫn (VD: Hán-Việt, Dừng ngay, EPUB, 18+, LN-VN-Translator, TSV...)"
+                placeholder="Tìm kiếm hướng dẫn..."
                 className="w-full pl-10 pr-24 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
               />
               {searchQuery && (

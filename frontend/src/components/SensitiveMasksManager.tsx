@@ -475,7 +475,7 @@ export function SensitiveMasksManager({
           required
           value={newRaw}
           onChange={(e) => setNewRaw(e.target.value)}
-          placeholder="Cụm từ gốc (VD: 幼女)"
+          placeholder="Cụm từ gốc..."
           className="md:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
         />
         <input
@@ -483,7 +483,7 @@ export function SensitiveMasksManager({
           required
           value={newRep}
           onChange={(e) => setNewRep(e.target.value)}
-          placeholder="Cụm thay thế nhẹ (VD: bé gái / cô bé)"
+          placeholder="Cụm thay thế nhẹ..."
           className="md:col-span-3 px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
         />
         <select

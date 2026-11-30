@@ -484,7 +484,7 @@ export function ParagraphDiffView({
                             autoFocus
                             value={editBuffer}
                             onChange={(e) => setEditBuffer(e.target.value)}
-                            placeholder="Nhập nội dung đoạn dịch (nhấn Enter xuống dòng để tách thành 2 đoạn)..."
+                            placeholder="Nhập nội dung đoạn dịch..."
                             style={{ fontSize: `${fontSize}px` }}
                             className="w-full p-2.5 rounded-lg border border-indigo-400 bg-white dark:bg-zinc-950 app-reader-font leading-relaxed text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                           />

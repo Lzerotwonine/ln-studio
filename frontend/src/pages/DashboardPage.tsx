@@ -896,7 +896,7 @@ export function DashboardPage({
                   onChange={(e) =>
                     setSeriesForm({ ...seriesForm, title: e.target.value })
                   }
-                  placeholder="VD: Thất Nghiệp Chuyển Sinh, Quỷ Bí Chi Chủ, Solo Leveling..."
+                  placeholder="Nhập tên bộ truyện..."
                   className="w-full px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                 />
               </div>
@@ -1040,7 +1040,7 @@ export function DashboardPage({
                     type="text"
                     value={volTitle}
                     onChange={(e) => setVolTitle(e.target.value)}
-                    placeholder="VD: Quyển 1, Chương 1–200, Trọn bộ..."
+                    placeholder="Nhập tên tập hoặc quyển..."
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>

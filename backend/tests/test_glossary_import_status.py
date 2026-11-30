@@ -200,3 +200,61 @@ def test_glossary_import_api_preserve_file_status(isolated_db: Path, monkeypatch
         "무시 단어": "ignored",
         "새 단어": "new",
     }
+
+
+def test_glossary_import_explicit_status_always_forces_all_rows_even_without_vi(
+    isolated_db: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Selecting any explicit status (approved/translated/ignored/new) forces 100% of rows even when vi_term is blank."""
+    import app.core.database as db_mod
+
+    monkeypatch.setattr(db_mod, "DEFAULT_DB_PATH", isolated_db)
+
+    app = create_app()
+    client = TestClient(app)
+
+    s_resp = client.post(
+        "/api/series",
+        json={"title": "Force All Test", "source_lang": "ko", "translation_mode": "hybrid"},
+    )
+    assert s_resp.status_code == 201
+    s_id = s_resp.json()["id"]
+
+    tsv = (
+        "source_term\tvi_term\tstatus\n"
+        "로자임 왕국\tVương quốc Rosenheim\tnew\n"
+        "빈 번역 용어\t\tignored\n"
+        "무시였던 단어\t\ttranslated\n"
+    ).encode("utf-8")
+
+    # Even if file has mixed statuses and empty vi_term, selecting 'approved' forces 100% of rows to 'approved'
+    imp_approved = client.post(
+        f"/api/series/{s_id}/glossary/import",
+        files={"file": ("force_approved.tsv", tsv, "text/tab-separated-values")},
+        data={
+            "default_status": "approved",
+            "preserve_file_status": "false",
+            "duplicate_mode": "upsert",
+        },
+    )
+    assert imp_approved.status_code == 200
+    assert imp_approved.json() == {"imported": 3, "updated": 0, "skipped": 0}
+
+    rows_approved = client.get(f"/api/series/{s_id}/glossary").json()["items"]
+    assert all(item["status"] == "approved" for item in rows_approved)
+
+    # Selecting 'ignored' forces 100% of rows to 'ignored' via upsert
+    imp_ignored = client.post(
+        f"/api/series/{s_id}/glossary/import",
+        files={"file": ("force_ignored.tsv", tsv, "text/tab-separated-values")},
+        data={
+            "default_status": "ignored",
+            "preserve_file_status": "false",
+            "duplicate_mode": "upsert",
+        },
+    )
+    assert imp_ignored.status_code == 200
+    assert imp_ignored.json() == {"imported": 0, "updated": 3, "skipped": 0}
+
+    rows_ignored = client.get(f"/api/series/{s_id}/glossary").json()["items"]
+    assert all(item["status"] == "ignored" for item in rows_ignored)

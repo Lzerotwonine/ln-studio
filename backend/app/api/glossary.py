@@ -517,6 +517,8 @@ async def import_glossary_file(
             }
         except (ValueError, TypeError) as exc:
             raise HTTPException(status_code=400, detail=f"Ánh xạ cột không hợp lệ: {exc}")
+    effective_preserve = bool(preserve_file_status) or default_status == "keep"
+    effective_force = False if effective_preserve else True
     try:
         res = import_glossary_tabular(
             series_id,
@@ -525,8 +527,8 @@ async def import_glossary_file(
             default_status=default_status,
             duplicate_mode=duplicate_mode,
             default_first_seen_vol=default_first_seen_vol,
-            force_default_status=force_default_status,
-            preserve_file_status=preserve_file_status,
+            force_default_status=effective_force,
+            preserve_file_status=effective_preserve,
             column_mapping=parsed_mapping,
             has_header=has_header,
         )

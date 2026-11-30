@@ -1893,7 +1893,7 @@ export function ProofreadTab({
                     type="text"
                     value={frFind}
                     onChange={(e) => setFrFind(e.target.value)}
-                    placeholder="VD: Sylphy hoặc \bNgươi\b"
+                    placeholder="Nhập từ hoặc mẫu cần tìm..."
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
                   />
                 </div>
@@ -1905,7 +1905,7 @@ export function ProofreadTab({
                     type="text"
                     value={frReplace}
                     onChange={(e) => setFrReplace(e.target.value)}
-                    placeholder="VD: Sylphiette hoặc Cậu"
+                    placeholder="Nhập nội dung thay thế..."
                     className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
                   />
                 </div>
@@ -2039,7 +2039,7 @@ export function ProofreadTab({
                   type="text"
                   value={retransInstruction}
                   onChange={(e) => setRetransInstruction(e.target.value)}
-                  placeholder="VD: Đổi xưng hô sang Anh-Em, văn phong trang trọng hơn..."
+                  placeholder="Nhập ghi chú yêu cầu chỉnh sửa cho AI..."
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>

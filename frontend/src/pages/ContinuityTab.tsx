@@ -768,7 +768,7 @@ export function ContinuityTab({
                         <td className="px-2.5 py-2.5 min-w-[180px]">
                           <EditableInlineText
                             value={c.aliases.join(' | ')}
-                            placeholder="VD: ルディ | Quagmire"
+                            placeholder="Nhập bí danh..."
                             onSave={(val) =>
                               void handlePatchCharacter(c.id, {
                                 aliases: val
@@ -814,14 +814,14 @@ export function ContinuityTab({
                           <div className="grid grid-cols-2 gap-1.5">
                             <EditableInlineText
                               value={c.subarc}
-                              placeholder="Sub-arc (VD: TSUNDERE)"
+                              placeholder="Diễn biến nhánh"
                               onSave={(val) =>
                                 void handlePatchCharState(c.id, { subarc: val })
                               }
                             />
                             <EditableInlineText
                               value={c.current_state}
-                              placeholder="State (VD: DERE)"
+                              placeholder="Trạng thái"
                               onSave={(val) =>
                                 void handlePatchCharState(c.id, {
                                   current_state: val,
@@ -1056,7 +1056,7 @@ export function ContinuityTab({
                               [rel.id]: e.target.value,
                             }))
                           }
-                          placeholder="Hoặc gõ tay (VD: Em-Sư phụ)..."
+                          placeholder="Hoặc nhập cặp xưng hô..."
                           className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
                         />
                       </div>
@@ -1211,13 +1211,13 @@ export function ContinuityTab({
                         canonical_name: e.target.value,
                       })
                     }
-                    placeholder="VD: ルーデウス・グレイラット"
+                    placeholder="Nhập tên gốc..."
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Tên hiển thị / Romaji *
+                    Tên hiển thị *
                   </label>
                   <input
                     type="text"
@@ -1229,7 +1229,7 @@ export function ContinuityTab({
                         display_name: e.target.value,
                       })
                     }
-                    placeholder="VD: Rudeus Greyrat"
+                    placeholder="Nhập tên hiển thị..."
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
@@ -1237,7 +1237,7 @@ export function ContinuityTab({
 
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Biệt danh (phân tách bằng | hoặc dấu phẩy)
+                  Biệt danh
                 </label>
                 <input
                   type="text"
@@ -1245,7 +1245,7 @@ export function ContinuityTab({
                   onChange={(e) =>
                     setNewCharForm({ ...newCharForm, aliases: e.target.value })
                   }
-                  placeholder="VD: ルディ | 泥沼のルーデウス"
+                  placeholder="Nhập biệt danh, cách nhau bằng dấu |..."
                   className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>

@@ -73,7 +73,7 @@ export function TaskModelSelector({
               setCustomMode(false)
             }
           }}
-          placeholder="VD: gemini-4-hydrogen..."
+          placeholder="Nhập mã Model tùy chỉnh..."
           className="w-40 bg-transparent font-mono focus:outline-none text-slate-800 dark:text-zinc-100"
         />
         <button
