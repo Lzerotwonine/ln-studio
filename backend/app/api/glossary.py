@@ -388,7 +388,8 @@ def update_glossary_term(
 
     with db_session() as conn:
         existing = conn.execute(
-            "SELECT id FROM glossary_terms WHERE id = ?", (term_id,)
+            "SELECT id, series_id, source_term, normalized_key FROM glossary_terms WHERE id = ?",
+            (term_id,),
         ).fetchone()
         if existing is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy thuật ngữ.")
@@ -398,6 +399,19 @@ def update_glossary_term(
                 f"UPDATE glossary_terms SET {', '.join(updates)} WHERE id = ?",
                 params,
             )
+        if payload.sync_character and payload.vi_term is not None and payload.vi_term.strip():
+            new_vi = payload.vi_term.strip()
+            src_norm = normalize_term_key(str(existing["source_term"] or "")).lower()
+            char_rows = conn.execute(
+                "SELECT id, canonical_name FROM characters WHERE series_id = ?",
+                (int(existing["series_id"]),),
+            ).fetchall()
+            for cr in char_rows:
+                if normalize_term_key(str(cr["canonical_name"] or "")).lower() == src_norm:
+                    conn.execute(
+                        "UPDATE characters SET display_name = ? WHERE id = ?",
+                        (new_vi, int(cr["id"])),
+                    )
         row = conn.execute(
             "SELECT *, NULL AS volume_freq FROM glossary_terms WHERE id = ?",
             (term_id,),

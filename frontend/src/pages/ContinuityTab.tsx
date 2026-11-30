@@ -35,6 +35,7 @@ import {
   getContinuityXmlDownloadUrl,
   runMapPhaseApi,
   runReducePhaseApi,
+  syncCharactersFromGlossary,
   updateCharacter,
   updateRelationship,
   upsertVolumeCharacterState,
@@ -49,10 +50,36 @@ import type {
   Volume,
 } from '../types'
 import {
+  ARCHETYPE_LABELS,
   CHARACTER_ARCHETYPES,
   COMMON_PRONOUN_PAIRS,
   formatVolumeLabel,
 } from '../types'
+
+const CONTINUITY_SUBTAB_KEY = 'ln-studio-subtab:characters'
+const CHAR_GLOSSARY_SYNC_KEY = 'ln-studio-char-glossary-sync'
+
+function loadSavedContinuitySubTab(): ContinuitySubTab {
+  if (typeof window === 'undefined') return 'review'
+  try {
+    const raw = window.localStorage.getItem(CONTINUITY_SUBTAB_KEY)
+    if (raw === 'roster' || raw === 'review' || raw === 'xml') return raw
+  } catch {
+    // ignore
+  }
+  return 'review'
+}
+
+function loadTwoWaySyncPref(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    const raw = window.localStorage.getItem(CHAR_GLOSSARY_SYNC_KEY)
+    if (raw === null) return true
+    return raw === '1'
+  } catch {
+    return true
+  }
+}
 
 interface ContinuityTabProps {
   selectedSeries: Series | null
@@ -74,7 +101,27 @@ export function ContinuityTab({
   recentJobs = [],
   onRefreshJobs,
 }: ContinuityTabProps) {
-  const [subTab, setSubTab] = useState<ContinuitySubTab>('review')
+  const [subTab, setSubTab] = useState<ContinuitySubTab>(
+    loadSavedContinuitySubTab,
+  )
+  const [twoWaySync, setTwoWaySync] = useState<boolean>(loadTwoWaySyncPref)
+  const [syncingGlossary, setSyncingGlossary] = useState(false)
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CONTINUITY_SUBTAB_KEY, subTab)
+    } catch {
+      // ignore
+    }
+  }, [subTab])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(CHAR_GLOSSARY_SYNC_KEY, twoWaySync ? '1' : '0')
+    } catch {
+      // ignore
+    }
+  }, [twoWaySync])
 
   const [statusInfo, setStatusInfo] = useState<ContinuityStatus | null>(null)
   const [characters, setCharacters] = useState<CharacterWithState[]>([])
@@ -115,6 +162,8 @@ export function ContinuityTab({
   const [reviewFilter, setReviewFilter] = useState<ReviewFilter>('needs_review')
   const [pairDrafts, setPairDrafts] = useState<Record<number, string>>({})
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({})
+  const [rtasDrafts, setRtasDrafts] = useState<Record<number, string>>({})
+  const [expandedQuoteId, setExpandedQuoteId] = useState<number | null>(null)
 
   // Modals
   const [charModalOpen, setCharModalOpen] = useState(false)
@@ -254,13 +303,10 @@ export function ContinuityTab({
     setSubmittingMap(true)
     setErrorMsg(null)
     try {
-      const job = await runMapPhaseApi(
+      await runMapPhaseApi(
         selectedVolume.id,
         forceRerun,
         modelOverride || null,
-      )
-      notify(
-        `Đã khởi chạy nền “${job.title}”. Bạn có thể chuyển sang tab khác mà không bị mất tiến độ.`,
       )
       void onRefreshJobs?.()
     } catch (err) {
@@ -275,13 +321,10 @@ export function ContinuityTab({
     setSubmittingReduce(true)
     setErrorMsg(null)
     try {
-      const job = await runReducePhaseApi(
+      await runReducePhaseApi(
         selectedVolume.id,
         false,
         modelOverride || null,
-      )
-      notify(
-        `Đã khởi chạy nền “${job.title}”. Dữ liệu sẽ tự cập nhật khi hoàn tất.`,
       )
       void onRefreshJobs?.()
     } catch (err) {
@@ -322,7 +365,7 @@ export function ContinuityTab({
         rtas_baseline: 3.5,
         appearance: 'ACTUAL',
       })
-      notify('Đã thêm nhân vật mới vào Roster.')
+      notify('Đã thêm nhân vật mới.')
       await loadAll()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -335,10 +378,46 @@ export function ContinuityTab({
   ) => {
     setErrorMsg(null)
     try {
-      await updateCharacter(charId, patch)
+      const payload =
+        patch.display_name !== undefined && patch.sync_glossary === undefined
+          ? { ...patch, sync_glossary: twoWaySync }
+          : patch
+      const res = await updateCharacter(charId, payload)
+      if (payload.sync_glossary && (res.synced_glossary_count ?? 0) > 0) {
+        notify(`Đã cập nhật tên và đồng bộ sang Kho thuật ngữ.`)
+      }
       await loadAll()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
+    }
+  }
+
+  const handleRestoreAiName = async (c: CharacterWithState) => {
+    const aiName = (c.ai_display_name || '').trim()
+    if (!aiName || aiName === c.display_name) return
+    await handlePatchCharacter(c.id, {
+      display_name: aiName,
+      sync_glossary: twoWaySync,
+    })
+    notify(`Đã khôi phục tên gốc AI “${aiName}” cho ${c.canonical_name}.`)
+  }
+
+  const handleSyncFromGlossary = async () => {
+    if (!selectedSeries || syncingGlossary) return
+    setSyncingGlossary(true)
+    setErrorMsg(null)
+    try {
+      const res = await syncCharactersFromGlossary(selectedSeries.id)
+      notify(
+        res.updated > 0
+          ? `Đã đồng bộ tên cho ${res.updated}/${res.total_characters} nhân vật từ Kho thuật ngữ (đã duyệt).`
+          : 'Tất cả nhân vật đã khớp với Kho thuật ngữ hoặc chưa có mục Đã duyệt tương ứng.',
+      )
+      await loadAll()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSyncingGlossary(false)
     }
   }
 
@@ -384,8 +463,19 @@ export function ContinuityTab({
       )
       return
     }
+    const rawRtas = rtasDrafts[rel.id]
+    const parsedRtas =
+      rawRtas !== undefined && rawRtas.trim() !== ''
+        ? Math.max(1.0, Math.min(5.0, Number(rawRtas)))
+        : rel.rtas_score
     setErrorMsg(null)
     try {
+      if (
+        Number.isFinite(parsedRtas) &&
+        Math.abs(parsedRtas - rel.rtas_score) >= 0.05
+      ) {
+        await updateRelationship(rel.id, { rtas_score: parsedRtas })
+      }
       await approveRelationship(rel.id, {
         pair_pronoun: pairVal,
         notes: noteDrafts[rel.id] ?? rel.notes,
@@ -397,6 +487,28 @@ export function ContinuityTab({
           : `Đã duyệt cặp ${rel.source_name} → ${rel.target_name} (${pairVal}).`,
       )
       await loadAll()
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    }
+  }
+
+  const handleCommitRtas = async (rel: RelationshipItem, nextRaw: string) => {
+    const num = Number(nextRaw)
+    if (!Number.isFinite(num)) {
+      setRtasDrafts((prev) => ({
+        ...prev,
+        [rel.id]: rel.rtas_score.toFixed(1),
+      }))
+      return
+    }
+    const clamped = Math.round(Math.max(1.0, Math.min(5.0, num)) * 10) / 10
+    setRtasDrafts((prev) => ({ ...prev, [rel.id]: clamped.toFixed(1) }))
+    if (Math.abs(clamped - rel.rtas_score) < 0.05) return
+    try {
+      await updateRelationship(rel.id, { rtas_score: clamped })
+      setRelationships((prev) =>
+        prev.map((r) => (r.id === rel.id ? { ...r, rtas_score: clamped } : r)),
+      )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -688,21 +800,49 @@ export function ContinuityTab({
       {/* SUB-TAB 1: ROSTER & SUB-ARC */}
       {subTab === 'roster' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
             <p className="text-xs text-slate-500 dark:text-zinc-400">
-              Quản lý danh sách nhân vật toàn Series, trạng thái xuất hiện (
-              <strong>ACTUAL / MENTIONED</strong>) và diễn biến{' '}
-              <strong>Sub-Arc</strong> riêng cho{' '}
+              Quản lý danh sách nhân vật toàn bộ truyện, trạng thái xuất hiện và
+              diễn biến riêng cho{' '}
               <strong>{formatVolumeLabel(selectedVolume)}</strong>.
             </p>
-            <button
-              type="button"
-              onClick={() => setCharModalOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              Thêm nhân vật
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                className="inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs font-medium text-slate-700 dark:text-zinc-200 cursor-pointer select-none"
+                title="Khi sửa tên hiển thị nhân vật hoặc bản dịch Việt bên Kho thuật ngữ, tự cập nhật lẫn nhau"
+              >
+                <input
+                  type="checkbox"
+                  checked={twoWaySync}
+                  onChange={(e) => setTwoWaySync(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600 cursor-pointer"
+                />
+                <span>Đồng bộ 2 chiều với Kho thuật ngữ</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={syncingGlossary || characters.length === 0}
+                onClick={() => void handleSyncFromGlossary()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-indigo-500 ${syncingGlossary ? 'animate-spin' : ''}`}
+                />
+                {syncingGlossary
+                  ? 'Đang đồng bộ...'
+                  : 'Lấy tên từ Kho thuật ngữ'}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setCharModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm nhân vật
+              </button>
+            </div>
           </div>
 
           <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
@@ -710,12 +850,23 @@ export function ContinuityTab({
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
                   <tr>
-                    <th className="px-3 py-2.5 font-semibold">Tên gốc / Hiển thị</th>
+                    <th className="w-12 px-2.5 py-2.5 text-center font-semibold">
+                      #
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold">
+                      Tên gốc / Hiển thị
+                    </th>
                     <th className="px-2.5 py-2.5 font-semibold">Xuất hiện</th>
-                    <th className="px-2.5 py-2.5 font-semibold">Biệt danh (Aliases)</th>
-                    <th className="px-2.5 py-2.5 font-semibold">Archetype</th>
-                    <th className="px-2.5 py-2.5 font-semibold">Xưng hô mặc định</th>
-                    <th className="px-2.5 py-2.5 font-semibold">Sub-Arc / Trạng thái tập</th>
+                    <th className="px-2.5 py-2.5 font-semibold">Biệt danh</th>
+                    <th className="px-2.5 py-2.5 font-semibold">
+                      Tính cách (Archetype)
+                    </th>
+                    <th className="px-2.5 py-2.5 font-semibold">
+                      Xưng hô mặc định
+                    </th>
+                    <th className="px-2.5 py-2.5 font-semibold">
+                      Diễn biến / Trạng thái tập
+                    </th>
                     <th className="w-10 px-2 py-2.5" />
                   </tr>
                 </thead>
@@ -723,133 +874,180 @@ export function ContinuityTab({
                   {characters.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={7}
+                        colSpan={8}
                         className="p-10 text-center text-sm text-slate-400"
                       >
-                        Chưa có nhân vật nào. Hãy chạy MAP PHASE → REDUCE &
-                        MERGE hoặc bấm "Thêm nhân vật".
+                        Chưa có nhân vật nào. Hãy chạy Phân tích từng chương →
+                        Tổng hợp cả tập hoặc bấm “Thêm nhân vật”.
                       </td>
                     </tr>
                   ) : (
-                    characters.map((c) => (
-                      <tr
-                        key={c.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 align-top"
-                      >
-                        <td className="px-3 py-2.5 min-w-[170px]">
-                          <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                            {c.display_name}
-                          </div>
-                          <div className="text-[11px] text-slate-400">
-                            {c.canonical_name}
-                          </div>
-                        </td>
+                    characters.map((c, idx) => {
+                      const aiName = (c.ai_display_name || '').trim()
+                      const canRestoreAi =
+                        Boolean(aiName) && aiName !== c.display_name.trim()
+                      const archetypeOptions: string[] = (
+                        CHARACTER_ARCHETYPES as readonly string[]
+                      ).includes(c.archetype)
+                        ? [...CHARACTER_ARCHETYPES]
+                        : [c.archetype, ...CHARACTER_ARCHETYPES]
 
-                        <td className="px-2.5 py-2.5">
-                          <select
-                            value={c.appearance}
-                            onChange={(e) =>
-                              void handlePatchCharState(c.id, {
-                                appearance: e.target
-                                  .value as CharacterAppearance,
-                              })
-                            }
-                            className={`px-2 py-1 rounded-full text-[11px] font-semibold border-0 cursor-pointer ${
-                              c.appearance === 'ACTUAL'
-                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                                : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
-                            }`}
-                          >
-                            <option value="ACTUAL">ACTUAL</option>
-                            <option value="MENTIONED">MENTIONED</option>
-                          </select>
-                        </td>
+                      return (
+                        <tr
+                          key={c.id}
+                          className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 align-top"
+                        >
+                          <td className="px-2.5 py-3 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                            #{idx + 1}
+                          </td>
 
-                        <td className="px-2.5 py-2.5 min-w-[180px]">
-                          <EditableInlineText
-                            value={c.aliases.join(' | ')}
-                            placeholder="Nhập bí danh..."
-                            onSave={(val) =>
-                              void handlePatchCharacter(c.id, {
-                                aliases: val
-                                  .split(/[|,]/)
-                                  .map((x) => x.trim())
-                                  .filter(Boolean),
-                              })
-                            }
-                          />
-                        </td>
+                          <td className="px-3 py-2.5 min-w-[205px]">
+                            <div className="flex items-center gap-1">
+                              <div className="flex-1 min-w-0 font-semibold text-slate-900 dark:text-zinc-100">
+                                <EditableInlineText
+                                  value={c.display_name}
+                                  placeholder="Tên hiển thị..."
+                                  onSave={(val) => {
+                                    const trimmed = val.trim()
+                                    if (trimmed && trimmed !== c.display_name) {
+                                      void handlePatchCharacter(c.id, {
+                                        display_name: trimmed,
+                                      })
+                                    }
+                                  }}
+                                />
+                              </div>
+                              {canRestoreAi && (
+                                <button
+                                  type="button"
+                                  title={`Khôi phục tên AI: “${aiName}”`}
+                                  aria-label={`Khôi phục tên AI cho ${c.canonical_name}`}
+                                  onClick={() => void handleRestoreAiName(c)}
+                                  className="p-1 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 shrink-0 cursor-pointer"
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                            <div className="px-1.5 text-[11px] text-slate-400 flex items-center gap-2">
+                              <span>{c.canonical_name}</span>
+                              <span
+                                className="font-mono text-[10px] text-slate-400/90"
+                                title="Điểm RTAS nền của nhân vật"
+                              >
+                                · {c.rtas_baseline.toFixed(1)}
+                              </span>
+                            </div>
+                          </td>
 
-                        <td className="px-2.5 py-2.5">
-                          <select
-                            value={c.archetype}
-                            onChange={(e) =>
-                              void handlePatchCharacter(c.id, {
-                                archetype: e.target.value,
-                              })
-                            }
-                            className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
-                          >
-                            {CHARACTER_ARCHETYPES.map((arch) => (
-                              <option key={arch} value={arch}>
-                                {arch}
-                              </option>
-                            ))}
-                          </select>
-                        </td>
-
-                        <td className="px-2.5 py-2.5 min-w-[120px]">
-                          <EditableInlineText
-                            value={c.default_pair}
-                            placeholder="Tôi-Cậu"
-                            onSave={(val) =>
-                              void handlePatchCharacter(c.id, {
-                                default_pair: val,
-                              })
-                            }
-                          />
-                        </td>
-
-                        <td className="px-2.5 py-2.5 min-w-[260px] space-y-1.5">
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <EditableInlineText
-                              value={c.subarc}
-                              placeholder="Diễn biến nhánh"
-                              onSave={(val) =>
-                                void handlePatchCharState(c.id, { subarc: val })
-                              }
-                            />
-                            <EditableInlineText
-                              value={c.current_state}
-                              placeholder="Trạng thái"
-                              onSave={(val) =>
+                          <td className="px-2.5 py-2.5">
+                            <select
+                              value={c.appearance}
+                              onChange={(e) =>
                                 void handlePatchCharState(c.id, {
-                                  current_state: val,
+                                  appearance: e.target
+                                    .value as CharacterAppearance,
+                                })
+                              }
+                              className={`px-2 py-1 rounded-full text-[11px] font-semibold border-0 cursor-pointer ${
+                                c.appearance === 'ACTUAL'
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                              }`}
+                            >
+                              <option value="ACTUAL">ACTUAL</option>
+                              <option value="MENTIONED">MENTIONED</option>
+                            </select>
+                          </td>
+
+                          <td className="px-2.5 py-2.5 min-w-[165px]">
+                            <EditableInlineText
+                              value={c.aliases.join(' | ')}
+                              placeholder="Nhập bí danh..."
+                              onSave={(val) =>
+                                void handlePatchCharacter(c.id, {
+                                  aliases: val
+                                    .split(/[|,]/)
+                                    .map((x) => x.trim())
+                                    .filter(Boolean),
                                 })
                               }
                             />
-                          </div>
-                          <EditableInlineText
-                            value={c.state_notes}
-                            placeholder="Ghi chú chuyển biến tâm lý trong tập..."
-                            onSave={(val) =>
-                              void handlePatchCharState(c.id, { notes: val })
-                            }
-                          />
-                        </td>
+                          </td>
 
-                        <td className="px-2 py-2.5 text-center">
-                          <button
-                            type="button"
-                            title="Xóa nhân vật"
-                            onClick={() => void handleDeleteCharacter(c)}
-                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                          <td className="px-2.5 py-2.5 min-w-[180px]">
+                            <select
+                              value={c.archetype}
+                              onChange={(e) =>
+                                void handlePatchCharacter(c.id, {
+                                  archetype: e.target.value,
+                                })
+                              }
+                              className="w-full max-w-[210px] px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                            >
+                              {archetypeOptions.map((arch) => (
+                                <option key={arch} value={arch}>
+                                  {ARCHETYPE_LABELS[arch] ?? arch}
+                                </option>
+                              ))}
+                            </select>
+                          </td>
+
+                          <td className="px-2.5 py-2.5 min-w-[115px]">
+                            <EditableInlineText
+                              value={c.default_pair}
+                              placeholder="Tôi-Cậu"
+                              onSave={(val) =>
+                                void handlePatchCharacter(c.id, {
+                                  default_pair: val,
+                                })
+                              }
+                            />
+                          </td>
+
+                          <td className="px-2.5 py-2.5 min-w-[240px] space-y-1.5">
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <EditableInlineText
+                                value={c.subarc}
+                                placeholder="Diễn biến nhánh"
+                                onSave={(val) =>
+                                  void handlePatchCharState(c.id, {
+                                    subarc: val,
+                                  })
+                                }
+                              />
+                              <EditableInlineText
+                                value={c.current_state}
+                                placeholder="Trạng thái"
+                                onSave={(val) =>
+                                  void handlePatchCharState(c.id, {
+                                    current_state: val,
+                                  })
+                                }
+                              />
+                            </div>
+                            <EditableInlineText
+                              value={c.state_notes}
+                              placeholder="Ghi chú chuyển biến tâm lý trong tập..."
+                              onSave={(val) =>
+                                void handlePatchCharState(c.id, { notes: val })
+                              }
+                            />
+                          </td>
+
+                          <td className="px-2 py-2.5 text-center">
+                            <button
+                              type="button"
+                              title="Xóa nhân vật"
+                              onClick={() => void handleDeleteCharacter(c)}
+                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </td>
+                        </tr>
+                      )
+                    })
                   )}
                 </tbody>
               </table>
@@ -910,6 +1108,12 @@ export function ContinuityTab({
             </button>
           </div>
 
+          <datalist id="ln-pronoun-presets">
+            {COMMON_PRONOUN_PAIRS.map((p) => (
+              <option key={p} value={p} />
+            ))}
+          </datalist>
+
           {filteredRelationships.length === 0 ? (
             <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-10 text-center text-sm text-slate-500 dark:text-zinc-400">
               {relationships.length === 0
@@ -917,187 +1121,239 @@ export function ContinuityTab({
                 : 'Không có cặp quan hệ nào khớp bộ lọc hiện tại.'}
             </div>
           ) : (
-            <div className="space-y-3">
-              {filteredRelationships.map((rel) => {
-                const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
-                const currentNotes = noteDrafts[rel.id] ?? rel.notes
-                const isHighlight = rel.needs_review || rel.is_missing_reverse
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+              <div className="overflow-x-auto max-h-[64vh] overflow-y-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
+                    <tr>
+                      <th className="w-11 min-w-[44px] px-2 py-2.5 text-center font-semibold">
+                        #
+                      </th>
+                      <th className="px-2.5 py-2.5 font-semibold min-w-[195px]">
+                        Người nói → Người nghe
+                      </th>
+                      <th className="px-2.5 py-2.5 font-semibold min-w-[145px] w-40 whitespace-nowrap">
+                        Xưng hô
+                      </th>
+                      <th className="px-2 py-2.5 font-semibold text-center min-w-[82px] w-20 whitespace-nowrap">
+                        Điểm (1–5)
+                      </th>
+                      <th className="px-2.5 py-2.5 font-semibold min-w-[200px]">
+                        Ghi chú & Trích thoại
+                      </th>
+                      <th className="min-w-[112px] w-28 px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
+                        Thao tác
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+                    {filteredRelationships.map((rel, idx) => {
+                      const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
+                      const currentNotes = noteDrafts[rel.id] ?? rel.notes
+                      const currentRtasStr =
+                        rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
+                      const numericRtas = Number(currentRtasStr)
+                      const scoreVal = Number.isFinite(numericRtas)
+                        ? numericRtas
+                        : rel.rtas_score
+                      const scoreColorCls =
+                        scoreVal <= 1.5
+                          ? 'text-rose-700 bg-rose-50 border-rose-200 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-500/30'
+                          : scoreVal <= 2.5
+                            ? 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-500/30'
+                            : scoreVal < 3.5
+                              ? 'text-slate-700 bg-slate-50 border-slate-200 dark:text-zinc-300 dark:bg-zinc-800 dark:border-zinc-700'
+                              : scoreVal <= 4.2
+                                ? 'text-sky-700 bg-sky-50 border-sky-200 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-500/30'
+                                : 'text-emerald-700 bg-emerald-50 border-emerald-200 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-500/30'
+                      const isQuoteExpanded = expandedQuoteId === rel.id
 
-                return (
-                  <div
-                    key={rel.id}
-                    className={`rounded-2xl border p-4 transition-colors shadow-xs space-y-3 ${
-                      rel.is_missing_reverse && rel.needs_review
-                        ? 'border-rose-300 dark:border-rose-500/40 bg-rose-50/40 dark:bg-rose-500/5'
-                        : isHighlight
-                          ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50/40 dark:bg-amber-500/5'
-                          : 'border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900'
-                    }`}
-                  >
-                    {/* Top row: directed pair + badges + lock/delete */}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-bold text-sm text-slate-900 dark:text-zinc-100">
-                          {rel.source_name}
-                        </span>
-                        <ArrowRight className="w-4 h-4 text-indigo-500" />
-                        <span className="font-bold text-sm text-slate-900 dark:text-zinc-100">
-                          {rel.target_name}
-                        </span>
-
-                        {rel.needs_review && (
-                          <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
-                            Chờ duyệt
-                          </span>
-                        )}
-
-                        {rel.is_missing_reverse && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
-                            <AlertTriangle className="w-3 h-3" />
-                            Thiếu chiều ngược
-                          </span>
-                        )}
-
-                        {rel.is_locked && (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
-                            <Lock className="w-3 h-3" />
-                            Đã khóa (cố định)
-                          </span>
-                        )}
-
-                        <span className="text-[11px] text-slate-400">
-                          Vol {rel.last_updated_vol} · RTAS{' '}
-                          {rel.rtas_score.toFixed(1)}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleLock(rel)}
-                          className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border transition-colors cursor-pointer ${
-                            rel.is_locked
-                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                      return (
+                        <tr
+                          key={rel.id}
+                          className={`align-top transition-colors ${
+                            rel.is_missing_reverse && rel.needs_review
+                              ? 'bg-rose-50/45 dark:bg-rose-500/5 hover:bg-rose-50/75 dark:hover:bg-rose-500/10'
+                              : rel.needs_review
+                                ? 'bg-amber-50/35 dark:bg-amber-500/5 hover:bg-amber-50/65 dark:hover:bg-amber-500/10'
+                                : 'hover:bg-slate-50/75 dark:hover:bg-zinc-800/40'
                           }`}
                         >
-                          {rel.is_locked ? (
-                            <>
-                              <Unlock className="w-3.5 h-3.5" /> Mở khóa
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3.5 h-3.5" /> Khóa cố định
-                            </>
-                          )}
-                        </button>
+                          <td className="px-2.5 py-2.5 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                            #{idx + 1}
+                          </td>
 
-                        <button
-                          type="button"
-                          title="Xóa cặp quan hệ"
-                          onClick={() => void handleDeleteRel(rel)}
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
+                          <td className="px-3 py-2">
+                            <div className="flex flex-wrap items-center gap-1 font-semibold text-slate-900 dark:text-zinc-100">
+                              <span className="truncate max-w-[115px]" title={rel.source_name}>
+                                {rel.source_name}
+                              </span>
+                              <ArrowRight className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                              <span className="truncate max-w-[115px]" title={rel.target_name}>
+                                {rel.target_name}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              {rel.is_missing_reverse && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                                  <AlertTriangle className="w-2.5 h-2.5" />
+                                  Thiếu chiều ngược
+                                </span>
+                              )}
+                              {rel.is_locked && (
+                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                  <Lock className="w-2.5 h-2.5" />
+                                  Đã khóa
+                                </span>
+                              )}
+                              {rel.needs_review && !rel.is_missing_reverse && (
+                                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                                  Chờ duyệt
+                                </span>
+                              )}
+                              <span className="text-[10px] text-slate-400">
+                                Tập {rel.last_updated_vol}
+                              </span>
+                            </div>
+                          </td>
 
-                    {/* Evidence quote */}
-                    {rel.evidence_quote && (
-                      <div className="rounded-xl bg-white/80 dark:bg-zinc-950/70 border border-slate-200 dark:border-zinc-800 px-3.5 py-2.5 text-xs">
-                        <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 mb-0.5">
-                          Trích dẫn thoại gốc
-                        </div>
-                        <p className="text-slate-700 dark:text-zinc-200 italic leading-relaxed">
-                          “{rel.evidence_quote}”
-                        </p>
-                      </div>
-                    )}
+                          <td className="px-2.5 py-2">
+                            <input
+                              type="text"
+                              list="ln-pronoun-presets"
+                              aria-label={`Xưng hô ${rel.source_name} tới ${rel.target_name}`}
+                              value={currentPair}
+                              onChange={(e) =>
+                                setPairDrafts((prev) => ({
+                                  ...prev,
+                                  [rel.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Chọn hoặc gõ..."
+                              className="w-full px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
+                            />
+                          </td>
 
-                    {/* Pronoun selector + Freehand input + Notes + Approve buttons */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-2.5 items-center">
-                      <div className="lg:col-span-3">
-                        <select
-                          aria-label="Chọn nhanh cặp xưng hô"
-                          value={
-                            (COMMON_PRONOUN_PAIRS as readonly string[]).includes(
-                              currentPair,
-                            )
-                              ? currentPair
-                              : ''
-                          }
-                          onChange={(e) => {
-                            if (e.target.value) {
-                              setPairDrafts((prev) => ({
-                                ...prev,
-                                [rel.id]: e.target.value,
-                              }))
-                            }
-                          }}
-                          className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                        >
-                          <option value="">-- Chọn nhanh cặp phổ biến --</option>
-                          {COMMON_PRONOUN_PAIRS.map((p) => (
-                            <option key={p} value={p}>
-                              {p}
-                            </option>
-                          ))}
-                        </select>
-                      </div>
+                          <td className="px-2 py-2 text-center">
+                            <input
+                              type="number"
+                              step={0.1}
+                              min={1.0}
+                              max={5.0}
+                              aria-label={`Điểm gắn kết ${rel.source_name} tới ${rel.target_name}`}
+                              value={currentRtasStr}
+                              onChange={(e) =>
+                                setRtasDrafts((prev) => ({
+                                  ...prev,
+                                  [rel.id]: e.target.value,
+                                }))
+                              }
+                              onBlur={(e) =>
+                                void handleCommitRtas(rel, e.target.value)
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur()
+                                }
+                              }}
+                              className={`w-16 px-1.5 py-1 text-center font-mono font-bold text-xs rounded-lg border ${scoreColorCls}`}
+                            />
+                          </td>
 
-                      <div className="lg:col-span-3">
-                        <input
-                          type="text"
-                          value={currentPair}
-                          onChange={(e) =>
-                            setPairDrafts((prev) => ({
-                              ...prev,
-                              [rel.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Hoặc nhập cặp xưng hô..."
-                          className="w-full px-3 py-2 text-xs font-semibold rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                        />
-                      </div>
+                          <td className="px-2.5 py-2 space-y-1">
+                            <input
+                              type="text"
+                              value={currentNotes}
+                              onChange={(e) =>
+                                setNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [rel.id]: e.target.value,
+                                }))
+                              }
+                              placeholder="Ghi chú quan hệ / sắc thái..."
+                              className="w-full px-2 py-1 text-xs rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-400 bg-transparent focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                            />
+                            {rel.evidence_quote && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedQuoteId((curr) =>
+                                    curr === rel.id ? null : rel.id,
+                                  )
+                                }
+                                title={rel.evidence_quote}
+                                className="w-full text-left px-2 py-1 rounded-md bg-slate-100/80 dark:bg-zinc-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-[11px] text-slate-600 dark:text-zinc-300 italic cursor-pointer transition-colors"
+                              >
+                                <span
+                                  className={
+                                    isQuoteExpanded
+                                      ? 'whitespace-pre-wrap break-words block'
+                                      : 'block truncate max-w-[360px]'
+                                  }
+                                >
+                                  “{rel.evidence_quote}”
+                                </span>
+                              </button>
+                            )}
+                          </td>
 
-                      <div className="lg:col-span-4">
-                        <input
-                          type="text"
-                          value={currentNotes}
-                          onChange={(e) =>
-                            setNoteDrafts((prev) => ({
-                              ...prev,
-                              [rel.id]: e.target.value,
-                            }))
-                          }
-                          placeholder="Ghi chú quan hệ / sắc thái..."
-                          className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
-                        />
-                      </div>
-
-                      <div className="lg:col-span-2 flex items-center justify-end gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => void handleApproveRel(rel, false)}
-                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                          Duyệt
-                        </button>
-                        <button
-                          type="button"
-                          title="Duyệt và Khóa cố định cho các tập sau"
-                          onClick={() => void handleApproveRel(rel, true)}
-                          className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
+                          <td className="px-2.5 py-2">
+                            <div className="flex items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                title="Duyệt cặp xưng hô"
+                                aria-label={`Duyệt ${rel.source_name} tới ${rel.target_name}`}
+                                onClick={() => void handleApproveRel(rel, false)}
+                                className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                title={
+                                  rel.is_locked
+                                    ? 'Mở khóa cặp xưng hô'
+                                    : 'Duyệt & Khóa cố định cho các tập sau'
+                                }
+                                aria-label={
+                                  rel.is_locked
+                                    ? `Mở khóa ${rel.source_name} tới ${rel.target_name}`
+                                    : `Khóa ${rel.source_name} tới ${rel.target_name}`
+                                }
+                                onClick={() =>
+                                  rel.is_locked
+                                    ? void handleToggleLock(rel)
+                                    : void handleApproveRel(rel, true)
+                                }
+                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                  rel.is_locked
+                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                    : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
+                                }`}
+                              >
+                                {rel.is_locked ? (
+                                  <Unlock className="w-3.5 h-3.5" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5" />
+                                )}
+                              </button>
+                              <button
+                                type="button"
+                                title="Xóa cặp quan hệ"
+                                aria-label={`Xóa ${rel.source_name} tới ${rel.target_name}`}
+                                onClick={() => void handleDeleteRel(rel)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
         </div>
@@ -1267,7 +1523,7 @@ export function ContinuityTab({
                   >
                     {CHARACTER_ARCHETYPES.map((a) => (
                       <option key={a} value={a}>
-                        {a}
+                        {ARCHETYPE_LABELS[a] ?? a}
                       </option>
                     ))}
                   </select>

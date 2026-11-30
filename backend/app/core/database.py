@@ -624,6 +624,22 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 "ALTER TABLE sensitive_masks ADD COLUMN source_lang TEXT NOT NULL DEFAULT 'all'"
             )
 
+        # Idempotent schema migration: characters.ai_display_name + backfill from display_name
+        char_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(characters)").fetchall()
+        }
+        if "ai_display_name" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN ai_display_name TEXT DEFAULT ''"
+            )
+        conn.execute(
+            """
+            UPDATE characters
+            SET ai_display_name = display_name
+            WHERE TRIM(COALESCE(ai_display_name, '')) = ''
+            """
+        )
+
         # Idempotent schema migration: reference_files table
         conn.execute(
             """

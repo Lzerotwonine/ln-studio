@@ -35,7 +35,9 @@ from app.services.continuity_service import (
     render_continuity_xml,
     run_map_phase,
     run_reduce_and_merge,
+    sync_characters_from_glossary,
 )
+from app.services.languages.base import normalize_term_key
 
 router = APIRouter(prefix="/api", tags=["continuity"])
 
@@ -280,6 +282,7 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
             series_id=int(r["series_id"]),
             canonical_name=str(r["canonical_name"]),
             display_name=str(r["display_name"]),
+            ai_display_name=str(r["ai_display_name"] or r["display_name"]),
             aliases=_parse_aliases(r["aliases_json"]),
             archetype=str(r["archetype"] or "NORMAL"),
             default_pair=str(r["default_pair"] or "Tôi-Cậu"),
@@ -304,6 +307,7 @@ def create_character(
 ) -> CharacterWithStateResponse:
     aliases_clean = [a.strip() for a in payload.aliases if a.strip()]
     aliases_json = json.dumps(aliases_clean, ensure_ascii=False)
+    disp = payload.display_name.strip()
 
     with db_session() as conn:
         if conn.execute("SELECT id FROM series WHERE id = ?", (series_id,)).fetchone() is None:
@@ -312,15 +316,16 @@ def create_character(
             cur = conn.execute(
                 """
                 INSERT INTO characters (
-                    series_id, canonical_name, display_name, aliases_json,
+                    series_id, canonical_name, display_name, ai_display_name, aliases_json,
                     archetype, default_pair, rtas_baseline
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     series_id,
                     payload.canonical_name.strip(),
-                    payload.display_name.strip(),
+                    disp,
+                    disp,
                     aliases_json,
                     payload.archetype.strip() or "NORMAL",
                     payload.default_pair.strip() or "Tôi-Cậu",
@@ -348,7 +353,8 @@ def create_character(
         id=char_id,
         series_id=series_id,
         canonical_name=payload.canonical_name.strip(),
-        display_name=payload.display_name.strip(),
+        display_name=disp,
+        ai_display_name=disp,
         aliases=aliases_clean,
         archetype=payload.archetype.strip() or "NORMAL",
         default_pair=payload.default_pair.strip() or "Tôi-Cậu",
@@ -385,6 +391,7 @@ def update_character(character_id: int, payload: CharacterUpdate) -> dict[str, A
         updates.append("rtas_baseline = ?")
         params.append(payload.rtas_baseline)
 
+    synced_glossary_count = 0
     with db_session() as conn:
         if conn.execute("SELECT id FROM characters WHERE id = ?", (character_id,)).fetchone() is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy nhân vật.")
@@ -396,16 +403,45 @@ def update_character(character_id: int, payload: CharacterUpdate) -> dict[str, A
                 raise HTTPException(status_code=409, detail="Tên gốc nhân vật bị trùng.")
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
 
+        if payload.sync_glossary and payload.display_name is not None and payload.display_name.strip():
+            new_disp = payload.display_name.strip()
+            canon_norm = normalize_term_key(str(row["canonical_name"] or "")).lower()
+            gl_rows = conn.execute(
+                "SELECT id, source_term, status FROM glossary_terms WHERE series_id = ?",
+                (int(row["series_id"]),),
+            ).fetchall()
+            for gr in gl_rows:
+                if normalize_term_key(str(gr["source_term"] or "")).lower() == canon_norm:
+                    next_status = "translated" if str(gr["status"]) == "new" else str(gr["status"])
+                    conn.execute(
+                        "UPDATE glossary_terms SET vi_term = ?, status = ? WHERE id = ?",
+                        (new_disp, next_status, int(gr["id"])),
+                    )
+                    synced_glossary_count += 1
+
     return {
         "id": int(row["id"]),
         "series_id": int(row["series_id"]),
         "canonical_name": row["canonical_name"],
         "display_name": row["display_name"],
+        "ai_display_name": str(row["ai_display_name"] or row["display_name"]),
         "aliases": _parse_aliases(row["aliases_json"]),
         "archetype": row["archetype"],
         "default_pair": row["default_pair"],
         "rtas_baseline": float(row["rtas_baseline"]),
+        "synced_glossary_count": synced_glossary_count,
     }
+
+
+@router.post(
+    "/series/{series_id}/characters/sync-from-glossary",
+    response_model=dict[str, int],
+)
+def sync_series_characters_from_glossary(series_id: int) -> dict[str, int]:
+    try:
+        return sync_characters_from_glossary(series_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
 
 
 @router.delete("/characters/{character_id}", status_code=status.HTTP_204_NO_CONTENT)

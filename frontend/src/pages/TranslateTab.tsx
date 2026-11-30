@@ -93,6 +93,19 @@ function composeStructuredPromptLocal(
   return parts.join('\n\n')
 }
 
+const TRANSLATE_SUBTAB_KEY = 'ln-studio-subtab:translate'
+
+function loadSavedTranslateChannel(): ExecutionChannel {
+  if (typeof window === 'undefined') return 'api'
+  try {
+    const raw = window.localStorage.getItem(TRANSLATE_SUBTAB_KEY)
+    if (raw === 'api' || raw === 'web') return raw
+  } catch {
+    // ignore
+  }
+  return 'api'
+}
+
 export function TranslateTab({
   selectedSeries,
   selectedVolume,
@@ -101,7 +114,17 @@ export function TranslateTab({
   runningJobs = [],
   onRefreshJobs,
 }: TranslateTabProps) {
-  const [execChannel, setExecChannel] = useState<ExecutionChannel>('api')
+  const [execChannel, setExecChannel] = useState<ExecutionChannel>(
+    loadSavedTranslateChannel,
+  )
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(TRANSLATE_SUBTAB_KEY, execChannel)
+    } catch {
+      // ignore
+    }
+  }, [execChannel])
   const [statusData, setStatusData] = useState<TranslateStatusResponse | null>(
     null,
   )

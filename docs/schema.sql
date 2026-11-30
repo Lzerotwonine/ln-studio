@@ -80,6 +80,7 @@ CREATE TABLE IF NOT EXISTS characters (
     series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     canonical_name TEXT NOT NULL,           -- Tên gốc (JP/ZH/KO)
     display_name TEXT NOT NULL,             -- Romaji / Tên tiếng Việt
+    ai_display_name TEXT DEFAULT '',        -- Tên gốc AI đề xuất để khôi phục
     aliases_json TEXT DEFAULT '[]',         -- JSON array các biệt danh ["ルディ", "泥沼のルーデウス"]
     archetype TEXT DEFAULT 'NORMAL',
     default_pair TEXT DEFAULT 'Tôi-Cậu',

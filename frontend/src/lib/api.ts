@@ -448,7 +448,7 @@ export async function updateGlossaryTerm(
       | 'term_type'
       | 'status'
     >
-  >,
+  > & { sync_character?: boolean },
 ): Promise<GlossaryTerm> {
   const { data } = await http.patch<GlossaryTerm>(
     `/api/glossary/${termId}`,
@@ -697,9 +697,32 @@ export async function updateCharacter(
     archetype?: string
     default_pair?: string
     rtas_baseline?: number
+    sync_glossary?: boolean
   },
-): Promise<void> {
-  await http.patch(`/api/characters/${characterId}`, payload)
+): Promise<{
+  id: number
+  series_id: number
+  canonical_name: string
+  display_name: string
+  ai_display_name: string
+  aliases: string[]
+  archetype: string
+  default_pair: string
+  rtas_baseline: number
+  synced_glossary_count?: number
+}> {
+  const { data } = await http.patch(`/api/characters/${characterId}`, payload)
+  return data
+}
+
+export async function syncCharactersFromGlossary(
+  seriesId: number,
+): Promise<{ updated: number; total_characters: number }> {
+  const { data } = await http.post<{
+    updated: number
+    total_characters: number
+  }>(`/api/series/${seriesId}/characters/sync-from-glossary`)
+  return data
 }
 
 export async function deleteCharacter(characterId: number): Promise<void> {

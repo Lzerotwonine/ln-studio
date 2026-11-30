@@ -23,7 +23,14 @@ import {
   Wand2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import { ActionMenu } from '../components/ActionMenu'
 import { GlossaryImportModal } from '../components/GlossaryImportModal'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
@@ -337,9 +344,36 @@ export function GlossaryTab({
     page,
   ])
 
+  const [pageInput, setPageInput] = useState<string>('1')
+  const savedTableScrollRef = useRef<number>(0)
+
+  useEffect(() => {
+    setPageInput(String(page))
+  }, [page])
+
   useEffect(() => {
     void loadGlossary()
   }, [loadGlossary])
+
+  // Restore saved table scroll position cleanly after any data/page/filter update (clamped to new scrollHeight)
+  useLayoutEffect(() => {
+    const el = tableContainerRef.current
+    if (!el || loading) return
+    const target = savedTableScrollRef.current
+    if (target <= 0) return
+    const apply = () => {
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      const clamped = Math.min(target, maxScroll)
+      el.scrollTop = clamped
+      savedTableScrollRef.current = clamped
+      if (terms.length > VIRTUAL_THRESHOLD) {
+        setScrollTop(clamped)
+      }
+    }
+    apply()
+    const rafId = window.requestAnimationFrame(apply)
+    return () => window.cancelAnimationFrame(rafId)
+  }, [terms, loading, pageSize, page])
 
   // Track viewport height of scroll container for Virtual List
   useEffect(() => {
@@ -632,15 +666,12 @@ export function GlossaryTab({
     setSubmittingTranslate(true)
     setErrorMsg(null)
     try {
-      const job = await translateNewGlossaryTerms(selectedSeries.id, {
+      await translateNewGlossaryTerms(selectedSeries.id, {
         volume_id: effectiveVolumeId,
         batch_size: 400,
         max_rounds: 3,
         model_override: modelOverride || null,
       })
-      notify(
-        `Đã khởi chạy nền “${job.title}”. Bạn có thể chuyển tab tự do, bảng sẽ tự làm mới khi xong.`,
-      )
       void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -656,7 +687,7 @@ export function GlossaryTab({
     setErrorMsg(null)
     try {
       const sel = buildBulkSelectionPayload()
-      const job = await translateSelectedGlossaryTerms(selectedSeries.id, {
+      await translateSelectedGlossaryTerms(selectedSeries.id, {
         term_ids: sel.term_ids,
         apply_to_filter: sel.apply_to_filter,
         filter: sel.filter,
@@ -665,9 +696,6 @@ export function GlossaryTab({
         max_rounds: 3,
         model_override: modelOverride || null,
       })
-      notify(
-        `Đã khởi chạy nền “${job.title}” cho ${effectiveSelectedCount.toLocaleString('vi-VN')} từ đã chọn.`,
-      )
       clearSelection()
       void onRefreshJobs?.()
     } catch (err) {
@@ -682,13 +710,7 @@ export function GlossaryTab({
     setSubmittingFixHv(true)
     setErrorMsg(null)
     try {
-      const job = await fixSeriesHanVietApi(
-        selectedSeries.id,
-        modelOverride || null,
-      )
-      notify(
-        `Đã khởi chạy nền “${job.title}” — tự viết hoa chữ cái đầu và sửa mọi ô Hán-Việt dính chữ Hán/Hanja.`,
-      )
+      await fixSeriesHanVietApi(selectedSeries.id, modelOverride || null)
       void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -716,13 +738,26 @@ export function GlossaryTab({
     ).some((k) => patch[k] !== term[k])
     if (!changed) return
 
+    let syncChar = false
+    if (patch.vi_term !== undefined) {
+      try {
+        const pref = window.localStorage.getItem('ln-studio-char-glossary-sync')
+        syncChar = pref === null ? true : pref === '1'
+      } catch {
+        syncChar = true
+      }
+    }
+
     setSavingTermId(term.id)
     setErrorMsg(null)
     setTerms((prev) =>
       prev.map((item) => (item.id === term.id ? { ...item, ...patch } : item)),
     )
     try {
-      const updated = await updateGlossaryTerm(term.id, patch)
+      const updated = await updateGlossaryTerm(
+        term.id,
+        syncChar ? { ...patch, sync_character: true } : patch,
+      )
       setTerms((prev) =>
         prev.map((item) =>
           item.id === updated.id
@@ -1316,8 +1351,10 @@ export function GlossaryTab({
         <div
           ref={tableContainerRef}
           onScroll={(e) => {
+            const top = e.currentTarget.scrollTop
+            savedTableScrollRef.current = top
             if (isVirtualized) {
-              setScrollTop(e.currentTarget.scrollTop)
+              setScrollTop(top)
             }
           }}
           className="overflow-x-auto max-h-[62vh] overflow-y-auto"
@@ -1333,6 +1370,9 @@ export function GlossaryTab({
                     onChange={handleToggleSelectPage}
                     className="rounded border-slate-300 text-indigo-600 cursor-pointer"
                   />
+                </th>
+                <th className="w-12 px-2 py-2.5 text-center font-semibold">
+                  #
                 </th>
                 <th className="px-3 py-2.5 font-semibold min-w-[155px]">
                   <button
@@ -1400,11 +1440,15 @@ export function GlossaryTab({
                 <th className="w-9 px-2 py-2.5 text-center" />
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-              {loading ? (
+            <tbody
+              className={`divide-y divide-slate-100 dark:divide-zinc-800/80 transition-opacity ${
+                loading && terms.length > 0 ? 'opacity-65' : ''
+              }`}
+            >
+              {loading && terms.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={11}
+                    colSpan={12}
                     className="p-10 text-center text-sm text-slate-400"
                   >
                     Đang tải bảng thuật ngữ...
@@ -1413,23 +1457,25 @@ export function GlossaryTab({
               ) : terms.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={11}
+                    colSpan={12}
                     className="p-12 text-center text-sm text-slate-500 dark:text-zinc-400"
                   >
                     {effectiveVolumeId
-                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm "Đếm từ cho Tập này" hoặc chuyển sang "Toàn Series".'
-                      : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm "Đếm từ cho Tập này" hoặc "Import TSV / CSV từ Excel".'}
+                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ cho Tập này” hoặc chuyển sang “Toàn Series”.'
+                      : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ cho Tập này” hoặc “Nhập tệp TSV / CSV”.'}
                   </td>
                 </tr>
               ) : (
                 <>
                   {topSpacerHeight > 0 && (
                     <tr aria-hidden="true">
-                      <td colSpan={11} style={{ height: `${topSpacerHeight}px`, padding: 0 }} />
+                      <td colSpan={12} style={{ height: `${topSpacerHeight}px`, padding: 0 }} />
                     </tr>
                   )}
                   {visibleSlice.map((term, localIdx) => {
                     const rowIdx = startIdx + localIdx
+                    const globalIndex =
+                      (pageSize > 0 ? (page - 1) * pageSize : 0) + rowIdx + 1
                     const checked = isRowSelected(term.id)
                     const freqValue =
                       effectiveVolumeId !== null && term.volume_freq !== null
@@ -1459,6 +1505,10 @@ export function GlossaryTab({
                             }
                             className="rounded border-slate-300 text-indigo-600 cursor-pointer"
                           />
+                        </td>
+
+                        <td className="px-2 py-1.5 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                          #{globalIndex}
                         </td>
 
                         <td className="group/src px-3 py-1.5 font-semibold text-sm text-slate-900 dark:text-zinc-100">
@@ -1620,7 +1670,7 @@ export function GlossaryTab({
                   {bottomSpacerHeight > 0 && (
                     <tr aria-hidden="true">
                       <td
-                        colSpan={11}
+                        colSpan={12}
                         style={{ height: `${bottomSpacerHeight}px`, padding: 0 }}
                       />
                     </tr>
@@ -1678,7 +1728,20 @@ export function GlossaryTab({
             </div>
 
             {pageSize > 0 && (
-              <div className="inline-flex items-center gap-1">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault()
+                  const parsed = Math.floor(Number(pageInput))
+                  if (Number.isFinite(parsed)) {
+                    const target = Math.max(1, Math.min(totalPages, parsed))
+                    setPage(target)
+                    setPageInput(String(target))
+                  } else {
+                    setPageInput(String(page))
+                  }
+                }}
+                className="inline-flex items-center gap-1"
+              >
                 <button
                   type="button"
                   disabled={page <= 1}
@@ -1688,9 +1751,27 @@ export function GlossaryTab({
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-                <span className="px-2 font-mono font-semibold text-slate-800 dark:text-zinc-200">
-                  Trang {page} / {totalPages}
+                <span className="pl-1 text-slate-600 dark:text-zinc-400">
+                  Trang
                 </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={totalPages}
+                  aria-label="Nhập số trang"
+                  value={pageInput}
+                  onChange={(e) => setPageInput(e.target.value)}
+                  className="w-14 px-1.5 py-1 text-center font-mono font-semibold text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100"
+                />
+                <span className="pr-1 font-mono font-semibold text-slate-700 dark:text-zinc-300">
+                  / {totalPages}
+                </span>
+                <button
+                  type="submit"
+                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold text-xs cursor-pointer"
+                >
+                  Đi
+                </button>
                 <button
                   type="button"
                   disabled={page >= totalPages}
@@ -1700,7 +1781,7 @@ export function GlossaryTab({
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
-              </div>
+              </form>
             )}
           </div>
         </div>

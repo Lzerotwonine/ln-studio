@@ -482,6 +482,95 @@ export function App() {
     ? (proofreadChapterByVolume[String(selectedVolume.id)] ?? null)
     : null
 
+  // Persist & restore outer <main> scroll position per tab (survives tab switches and F5 reloads)
+  const mainScrollRef = useRef<HTMLElement | null>(null)
+  const restoringScrollRef = useRef(false)
+
+  useEffect(() => {
+    const el = mainScrollRef.current
+    if (!el) return
+
+    const storageKey = `ln-studio-scroll:${activeSection}`
+    let saved = 0
+    try {
+      const raw = window.localStorage.getItem(storageKey)
+      const parsed = raw ? Number(raw) : 0
+      if (Number.isFinite(parsed) && parsed > 0) saved = parsed
+    } catch {
+      saved = 0
+    }
+
+    let cancelled = false
+    let rafSave = 0
+    let stopTimer = 0
+    let mo: MutationObserver | null = null
+    let ro: ResizeObserver | null = null
+
+    const stopRestoring = () => {
+      restoringScrollRef.current = false
+      if (stopTimer) window.clearTimeout(stopTimer)
+      mo?.disconnect()
+      ro?.disconnect()
+    }
+
+    const applySavedScroll = () => {
+      if (cancelled || !restoringScrollRef.current) return
+      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+      if (maxScroll >= saved) {
+        el.scrollTop = saved
+        stopRestoring()
+      } else if (maxScroll > 0) {
+        el.scrollTop = maxScroll
+      }
+    }
+
+    if (saved > 0) {
+      restoringScrollRef.current = true
+      applySavedScroll()
+      window.requestAnimationFrame(applySavedScroll)
+      mo = new MutationObserver(applySavedScroll)
+      mo.observe(el, { childList: true, subtree: true })
+      ro = new ResizeObserver(applySavedScroll)
+      ro.observe(el)
+      if (el.firstElementChild) ro.observe(el.firstElementChild)
+      stopTimer = window.setTimeout(stopRestoring, 1500)
+    } else {
+      restoringScrollRef.current = false
+      el.scrollTop = 0
+    }
+
+    const onUserInteract = () => {
+      if (restoringScrollRef.current) stopRestoring()
+    }
+
+    const onScroll = () => {
+      if (restoringScrollRef.current) return
+      if (rafSave) window.cancelAnimationFrame(rafSave)
+      rafSave = window.requestAnimationFrame(() => {
+        try {
+          window.localStorage.setItem(storageKey, String(Math.round(el.scrollTop)))
+        } catch {
+          // ignore
+        }
+      })
+    }
+
+    el.addEventListener('scroll', onScroll, { passive: true })
+    el.addEventListener('wheel', onUserInteract, { passive: true })
+    el.addEventListener('touchstart', onUserInteract, { passive: true })
+    el.addEventListener('pointerdown', onUserInteract, { passive: true })
+
+    return () => {
+      cancelled = true
+      stopRestoring()
+      if (rafSave) window.cancelAnimationFrame(rafSave)
+      el.removeEventListener('scroll', onScroll)
+      el.removeEventListener('wheel', onUserInteract)
+      el.removeEventListener('touchstart', onUserInteract)
+      el.removeEventListener('pointerdown', onUserInteract)
+    }
+  }, [activeSection])
+
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
       <Sidebar
@@ -509,7 +598,10 @@ export function App() {
           onNavigateToJob={handleNavigateToJob}
         />
 
-        <main className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+        <main
+          ref={mainScrollRef}
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+        >
           {activeSection === 'dashboard' && (
             <DashboardPage
               seriesList={seriesList}

@@ -30,12 +30,96 @@ _NAME_PART_SPLIT_RE = re.compile(r"[・·•\s　/]+")
 _ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+# ---------- Archetype & RTAS Rubrics (2 Compact Branches, ~350-400 tokens) ----------
+
+LN_VN_ARCHETYPES: tuple[str, ...] = (
+    "NORMAL",
+    "OJOU",
+    "GYARU",
+    "DELINQ",
+    "KANSAI",
+    "SAMURAI",
+    "CHUUNI",
+    "KUUDERE",
+    "ONEE",
+    "BOKUKKO",
+    "LOLIBABA",
+)
+
+UNIVERSAL_ARCHETYPES: tuple[str, ...] = (
+    "NORMAL",
+    "PRAGMATIC",
+    "MENTOR",
+    "ELDER",
+    "ANTAGONIST",
+    "NOBLE",
+    "MERCHANT",
+    "WARRIOR",
+    "DELINQ",
+    "KUUDERE",
+    "TSUNDERE",
+    "ONEE",
+    "GYARU",
+    "CHUUNI",
+)
+
+ALL_VALID_ARCHETYPES: frozenset[str] = (
+    frozenset(LN_VN_ARCHETYPES) | frozenset(UNIVERSAL_ARCHETYPES) | frozenset({"VILLAIN"})
+)
+
+
+def _clamp_rtas(val: Any, default: float = 3.5) -> float:
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return default
+    return round(max(1.0, min(5.0, f)), 2)
+
+
+def _normalize_archetype(val: Any, translation_mode: str = "hybrid") -> str:
+    raw = str(val or "").strip().upper()
+    if raw in ALL_VALID_ARCHETYPES:
+        return raw
+    if raw == "VILLAIN":
+        return "ANTAGONIST" if translation_mode != "ln_vn" else "DELINQ"
+    return "NORMAL"
+
+
+def _build_scoring_rubric(translation_mode: str) -> str:
+    """Return a compact (~350-400 token) Archetype & RTAS rubric tailored to translation_mode."""
+    mode = (translation_mode or "hybrid").strip().lower()
+    if mode == "ln_vn":
+        return (
+            "QUY CHUẨN PHÂN LOẠI ARCHETYPE & CHẤM ĐIỂM RTAS (CHUẨN LN-VN):\n"
+            "- Danh sách 11 Archetype chuẩn: NORMAL (Bình thường/Trung tính), OJOU (Tiểu thư/Quý tộc), "
+            "GYARU (Sành điệu/Phóng khoáng), DELINQ (Ngổ ngáo/Bất hảo), KANSAI (Chất phác/Thẳng thắn kiểu vùng miền), "
+            "SAMURAI (Cổ phong/Kiếm sĩ/Trang nghiêm), CHUUNI (Ảo tưởng sức mạnh/Hoa mỹ), KUUDERE (Lạnh lùng/Ít nói), "
+            "ONEE (Chị đại/Dịu dàng trưởng thành), BOKUKKO (Nữ tính cách mạnh mẽ xưng boku), LOLIBABA (Ngoại hình nhỏ tuổi nhưng tâm hồn cổ xưa).\n"
+            "- Thang điểm RTAS (1.0–5.0): 1.0–1.5 Thù địch/Đối đầu; 1.6–2.5 Xa cách/Khách sáo/Đề phòng; "
+            "2.6–3.4 Trung lập/Xã giao; 3.5–4.2 Thân thiện/Hợp tác/Tin cậy; 4.3–5.0 Gia đình ruột thịt/Tri kỷ/Yêu thương sâu sắc.\n"
+            "- CẤM gán đồng loạt NORMAL hoặc 3.5 cho tất cả; BẮT BUỘC phân hóa rõ theo hành động, vai vế và lời thoại thực tế."
+        )
+    return (
+        "QUY CHUẨN PHÂN LOẠI TÍNH CÁCH (ARCHETYPE) & ĐỘ GẮN KẾT (RTAS) PHỔ QUÁT:\n"
+        "- Chọn 1 mã Archetype sát nhất với từng nhân vật: NORMAL (Bình thường), PRAGMATIC (Thực dụng/Lì lợm/Chịu khó), "
+        "MENTOR (Huấn luyện viên/Sư phụ/Chỉ dẫn), ELDER (Trưởng bối/Ông bà/Cha mẹ), ANTAGONIST (Phản diện/Đe dọa/Đối thủ), "
+        "NOBLE (Quý tộc/Quyền thế/Lãnh chúa), MERCHANT (Thương nhân/Tính toán/Mặc cả), WARRIOR (Chiến binh/Hiệp sĩ/Cổ trang), "
+        "DELINQ (Ngổ ngáo/Côn đồ), KUUDERE (Lạnh lùng/Ít nói), TSUNDERE (Ngoài lạnh trong nóng), ONEE (Chị cả/Đàn chị ấm áp), "
+        "GYARU (Năng động/Phóng khoáng), CHUUNI (Kịch tính/Tự phụ).\n"
+        "- Thang điểm RTAS / Độ gắn kết (1.0–5.0): 1.0–1.5 Thù địch/Đối đầu/Đe dọa; 1.6–2.5 Xa cách/Khách sáo/Đề phòng; "
+        "2.6–3.4 Trung lập/Xã giao/Giao dịch; 3.5–4.2 Thân thiện/Hợp tác/Tôn trọng; 4.3–5.0 Gia đình ruột thịt/Tri kỷ/Gắn bó sâu sắc.\n"
+        "- CẤM gán đồng loạt NORMAL hoặc 3.5 cho mọi nhân vật/quan hệ; BẮT BUỘC phân hóa rõ ràng dựa trên hành động, vai vế và lời thoại thực tế."
+    )
+
+
 # ---------- Gemini Structured Response Schemas ----------
 
 class MapCharacterEntry(BaseModel):
     name: str
     display_name: str = ""
     aliases: list[str] = Field(default_factory=list)
+    personality_note: str = ""
+    archetype_hint: str = ""
 
 
 class DialogueInteractionEntry(BaseModel):
@@ -46,6 +130,7 @@ class DialogueInteractionEntry(BaseModel):
     suggested_pair_vi: str = ""
     emotion_note: str = ""
     evidence_quote: str = ""
+    rtas_score: float = 3.5
 
 
 class ChapterMapSchema(BaseModel):
@@ -62,37 +147,61 @@ class SubArcStateEntry(BaseModel):
     notes: str = ""
 
 
+class CharacterProfileEntry(BaseModel):
+    canonical_name: str
+    archetype: str = "NORMAL"
+    default_pair: str = ""
+    rtas_baseline: float = 3.5
+
+
+class RelationshipScoreEntry(BaseModel):
+    source: str
+    target: str
+    rtas_score: float = 3.5
+    notes: str = ""
+
+
 class VolumeReduceSchema(BaseModel):
     volume_summary: str = ""
     rtas_current_avg: float = 3.5
     rtas_drift: str = ""
     sub_arc_states: list[SubArcStateEntry] = Field(default_factory=list)
+    character_profiles: list[CharacterProfileEntry] = Field(default_factory=list)
+    relationship_scores: list[RelationshipScoreEntry] = Field(default_factory=list)
 
 
-_MAP_SYSTEM_PROMPT = """Bạn là chuyên gia phân tích cốt truyện và xưng hô Light Novel / Web Novel.
+_MAP_SYSTEM_PROMPT = """Bạn là chuyên gia phân tích cốt truyện, tính cách nhân vật và xưng hô Light Novel / Web Novel.
 Nhiệm vụ: Đọc chương truyện gốc và trích xuất JSON chính xác theo schema yêu cầu.
 
 QUY TẮC BẮT BUỘC:
 1. `main_events`: 3–8 sự kiện chính theo đúng trình tự thời gian, viết ngắn gọn bằng tiếng Việt.
-2. `characters_actual`: danh sách nhân vật trực tiếp có mặt/hành động/thoại trong chương (gồm `name` tên gốc trong raw, `display_name` tên Romaji/Việt, `aliases` biệt danh xuất hiện trong chương).
+2. `characters_actual`: danh sách nhân vật trực tiếp có mặt/hành động/thoại trong chương:
+   - `name`: tên gốc trong raw
+   - `display_name`: tên Romaji/Việt
+   - `aliases`: biệt danh xuất hiện trong chương
+   - `personality_note`: nhận xét ngắn về tính cách, vai vế hoặc thái độ thể hiện trong chương
+   - `archetype_hint`: 1 mã Archetype sát nhất theo quy chuẩn (KHÔNG gán đồng loạt NORMAL)
 3. `characters_mentioned`: nhân vật chỉ được nhắc tên gián tiếp, không xuất hiện trực tiếp trong cảnh.
 4. `dialogue_interactions`: trích xuất MỌI cặp tương tác hội thoại trực tiếp giữa 2 nhân vật cụ thể trong chương:
    - `speaker`: tên người nói (khớp với tên trong `characters_actual`)
    - `listener`: tên người nghe (khớp với tên trong `characters_actual`)
    - `self_pronoun_raw`: đại từ tự xưng trong bản gốc (VD: 俺, 私, 僕, わし, 我, 나...)
    - `address_raw`: cách gọi đối phương trong bản gốc (VD: お前, 貴様, ルディ, 師匠, 선배...)
-   - `suggested_pair_vi`: gợi ý cặp xưng hô tiếng Việt dạng "Tự xưng-Gọi đối phương" (VD: "Anh-Em", "Em-Anh", "Tôi-Cậu", "Ta-Nhóc", "Con-Cha", "Em-Sư phụ")
+   - `suggested_pair_vi`: gợi ý cặp xưng hô tiếng Việt dạng "Tự xưng-Gọi đối phương"
    - `emotion_note`: sắc thái quan hệ/cảm xúc ngắn gọn
-   - `evidence_quote`: trích nguyên văn 1 câu thoại ngắn tiêu biểu từ văn bản gốc chứng minh cách xưng hô đó.
+   - `evidence_quote`: trích nguyên văn 1 câu thoại ngắn tiêu biểu từ văn bản gốc
+   - `rtas_score`: điểm gắn kết & thái độ thực tế từ 1.0 đến 5.0 theo thang quy chuẩn (KHÔNG để mặc định 3.5 hàng loạt).
 5. Trả về đúng JSON hợp lệ, không thêm lời giải thích ngoài JSON."""
 
 
 _REDUCE_SYSTEM_PROMPT = """Bạn là biên tập viên tổng hợp Continuity Pack cho Light Novel / Web Novel tiếng Việt.
-Dựa trên tóm tắt sự kiện các chương và danh sách nhân vật của tập, hãy trả về JSON ngắn gọn gồm:
+Dựa trên tóm tắt sự kiện các chương, ghi chú tính cách nhân vật và các cặp tương tác của tập, hãy trả về JSON gồm:
 - `volume_summary`: đoạn tóm tắt mạch truyện chính của cả tập bằng tiếng Việt (5–10 câu, súc tích, chính xác).
-- `rtas_current_avg`: điểm trung bình mức độ gắn kết/sắc thái cảm xúc của tập (số thực từ 1.0 đến 5.0).
-- `rtas_drift`: nhận xét ngắn về xu hướng biến động cảm xúc/quan hệ so với nền (VD: "Positive - ..." hoặc "Tense - ...").
-- `sub_arc_states`: danh sách trạng thái phát triển tâm lý/arc (`character_name`, `subarc`, `current_state`, `notes`) cho các nhân vật quan trọng có chuyển biến trong tập.
+- `rtas_current_avg`: điểm trung bình mức độ gắn kết/sắc thái cảm xúc của tập (1.0–5.0).
+- `rtas_drift`: nhận xét ngắn về xu hướng biến động cảm xúc/quan hệ so với nền.
+- `sub_arc_states`: trạng thái phát triển tâm lý/arc (`character_name`, `subarc`, `current_state`, `notes`) cho các nhân vật có chuyển biến trong tập.
+- `character_profiles`: hồ sơ tổng hợp cho từng nhân vật quan trọng (`canonical_name`, `archetype`, `default_pair`, `rtas_baseline`) phân hóa rõ theo quy chuẩn.
+- `relationship_scores`: điểm gắn kết thực tế (`source`, `target`, `rtas_score`, `notes`) cho các cặp tương tác trong tập (phân hóa thực tế 1.0–5.0, KHÔNG gán đồng loạt 3.5).
 
 TUYỆT ĐỐI KHÔNG xuất XML và KHÔNG liệt kê Glossary."""
 
@@ -140,7 +249,15 @@ def _coerce_map_result(raw_dict: dict[str, Any]) -> ChapterMapSchema:
                     aliases = [str(a).strip() for a in raw_aliases if str(a).strip()]
                 else:
                     aliases = []
-                out.append({"name": name, "display_name": display, "aliases": aliases})
+                out.append(
+                    {
+                        "name": name,
+                        "display_name": display,
+                        "aliases": aliases,
+                        "personality_note": str(item.get("personality_note") or "").strip(),
+                        "archetype_hint": str(item.get("archetype_hint") or "").strip().upper(),
+                    }
+                )
         return out
 
     interactions: list[dict[str, Any]] = []
@@ -162,6 +279,7 @@ def _coerce_map_result(raw_dict: dict[str, Any]) -> ChapterMapSchema:
                     "suggested_pair_vi": str(item.get("suggested_pair_vi") or "").strip(),
                     "emotion_note": str(item.get("emotion_note") or "").strip(),
                     "evidence_quote": str(item.get("evidence_quote") or "").strip(),
+                    "rtas_score": _clamp_rtas(item.get("rtas_score"), 3.5),
                 }
             )
 
@@ -345,15 +463,8 @@ def run_map_phase(
             f"Nội dung chương gốc:\n{ch['raw_text']}"
         )
 
-        map_system = _MAP_SYSTEM_PROMPT
-        if str(vol_row["translation_mode"] or "") == "ln_vn":
-            from app.services.reference_service import load_active_reference_block
-
-            summary_ref_block, _ = load_active_reference_block(
-                phase="summary", db_path=db_path
-            )
-            if summary_ref_block:
-                map_system = f"{map_system}\n\n{summary_ref_block}"
+        translation_mode = str(vol_row["translation_mode"] or "hybrid")
+        map_system = f"{_MAP_SYSTEM_PROMPT}\n\n{_build_scoring_rubric(translation_mode)}"
 
         resp = active_pool.generate_content(
             prompt,
@@ -467,19 +578,20 @@ def run_reduce_and_merge(
                 "Chưa có chương nào có dữ liệu MAP PHASE (summary_json). Hãy chạy MAP PHASE trước."
             )
 
-        # Load approved glossary for character reconciliation
+        # Load glossary for character reconciliation (prefer 'approved', then 'translated')
         glossary_rows = conn.execute(
             """
-            SELECT source_term, normalized_key, vi_term, reading, term_type
+            SELECT source_term, normalized_key, vi_term, reading, term_type, status
             FROM glossary_terms
-            WHERE series_id = ? AND status = 'approved'
+            WHERE series_id = ? AND status IN ('approved', 'translated')
+            ORDER BY CASE status WHEN 'approved' THEN 0 ELSE 1 END, total_freq DESC
             """,
             (series_id,),
         ).fetchall()
         glossary_by_key: dict[str, dict[str, Any]] = {}
         for g in glossary_rows:
             k_src = _norm_key(g["source_term"])
-            glossary_by_key[k_src] = dict(g)
+            glossary_by_key.setdefault(k_src, dict(g))
             if (g["vi_term"] or "").strip():
                 glossary_by_key.setdefault(_norm_key(g["vi_term"]), dict(g))
 
@@ -497,6 +609,7 @@ def run_reduce_and_merge(
             for cand in [
                 char_dict["canonical_name"],
                 char_dict["display_name"],
+                char_dict.get("ai_display_name", ""),
                 *_load_existing_aliases(char_dict.get("aliases_json")),
             ]:
                 nk = _norm_key(cand)
@@ -521,7 +634,7 @@ def run_reduce_and_merge(
                     matched_id = name_to_char_id[nk]
                     break
 
-            # Cross-check with approved glossary_terms
+            # Cross-check with glossary_terms (approved first, then translated)
             gl_match = None
             for cand in candidates:
                 nk = _norm_key(cand)
@@ -537,12 +650,34 @@ def run_reduce_and_merge(
                     {c["canonical_name"], c["display_name"]},
                 )
                 new_aliases_json = json.dumps(new_aliases, ensure_ascii=False)
+                char_updates: list[str] = []
+                char_params: list[Any] = []
                 if new_aliases_json != c["aliases_json"]:
-                    conn.execute(
-                        "UPDATE characters SET aliases_json = ? WHERE id = ?",
-                        (new_aliases_json, matched_id),
-                    )
+                    char_updates.append("aliases_json = ?")
+                    char_params.append(new_aliases_json)
                     c["aliases_json"] = new_aliases_json
+                # Populate ai_display_name if missing
+                if not str(c.get("ai_display_name") or "").strip():
+                    inferred_ai = display_hint.strip() or c["display_name"]
+                    char_updates.append("ai_display_name = ?")
+                    char_params.append(inferred_ai)
+                    c["ai_display_name"] = inferred_ai
+                # If display_name is still untouched (equals ai_display_name) and glossary has a vi_term, sync display_name
+                gl_vi = str(gl_match["vi_term"]).strip() if gl_match and (gl_match.get("vi_term") or "").strip() else ""
+                if (
+                    gl_vi
+                    and c["display_name"] == str(c.get("ai_display_name") or "")
+                    and c["display_name"] != gl_vi
+                ):
+                    char_updates.append("display_name = ?")
+                    char_params.append(gl_vi)
+                    c["display_name"] = gl_vi
+                if char_updates:
+                    char_params.append(matched_id)
+                    conn.execute(
+                        f"UPDATE characters SET {', '.join(char_updates)} WHERE id = ?",
+                        char_params,
+                    )
                     _register_char_in_index(c)
                 return matched_id
 
@@ -551,13 +686,8 @@ def run_reduce_and_merge(
                 if gl_match and (gl_match.get("term_type") == "Character")
                 else raw_name.strip()
             )
-            display = (
+            ai_display = (
                 display_hint.strip()
-                or (
-                    str(gl_match["vi_term"]).strip()
-                    if gl_match and (gl_match.get("vi_term") or "").strip()
-                    else ""
-                )
                 or (
                     str(gl_match["reading"]).strip()
                     if gl_match and (gl_match.get("reading") or "").strip()
@@ -565,22 +695,28 @@ def run_reduce_and_merge(
                 )
                 or canonical
             )
+            gl_vi = (
+                str(gl_match["vi_term"]).strip()
+                if gl_match and (gl_match.get("vi_term") or "").strip()
+                else ""
+            )
+            display = gl_vi or ai_display
             aliases = _merge_aliases(
                 [],
                 [raw_name, display_hint, *extra_aliases],
-                {canonical, display},
+                {canonical, display, ai_display},
             )
             aliases_json = json.dumps(aliases, ensure_ascii=False)
 
             cur = conn.execute(
                 """
                 INSERT INTO characters (
-                    series_id, canonical_name, display_name, aliases_json,
+                    series_id, canonical_name, display_name, ai_display_name, aliases_json,
                     archetype, default_pair, rtas_baseline
                 )
-                VALUES (?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5)
+                VALUES (?, ?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5)
                 """,
-                (series_id, canonical, display, aliases_json),
+                (series_id, canonical, display, ai_display, aliases_json),
             )
             new_id = int(cur.lastrowid)
             new_dict = {
@@ -588,6 +724,7 @@ def run_reduce_and_merge(
                 "series_id": series_id,
                 "canonical_name": canonical,
                 "display_name": display,
+                "ai_display_name": ai_display,
                 "aliases_json": aliases_json,
                 "archetype": "NORMAL",
                 "default_pair": "Tôi-Cậu",
@@ -601,6 +738,8 @@ def run_reduce_and_merge(
         mentioned_char_ids: set[int] = set()
         chapter_events_for_ai: list[str] = []
         all_interactions: list[DialogueInteractionEntry] = []
+        char_map_notes: dict[int, list[str]] = defaultdict(list)
+        char_arch_hints: dict[int, list[str]] = defaultdict(list)
 
         for ch in chapter_rows:
             try:
@@ -617,12 +756,30 @@ def run_reduce_and_merge(
             for c_entry in parsed.characters_actual:
                 cid = _upsert_character(c_entry.name, c_entry.display_name, c_entry.aliases)
                 actual_char_ids.add(cid)
+                if c_entry.personality_note:
+                    char_map_notes[cid].append(c_entry.personality_note)
+                if c_entry.archetype_hint and c_entry.archetype_hint in ALL_VALID_ARCHETYPES:
+                    char_arch_hints[cid].append(c_entry.archetype_hint)
 
             for c_entry in parsed.characters_mentioned:
                 cid = _upsert_character(c_entry.name, c_entry.display_name, c_entry.aliases)
                 mentioned_char_ids.add(cid)
 
             all_interactions.extend(parsed.dialogue_interactions)
+
+        # Apply non-NORMAL MAP archetype hints to untouched NORMAL characters as baseline before REDUCE
+        translation_mode = str(vol_row["translation_mode"] or "hybrid")
+        for cid, hints in char_arch_hints.items():
+            non_normal = [h for h in hints if h != "NORMAL"]
+            if non_normal and cid in chars_by_id and str(chars_by_id[cid].get("archetype") or "NORMAL") == "NORMAL":
+                top_hint = max(set(non_normal), key=non_normal.count)
+                norm_arch = _normalize_archetype(top_hint, translation_mode)
+                if norm_arch != "NORMAL":
+                    conn.execute(
+                        "UPDATE characters SET archetype = ? WHERE id = ?",
+                        (norm_arch, cid),
+                    )
+                    chars_by_id[cid]["archetype"] = norm_arch
 
         # Upsert volume_character_states (ACTUAL takes precedence over MENTIONED)
         for cid in actual_char_ids:
@@ -649,6 +806,7 @@ def run_reduce_and_merge(
         relationships_updated = 0
         locked_preserved = 0
         active_pairs_in_vol: set[tuple[int, int]] = set()
+        pair_rtas_samples: dict[tuple[int, int], list[float]] = defaultdict(list)
 
         for inter in all_interactions:
             src_id = _upsert_character(inter.speaker)
@@ -670,6 +828,8 @@ def run_reduce_and_merge(
                     )
 
             active_pairs_in_vol.add((src_id, tgt_id))
+            inter_rtas = _clamp_rtas(inter.rtas_score, 3.5)
+            pair_rtas_samples[(src_id, tgt_id)].append(inter_rtas)
 
             raw_hint = ""
             if inter.self_pronoun_raw or inter.address_raw:
@@ -705,6 +865,9 @@ def run_reduce_and_merge(
                 ) and note_combined:
                     updates.append("notes = ?")
                     params.append(note_combined)
+                if abs(float(existing_rel["rtas_score"] or 3.5) - 3.5) < 0.01 and abs(inter_rtas - 3.5) >= 0.05:
+                    updates.append("rtas_score = ?")
+                    params.append(inter_rtas)
                 params.append(int(existing_rel["id"]))
                 conn.execute(
                     f"UPDATE relationships SET {', '.join(updates)} WHERE id = ?",
@@ -719,13 +882,14 @@ def run_reduce_and_merge(
                         pair_pronoun, rtas_score, notes, evidence_quote,
                         needs_review, is_locked, last_updated_vol
                     )
-                    VALUES (?, ?, ?, ?, 3.5, ?, ?, 1, 0, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
                     """,
                     (
                         series_id,
                         src_id,
                         tgt_id,
                         inter.suggested_pair_vi,
+                        inter_rtas,
                         note_combined,
                         inter.evidence_quote,
                         volume_number,
@@ -734,8 +898,6 @@ def run_reduce_and_merge(
                 relationships_added += 1
 
         # Automatic Symmetry Check:
-        # If A -> B exists and both A & B are ACTUAL in this volume, but B -> A does not exist yet,
-        # create a draft B -> A with needs_review=1 and "Thiếu chiều ngược" warning.
         all_series_rels = conn.execute(
             "SELECT * FROM relationships WHERE series_id = ?",
             (series_id,),
@@ -779,37 +941,66 @@ def run_reduce_and_merge(
                 existing_pair_set.add((b, a))
                 missing_reverse_created += 1
 
-        # Prepare compact input for the single AI REDUCE call
-        actual_names = [
-            f"{chars_by_id[cid]['display_name']} ({chars_by_id[cid]['canonical_name']})"
-            for cid in sorted(actual_char_ids)
-            if cid in chars_by_id
-        ]
+        # Prepare compact input for the single AI REDUCE call (with MAP personality hints & pair interactions)
+        actual_char_lines: list[str] = []
+        for cid in sorted(actual_char_ids):
+            if cid not in chars_by_id:
+                continue
+            c_info = chars_by_id[cid]
+            notes_sample = "; ".join(char_map_notes.get(cid, [])[:3])
+            hints_sample = ", ".join(sorted(set(char_arch_hints.get(cid, []))))
+            extra = ""
+            if hints_sample:
+                extra += f" | Gợi ý: {hints_sample}"
+            if notes_sample:
+                extra += f" | Ghi chú: {notes_sample}"
+            actual_char_lines.append(
+                f"- {c_info['canonical_name']} ({c_info['display_name']}){extra}"
+            )
 
-    # Step C: Single compact AI request for volume_summary, rtas_analytics, sub_arc_state
+        active_rel_lines: list[str] = []
+        for src_id, tgt_id in sorted(active_pairs_in_vol):
+            if src_id in chars_by_id and tgt_id in chars_by_id:
+                samples = pair_rtas_samples.get((src_id, tgt_id), [3.5])
+                avg_s = sum(samples) / len(samples)
+                active_rel_lines.append(
+                    f"- {chars_by_id[src_id]['canonical_name']} ({chars_by_id[src_id]['display_name']}) -> "
+                    f"{chars_by_id[tgt_id]['canonical_name']} ({chars_by_id[tgt_id]['display_name']}) [MAP RTAS≈{avg_s:.1f}]"
+                )
+
+    # Step C: Single compact AI request for volume_summary, character_profiles, relationship_scores, sub_arc_state
     ai_used_slot: str | None = None
     volume_summary = ""
     rtas_current_avg = float(vol_row["rtas_baseline"] or 3.0)
     rtas_drift = ""
     sub_arc_updated = 0
+    profiles_updated = 0
+    rel_scores_updated = 0
+
+    def _resolve_char_id_fuzzy(raw_label: str) -> int | None:
+        nk = _norm_key(raw_label)
+        if not nk:
+            return None
+        cid = name_to_char_id.get(nk)
+        if cid is not None:
+            return cid
+        for cand_id, c_info in chars_by_id.items():
+            if nk in _norm_key(c_info["display_name"]) or nk in _norm_key(c_info["canonical_name"]):
+                return cand_id
+        return None
 
     if not skip_ai_summary:
         reduce_prompt = (
             f"Bộ truyện: {series_title} — Tập {volume_number}: {vol_row['title']}\n"
             f"RTAS nền đầu tập: {vol_row['rtas_baseline']}\n\n"
-            f"Nhân vật xuất hiện chính (ACTUAL): {', '.join(actual_names[:40])}\n\n"
-            f"Diễn biến chính theo từng chương:\n"
+            f"Nhân vật xuất hiện chính (ACTUAL):\n"
+            + ("\n".join(actual_char_lines[:45]) or "(Không có)")
+            + "\n\nCác cặp tương tác hội thoại chính trong tập:\n"
+            + ("\n".join(active_rel_lines[:60]) or "(Không có)")
+            + "\n\nDiễn biến chính theo từng chương:\n"
             + "\n".join(chapter_events_for_ai)
         )
-        reduce_system = _REDUCE_SYSTEM_PROMPT
-        if str(vol_row["translation_mode"] or "") == "ln_vn":
-            from app.services.reference_service import load_active_reference_block
-
-            summary_ref_block, _ = load_active_reference_block(
-                phase="summary", db_path=db_path
-            )
-            if summary_ref_block:
-                reduce_system = f"{reduce_system}\n\n{summary_ref_block}"
+        reduce_system = f"{_REDUCE_SYSTEM_PROMPT}\n\n{_build_scoring_rubric(translation_mode)}"
 
         resp = active_pool.generate_content(
             reduce_prompt,
@@ -824,7 +1015,7 @@ def run_reduce_and_merge(
         raw_reduce = _parse_json_object(resp.text)
         reduce_obj = VolumeReduceSchema.model_validate(raw_reduce)
         volume_summary = reduce_obj.volume_summary.strip()
-        rtas_current_avg = max(1.0, min(5.0, float(reduce_obj.rtas_current_avg)))
+        rtas_current_avg = _clamp_rtas(reduce_obj.rtas_current_avg, 3.5)
         rtas_drift = reduce_obj.rtas_drift.strip()
 
         with db_session(db_path) as conn:
@@ -840,14 +1031,7 @@ def run_reduce_and_merge(
                 (volume_summary, rtas_current_avg, rtas_drift, volume_id),
             )
             for item in reduce_obj.sub_arc_states:
-                nk = _norm_key(item.character_name)
-                cid = name_to_char_id.get(nk)
-                if cid is None:
-                    # Try partial display_name match for unique characters
-                    for cand_id, c_info in chars_by_id.items():
-                        if nk and (nk in _norm_key(c_info["display_name"]) or nk in _norm_key(c_info["canonical_name"])):
-                            cid = cand_id
-                            break
+                cid = _resolve_char_id_fuzzy(item.character_name)
                 if cid is not None:
                     conn.execute(
                         """
@@ -869,6 +1053,72 @@ def run_reduce_and_merge(
                         ),
                     )
                     sub_arc_updated += 1
+
+            # Apply REDUCE character_profiles (protect user-edited non-NORMAL archetypes!)
+            for prof in reduce_obj.character_profiles:
+                cid = _resolve_char_id_fuzzy(prof.canonical_name)
+                if cid is None or cid not in chars_by_id:
+                    continue
+                cur_row = conn.execute(
+                    "SELECT archetype, default_pair, rtas_baseline FROM characters WHERE id = ?",
+                    (cid,),
+                ).fetchone()
+                if cur_row is None:
+                    continue
+                c_updates: list[str] = []
+                c_params: list[Any] = []
+                new_arch = _normalize_archetype(prof.archetype, translation_mode)
+                cur_arch = str(cur_row["archetype"] or "NORMAL").strip().upper()
+                if cur_arch == "NORMAL" and new_arch != "NORMAL":
+                    c_updates.append("archetype = ?")
+                    c_params.append(new_arch)
+                new_pair = (prof.default_pair or "").strip()
+                cur_pair = str(cur_row["default_pair"] or "").strip()
+                if new_pair and cur_pair in ("", "Tôi-Cậu"):
+                    c_updates.append("default_pair = ?")
+                    c_params.append(new_pair)
+                new_base = _clamp_rtas(prof.rtas_baseline, 3.5)
+                cur_base = float(cur_row["rtas_baseline"] or 3.5)
+                if abs(cur_base - 3.5) < 0.01 and abs(new_base - 3.5) >= 0.05:
+                    c_updates.append("rtas_baseline = ?")
+                    c_params.append(new_base)
+                if c_updates:
+                    c_params.append(cid)
+                    conn.execute(
+                        f"UPDATE characters SET {', '.join(c_updates)} WHERE id = ?",
+                        c_params,
+                    )
+                    profiles_updated += 1
+
+            # Apply REDUCE relationship_scores (STRICTLY protect is_locked = 1!)
+            for rs in reduce_obj.relationship_scores:
+                src_id = _resolve_char_id_fuzzy(rs.source)
+                tgt_id = _resolve_char_id_fuzzy(rs.target)
+                if src_id is None or tgt_id is None or src_id == tgt_id:
+                    continue
+                rel_row = conn.execute(
+                    """
+                    SELECT id, is_locked, notes FROM relationships
+                    WHERE series_id = ? AND source_char_id = ? AND target_char_id = ?
+                    """,
+                    (series_id, src_id, tgt_id),
+                ).fetchone()
+                if rel_row is None or int(rel_row["is_locked"]) == 1:
+                    continue
+                new_score = _clamp_rtas(rs.rtas_score, 3.5)
+                new_note = (rs.notes or "").strip()
+                cur_note = str(rel_row["notes"] or "").strip()
+                if new_note and (not cur_note or cur_note.startswith(MISSING_REVERSE_PREFIX)):
+                    conn.execute(
+                        "UPDATE relationships SET rtas_score = ?, notes = ? WHERE id = ?",
+                        (new_score, new_note, int(rel_row["id"])),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE relationships SET rtas_score = ? WHERE id = ?",
+                        (new_score, int(rel_row["id"])),
+                    )
+                rel_scores_updated += 1
     else:
         with db_session(db_path) as conn:
             conn.execute(
@@ -894,11 +1144,61 @@ def run_reduce_and_merge(
         "locked_preserved": locked_preserved,
         "missing_reverse_created": missing_reverse_created,
         "sub_arc_updated": sub_arc_updated,
+        "profiles_updated": profiles_updated,
+        "rel_scores_updated": rel_scores_updated,
         "volume_summary": volume_summary,
         "rtas_current_avg": rtas_current_avg,
         "rtas_drift": rtas_drift,
         "used_slot": ai_used_slot,
     }
+
+
+def sync_characters_from_glossary(
+    series_id: int,
+    *,
+    db_path: Path | str | None = None,
+) -> dict[str, int]:
+    """Bulk update characters.display_name from approved glossary_terms.vi_term while preserving ai_display_name."""
+    with db_session(db_path) as conn:
+        if conn.execute("SELECT id FROM series WHERE id = ?", (series_id,)).fetchone() is None:
+            raise LookupError("Không tìm thấy bộ truyện.")
+
+        glossary_rows = conn.execute(
+            """
+            SELECT source_term, vi_term
+            FROM glossary_terms
+            WHERE series_id = ? AND status = 'approved' AND TRIM(vi_term) != ''
+            ORDER BY total_freq DESC
+            """,
+            (series_id,),
+        ).fetchall()
+        vi_by_key: dict[str, str] = {}
+        for g in glossary_rows:
+            nk = _norm_key(str(g["source_term"] or ""))
+            if nk and nk not in vi_by_key:
+                vi_by_key[nk] = str(g["vi_term"]).strip()
+
+        chars = conn.execute(
+            "SELECT id, canonical_name, display_name, ai_display_name FROM characters WHERE series_id = ?",
+            (series_id,),
+        ).fetchall()
+
+        updated = 0
+        for c in chars:
+            nk = _norm_key(str(c["canonical_name"] or ""))
+            new_vi = vi_by_key.get(nk)
+            if not new_vi:
+                continue
+            ai_name = str(c["ai_display_name"] or "").strip() or str(c["display_name"] or "")
+            if str(c["display_name"] or "") != new_vi or not str(c["ai_display_name"] or "").strip():
+                conn.execute(
+                    "UPDATE characters SET display_name = ?, ai_display_name = ? WHERE id = ?",
+                    (new_vi, ai_name, int(c["id"])),
+                )
+                if str(c["display_name"] or "") != new_vi:
+                    updated += 1
+
+    return {"updated": updated, "total_characters": len(chars)}
 
 
 # ---------- 3. DETERMINISTIC XML BUILDER ----------

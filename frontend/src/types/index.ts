@@ -532,16 +532,48 @@ export const COMMON_PRONOUN_PAIRS = [
 
 export const CHARACTER_ARCHETYPES = [
   'NORMAL',
-  'TSUNDERE',
+  'PRAGMATIC',
+  'MENTOR',
+  'ELDER',
+  'ANTAGONIST',
+  'NOBLE',
+  'MERCHANT',
+  'WARRIOR',
+  'DELINQ',
   'KUUDERE',
+  'TSUNDERE',
   'ONEE',
   'GYARU',
-  'SAMURAI',
   'CHUUNI',
-  'NOBLE',
-  'MENTOR',
-  'VILLAIN',
+  'OJOU',
+  'KANSAI',
+  'SAMURAI',
+  'BOKUKKO',
+  'LOLIBABA',
 ] as const
+
+export const ARCHETYPE_LABELS: Record<string, string> = {
+  NORMAL: 'NORMAL — Bình thường',
+  PRAGMATIC: 'PRAGMATIC — Thực dụng / Lì lợm',
+  MENTOR: 'MENTOR — Sư phụ / Huấn luyện viên',
+  ELDER: 'ELDER — Trưởng bối / Gia đình',
+  ANTAGONIST: 'ANTAGONIST — Phản diện / Đe dọa',
+  NOBLE: 'NOBLE — Quý tộc / Quyền thế',
+  MERCHANT: 'MERCHANT — Thương nhân / Tính toán',
+  WARRIOR: 'WARRIOR — Chiến binh / Cổ trang',
+  DELINQ: 'DELINQ — Ngổ ngáo / Bất hảo',
+  KUUDERE: 'KUUDERE — Lạnh lùng / Ít nói',
+  TSUNDERE: 'TSUNDERE — Ngoài lạnh trong nóng',
+  ONEE: 'ONEE — Chị đại / Dịu dàng trưởng thành',
+  GYARU: 'GYARU — Năng động / Phóng khoáng',
+  CHUUNI: 'CHUUNI — Kịch tính / Hoa mỹ',
+  OJOU: 'OJOU — Tiểu thư / Quý phái',
+  KANSAI: 'KANSAI — Chất phác / Thẳng thắn',
+  SAMURAI: 'SAMURAI — Kiếm sĩ / Cổ phong',
+  BOKUKKO: 'BOKUKKO — Nữ mạnh mẽ (xưng boku)',
+  LOLIBABA: 'LOLIBABA — Cổ xưa / Già dặn',
+  VILLAIN: 'ANTAGONIST — Phản diện / Đe dọa',
+}
 
 export interface ContinuityStatus {
   volume_id: number
@@ -591,6 +623,7 @@ export interface CharacterWithState {
   series_id: number
   canonical_name: string
   display_name: string
+  ai_display_name: string
   aliases: string[]
   archetype: string
   default_pair: string

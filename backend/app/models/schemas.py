@@ -504,6 +504,7 @@ class GlossaryTermUpdate(BaseModel):
     english_meaning: str | None = None
     term_type: str | None = None
     status: GlossaryStatus | None = None
+    sync_character: bool = False
 
 
 class GlossaryTermResponse(BaseModel):
@@ -714,6 +715,7 @@ class CharacterUpdate(BaseModel):
     archetype: str | None = None
     default_pair: str | None = None
     rtas_baseline: float | None = Field(default=None, ge=1.0, le=5.0)
+    sync_glossary: bool = False
 
 
 class VolumeCharacterStateUpdate(BaseModel):
@@ -728,6 +730,7 @@ class CharacterWithStateResponse(BaseModel):
     series_id: int
     canonical_name: str
     display_name: str
+    ai_display_name: str = ""
     aliases: list[str]
     archetype: str
     default_pair: str
