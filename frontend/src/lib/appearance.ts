@@ -85,6 +85,13 @@ export const THEME_PRESETS: Array<{
   },
 ]
 
+export const FONT_FAMILY_BY_PRESET: Record<FontPreset, string> = {
+  system: 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif',
+  serif: '"Lora", Georgia, "Times New Roman", serif',
+  sans: '"Be Vietnam Pro", "Segoe UI", sans-serif',
+  mono: '"JetBrains Mono", Consolas, monospace',
+}
+
 export const FONT_PRESETS: Array<{
   id: FontPreset
   label: string
@@ -95,25 +102,25 @@ export const FONT_PRESETS: Array<{
     id: 'system',
     label: 'Hệ thống',
     desc: 'Phông chữ gốc sắc nét trên thiết bị',
-    previewFamily: "Inter, 'Segoe UI', system-ui, -apple-system, sans-serif",
+    previewFamily: FONT_FAMILY_BY_PRESET.system,
   },
   {
     id: 'serif',
     label: 'Đọc sách',
-    desc: 'Chữ có chân mềm mại, giống sách in',
-    previewFamily: "Georgia, 'Noto Serif', 'Times New Roman', serif",
+    desc: 'Chữ có chân mềm mại (Lora), giống sách in',
+    previewFamily: FONT_FAMILY_BY_PRESET.serif,
   },
   {
     id: 'sans',
     label: 'Hiện đại',
-    desc: 'Chữ không chân thoáng và tròn nét',
-    previewFamily: "'Segoe UI', 'Helvetica Neue', Arial, sans-serif",
+    desc: 'Chữ không chân thoáng nét (Be Vietnam Pro)',
+    previewFamily: FONT_FAMILY_BY_PRESET.sans,
   },
   {
     id: 'mono',
     label: 'Đơn cách',
-    desc: 'Chữ đều bề rộng cho khung soạn thảo và đối chiếu',
-    previewFamily: "'Cascadia Code', 'JetBrains Mono', Consolas, monospace",
+    desc: 'Chữ đều bề rộng (JetBrains Mono) dễ soi chi tiết',
+    previewFamily: FONT_FAMILY_BY_PRESET.mono,
   },
 ]
 
@@ -212,5 +219,9 @@ export function applyAppearanceToDom(settings: AppearanceSettings): void {
   root.style.setProperty(
     '--app-icon-scale',
     settings.iconScale === 'large' ? '1.18' : '1',
+  )
+  root.style.setProperty(
+    '--app-font-family',
+    FONT_FAMILY_BY_PRESET[settings.fontPreset] ?? FONT_FAMILY_BY_PRESET.system,
   )
 }

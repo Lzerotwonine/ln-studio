@@ -538,10 +538,11 @@ export async function importGlossaryFile(
   seriesId: number,
   file: File,
   options?: {
-    default_status?: GlossaryStatus
+    default_status?: GlossaryStatus | 'keep'
     duplicate_mode?: import('../types').GlossaryDuplicateMode
     default_first_seen_vol?: number
     force_default_status?: boolean
+    preserve_file_status?: boolean
     column_mapping?: Record<string, number | null> | null
     has_header?: boolean
   },
@@ -557,6 +558,10 @@ export async function importGlossaryFile(
   form.append(
     'force_default_status',
     String(options?.force_default_status ?? true),
+  )
+  form.append(
+    'preserve_file_status',
+    String(options?.preserve_file_status ?? false),
   )
   if (options?.column_mapping) {
     form.append('column_mapping_json', JSON.stringify(options.column_mapping))

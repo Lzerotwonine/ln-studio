@@ -494,10 +494,11 @@ async def preview_glossary_import_file(
 async def import_glossary_file(
     series_id: int,
     file: UploadFile = File(...),
-    default_status: GlossaryStatus = Form(default="approved"),
+    default_status: Literal["keep", "new", "translated", "approved", "ignored"] = Form(default="approved"),
     duplicate_mode: GlossaryDuplicateMode = Form(default="upsert"),
     default_first_seen_vol: int = Form(default=0),
     force_default_status: bool = Form(default=True),
+    preserve_file_status: bool = Form(default=False),
     column_mapping_json: str | None = Form(default=None),
     has_header: bool | None = Form(default=None),
 ) -> GlossaryImportResponse:
@@ -525,6 +526,7 @@ async def import_glossary_file(
             duplicate_mode=duplicate_mode,
             default_first_seen_vol=default_first_seen_vol,
             force_default_status=force_default_status,
+            preserve_file_status=preserve_file_status,
             column_mapping=parsed_mapping,
             has_header=has_header,
         )

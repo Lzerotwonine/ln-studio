@@ -989,23 +989,27 @@ export function GlossaryTab({
                 : `Dịch từ mới (${statusCounts.new.toLocaleString('vi-VN')})`}
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              setNewTermForm((prev) => ({
+                ...prev,
+                first_seen_vol: selectedVolume
+                  ? selectedVolume.volume_number
+                  : 0,
+              }))
+              setAddModalOpen(true)
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+          >
+            <Plus className="w-3.5 h-3.5 text-indigo-500" />
+            Thêm thuật ngữ
+          </button>
+
           <ActionMenu
             label="Nhập / Xuất"
             icon={<MoreHorizontal className="w-3.5 h-3.5" />}
             items={[
-              {
-                label: 'Thêm thuật ngữ thủ công',
-                icon: <Plus className="w-3.5 h-3.5 text-indigo-500" />,
-                onClick: () => {
-                  setNewTermForm((prev) => ({
-                    ...prev,
-                    first_seen_vol: selectedVolume
-                      ? selectedVolume.volume_number
-                      : 0,
-                  }))
-                  setAddModalOpen(true)
-                },
-              },
               {
                 label: fixingHanViet
                   ? 'Đang chuẩn hóa Hán-Việt...'

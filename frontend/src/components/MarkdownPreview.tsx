@@ -182,7 +182,7 @@ export function MarkdownPreview({
     <>
       <article
         style={{ fontSize: `${fontSize}px` }}
-        className="p-6 leading-relaxed font-serif text-slate-900 dark:text-zinc-100 space-y-3.5"
+        className="p-6 leading-relaxed app-reader-font text-slate-900 dark:text-zinc-100 space-y-3.5"
       >
         {lines.map((rawLine, idx) => {
           const line = rawLine.trim()

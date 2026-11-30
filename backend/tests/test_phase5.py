@@ -111,10 +111,14 @@ def test_export_volume_docx_formatting_and_headings(isolated_db: Path) -> None:
     doc = Document(io.BytesIO(docx_bytes))
     normal_style = doc.styles["Normal"]
     assert normal_style.font.name == "Cambria"
-    assert normal_style.font.size == Pt(13)
+    assert normal_style.font.size == Pt(14)
     assert normal_style.paragraph_format.line_spacing == pytest.approx(1.3)
     assert normal_style.paragraph_format.first_line_indent is not None
     assert normal_style.paragraph_format.first_line_indent > 0
+    # Verify A4 page dimensions (21.0cm x 29.7cm)
+    section = doc.sections[0]
+    assert round(section.page_width.cm, 1) == pytest.approx(21.0, abs=0.1)
+    assert round(section.page_height.cm, 1) == pytest.approx(29.7, abs=0.1)
 
     headings = [p.text for p in doc.paragraphs if p.style.name == "Heading 1"]
     assert len(headings) == 2

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+
+_HORIZONTAL_SPACE_RE = re.compile(r"[ \t]+")
 
 VALID_TERM_TYPES: tuple[str, ...] = (
     "Character",
@@ -26,6 +29,39 @@ VALID_TERM_TYPES: tuple[str, ...] = (
 def normalize_term_key(term: str) -> str:
     """Normalize a term using NFKC + strip for deduplication in glossary_terms."""
     return unicodedata.normalize("NFKC", term or "").strip()
+
+
+def strip_horizontal_spaces(text: str) -> str:
+    """Strip spaces and tabs while keeping newlines intact."""
+    return _HORIZONTAL_SPACE_RE.sub("", text)
+
+
+def glossary_term_matches_text(
+    source_term: str,
+    text_nfkc: str,
+    source_lang: str,
+    text_nospace: str | None = None,
+) -> bool:
+    """Check if `source_term` appears in `text_nfkc`, allowing Korean whitespace-insensitive matching.
+
+    For Korean (`source_lang == 'ko'`), a spaced compound term such as ``조각 검술``
+    also matches compact text ``조각검술`` via `text_nospace`.
+    """
+    norm = normalize_term_key(source_term)
+    if not norm:
+        return False
+    if norm in text_nfkc:
+        return True
+    if (source_lang or "").strip().lower() == "ko" and " " in norm:
+        compact_term = strip_horizontal_spaces(norm)
+        if compact_term:
+            haystack = (
+                text_nospace
+                if text_nospace is not None
+                else strip_horizontal_spaces(text_nfkc)
+            )
+            return compact_term in haystack
+    return False
 
 
 @dataclass

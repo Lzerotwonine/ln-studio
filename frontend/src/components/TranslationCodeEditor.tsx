@@ -145,11 +145,12 @@ const baseEditorTheme = EditorView.theme({
   },
   '.cm-scroller': {
     overflow: 'auto',
-    fontFamily: 'var(--ln-font-serif, Georgia, Cambria, "Times New Roman", serif)',
+    fontFamily: 'var(--app-font-family)',
     lineHeight: '1.75',
     padding: '24px',
   },
   '.cm-content': {
+    fontFamily: 'var(--app-font-family)',
     caretColor: '#4f46e5',
     padding: 0,
   },

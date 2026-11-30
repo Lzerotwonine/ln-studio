@@ -14,7 +14,6 @@ import {
   FileText,
   GitCompareArrows,
   Italic,
-  MoreHorizontal,
   Quote,
   Replace,
   Save,
@@ -980,20 +979,20 @@ export function ProofreadTab({
   return (
     <div className="h-full flex flex-col overflow-hidden">
       {/* Top Toolbar */}
-      <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-5 py-2.5 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 space-y-2">
+        <div className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
           {/* Chapter Nav + Layout Switcher */}
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 text-xs min-w-0">
+            <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
               Hiệu đính
             </span>
-            <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium">
+            <span className="hidden 2xl:inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium whitespace-nowrap shrink-0">
               {formatVolumeLabel(selectedVolume)}
             </span>
 
             {/* Chapter Switcher */}
             {chapters.length > 0 && (
-              <div className="inline-flex items-center gap-1 ml-1">
+              <div className="inline-flex items-center gap-1 ml-0.5 shrink-0">
                 <button
                   type="button"
                   disabled={activeIndexInList <= 0}
@@ -1003,7 +1002,7 @@ export function ProofreadTab({
                   title="Chương trước"
                   className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
 
                 <select
@@ -1012,7 +1011,7 @@ export function ProofreadTab({
                   onChange={(e) =>
                     void handleSwitchChapter(Number(e.target.value))
                   }
-                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[260px]"
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[165px] 2xl:max-w-[240px]"
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
@@ -1033,20 +1032,20 @@ export function ProofreadTab({
                   title="Chương sau"
                   className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </div>
             )}
 
             {/* Layout Mode Switcher: Song song | Đối chiếu đoạn | Bản gốc | Bản dịch */}
-            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 ml-1">
+            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   setLayoutMode('split')
                   setDiffMode(false)
                 }}
-                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'split' && !diffMode
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -1062,7 +1061,7 @@ export function ProofreadTab({
                   setDiffMode((v) => !v)
                 }}
                 title="Đối chiếu đoạn giữa Bản gốc và Bản dịch để phát hiện sót đoạn / gộp nhầm"
-                className={`hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'split' && diffMode
                     ? 'bg-white dark:bg-zinc-900 text-amber-700 dark:text-amber-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -1077,7 +1076,7 @@ export function ProofreadTab({
                   setLayoutMode('raw')
                   setDiffMode(false)
                 }}
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'raw'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -1091,7 +1090,7 @@ export function ProofreadTab({
                   setLayoutMode('translated')
                   setDiffMode(false)
                 }}
-                className={`px-2.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'translated'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -1102,11 +1101,11 @@ export function ProofreadTab({
             </div>
           </div>
 
-          {/* Primary Actions + Export/Tools Menu */}
-          <div className="flex flex-wrap items-center gap-2">
+          {/* Primary Actions + Export Menu */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 shrink-0">
             {/* Save badge */}
             <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium whitespace-nowrap ${
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium whitespace-nowrap ${
                 saveState === 'saved'
                   ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                   : saveState === 'saving'
@@ -1130,45 +1129,44 @@ export function ProofreadTab({
               type="button"
               disabled={!activeChapterId}
               onClick={openRetranslateModal}
-              className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
+              title="Dịch lại đoạn đang bôi đen"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
                 selectionInfo
                   ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
                   : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >
               <Sparkles className="w-3.5 h-3.5" />
-              Dịch lại đoạn đang bôi đen
+              Dịch lại đoạn chọn
+            </button>
+
+            <button
+              type="button"
+              disabled={chapters.length === 0}
+              onClick={() => {
+                setFrPreview(null)
+                setFrModalOpen(true)
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            >
+              <Replace className="w-3.5 h-3.5 text-indigo-500" />
+              Tìm và thay thế toàn tập
             </button>
 
             <ActionMenu
-              label="Xuất bản và Công cụ"
-              icon={<MoreHorizontal className="w-3.5 h-3.5" />}
+              label="Xuất bản"
+              icon={<Download className="w-3.5 h-3.5" />}
               items={[
                 {
-                  label: 'Tìm và thay thế toàn tập',
-                  icon: <Replace className="w-3.5 h-3.5 text-indigo-500" />,
-                  disabled: chapters.length === 0,
-                  onClick: () => {
-                    setFrPreview(null)
-                    setFrModalOpen(true)
-                  },
-                },
-                {
-                  label: 'Tải tệp Word (Times New Roman)',
+                  label: 'Xuất Docx',
                   icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
-                  dividerBefore: true,
                   href: getVolumeDocxExportUrl(
                     selectedVolume.id,
                     'Times New Roman',
                   ),
                 },
                 {
-                  label: 'Tải tệp Word (Cambria)',
-                  icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
-                  href: getVolumeDocxExportUrl(selectedVolume.id, 'Cambria'),
-                },
-                {
-                  label: 'Tải sách điện tử EPUB',
+                  label: 'Xuất Epub',
                   icon: <Download className="w-3.5 h-3.5 text-emerald-600" />,
                   href: getVolumeEpubExportUrl(selectedVolume.id),
                 },
@@ -1447,7 +1445,7 @@ export function ProofreadTab({
                 ) : (
                   <div
                     style={{ fontSize: `${fontSize}px` }}
-                    className="p-6 leading-[1.75] whitespace-pre-wrap text-slate-800 dark:text-zinc-200 font-serif select-text"
+                    className="p-6 leading-[1.75] whitespace-pre-wrap text-slate-800 dark:text-zinc-200 app-reader-font select-text"
                   >
                     {renderRawMarkdownWithSearch()}
                   </div>

@@ -53,7 +53,9 @@ export function GlossaryImportModal({
   >({})
   const [hasHeader, setHasHeader] = useState<boolean>(true)
 
-  const [defaultStatus, setDefaultStatus] = useState<GlossaryStatus>('approved')
+  const [defaultStatus, setDefaultStatus] = useState<GlossaryStatus | 'keep'>(
+    'approved',
+  )
   const [duplicateMode, setDuplicateMode] =
     useState<GlossaryDuplicateMode>('upsert')
   const [firstSeenVol, setFirstSeenVol] = useState<number>(0)
@@ -73,6 +75,14 @@ export function GlossaryImportModal({
       setPreview(data)
       setColumnMapping({ ...data.suggested_mapping })
       setHasHeader(data.has_header)
+      // Automatically preserve per-row status when the uploaded file has a status column
+      if (
+        data.suggested_mapping.status !== null &&
+        data.suggested_mapping.status !== undefined
+      ) {
+        setDefaultStatus('keep')
+        setForceDefaultStatus(false)
+      }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -107,11 +117,13 @@ export function GlossaryImportModal({
     setSubmitting(true)
     setErrorMsg(null)
     try {
+      const isPreserveStatus = defaultStatus === 'keep'
       const res = await importGlossaryFile(series.id, file, {
         default_status: defaultStatus,
         duplicate_mode: duplicateMode,
         default_first_seen_vol: Math.max(0, firstSeenVol),
-        force_default_status: forceDefaultStatus,
+        force_default_status: isPreserveStatus ? false : forceDefaultStatus,
+        preserve_file_status: isPreserveStatus,
         column_mapping: preview ? columnMapping : undefined,
         has_header: preview ? hasHeader : undefined,
       })
@@ -161,7 +173,7 @@ export function GlossaryImportModal({
           <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 p-3.5 space-y-2 text-xs">
             <div className="flex items-center gap-1.5 font-semibold text-indigo-800 dark:text-indigo-300">
               <Info className="w-3.5 h-3.5" />
-              Mẹo đồng bộ kho lịch sử 2 bước (VD: Tập 1–12 từ Excel)
+              Mẹo đồng bộ kho lịch sử 2 bước
             </div>
             <div className="flex flex-wrap gap-2">
               <button
@@ -328,19 +340,26 @@ export function GlossaryImportModal({
             </div>
           )}
 
-          {/* Option 1: Default status */}
+          {/* Option 1: Status mode */}
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-300 mb-1.5">
-              1. Trạng thái mặc định khi nhập
+              1. Trạng thái khi nhập
             </label>
             <select
-              aria-label="Trạng thái mặc định khi nhập"
+              aria-label="Trạng thái khi nhập"
               value={defaultStatus}
-              onChange={(e) =>
-                setDefaultStatus(e.target.value as GlossaryStatus)
-              }
+              onChange={(e) => {
+                const nextVal = e.target.value as GlossaryStatus | 'keep'
+                setDefaultStatus(nextVal)
+                if (nextVal === 'keep') {
+                  setForceDefaultStatus(false)
+                }
+              }}
               className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-medium"
             >
+              <option value="keep">
+                Giữ nguyên theo tệp (tự đọc cột Trạng thái)
+              </option>
               <option value="approved">Đã duyệt</option>
               <option value="translated">Đã dịch</option>
               <option value="ignored">
@@ -348,18 +367,24 @@ export function GlossaryImportModal({
               </option>
               <option value="new">Chưa dịch</option>
             </select>
-            <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={forceDefaultStatus}
-                onChange={(e) => setForceDefaultStatus(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600"
-              />
-              <span>
-                Áp dụng trạng thái này cho tất cả dòng nhập (kể cả khi trống bản
-                dịch Việt)
-              </span>
-            </label>
+            {defaultStatus === 'keep' ? (
+              <p className="mt-2 text-xs text-emerald-700 dark:text-emerald-300">
+                Đọc nguyên trạng thái từng dòng trong tệp (hỗ trợ cả tiếng Anh và tiếng Việt: Đã duyệt / Đã dịch / Bỏ qua / Chưa dịch). Dòng trống ô trạng thái sẽ tự đặt Đã dịch (nếu có bản dịch) hoặc Chưa dịch.
+              </p>
+            ) : (
+              <label className="mt-2 inline-flex items-center gap-2 text-xs text-slate-600 dark:text-zinc-400 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={forceDefaultStatus}
+                  onChange={(e) => setForceDefaultStatus(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                <span>
+                  Áp dụng trạng thái này cho tất cả dòng nhập (kể cả khi trống bản
+                  dịch Việt)
+                </span>
+              </label>
+            )}
           </div>
 
           {/* Option 2: Duplicate handling */}

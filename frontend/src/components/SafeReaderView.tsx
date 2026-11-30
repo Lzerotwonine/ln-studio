@@ -488,7 +488,7 @@ export function SafeReaderView({
     <>
       <article
         style={{ fontSize: `${fontSize}px` }}
-        className="p-6 font-serif leading-[1.75] text-slate-800 dark:text-zinc-200 select-text [&>*:first-child]:mt-0 [&>*:first-child]:pt-0"
+        className="p-6 app-reader-font leading-[1.75] text-slate-800 dark:text-zinc-200 select-text [&>*:first-child]:mt-0 [&>*:first-child]:pt-0"
       >
         {parsedDoc?.body?.firstElementChild
           ? Array.from(parsedDoc.body.firstElementChild.childNodes).map(

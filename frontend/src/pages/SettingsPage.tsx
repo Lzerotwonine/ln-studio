@@ -881,14 +881,13 @@ export function SettingsPage({
                           : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
                       }`}
                     >
-                      <div
-                        className="text-sm font-bold text-slate-900 dark:text-zinc-100"
-                        style={{ fontFamily: fp.previewFamily }}
-                      >
-                        {fp.label} — Tiếng Việt
-                      </div>
-                      <div className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                        {fp.desc}
+                      <div style={{ fontFamily: fp.previewFamily }}>
+                        <div className="text-sm font-bold text-slate-900 dark:text-zinc-100">
+                          {fp.label} — Tiếng Việt
+                        </div>
+                        <div className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
+                          {fp.desc}
+                        </div>
                       </div>
                     </button>
                   )

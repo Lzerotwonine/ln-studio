@@ -21,7 +21,11 @@ from app.core.database import db_session
 from app.core.gemini_pool import GeminiPool, gemini_pool
 from app.services.continuity_service import build_relevant_context
 from app.services.epub_service import get_volume_media_dir
-from app.services.languages.base import normalize_term_key
+from app.services.languages.base import (
+    glossary_term_matches_text,
+    normalize_term_key,
+    strip_horizontal_spaces,
+)
 
 ALLOWED_DOCX_FONTS = {"Times New Roman", "Cambria"}
 
@@ -198,24 +202,26 @@ def export_volume_docx(
     volume_id: int,
     *,
     font_name: str = "Times New Roman",
-    font_size_pt: float = 13.0,
+    font_size_pt: float = 14.0,
     line_spacing: float = 1.3,
     db_path: Path | str | None = None,
 ) -> tuple[str, bytes]:
-    """Export an entire Volume to a publication-ready .docx file with Heading 1 TOC support."""
+    """Export an entire Volume to a publication-ready A4 .docx file with Heading 1 TOC support."""
     chosen_font = font_name if font_name in ALLOWED_DOCX_FONTS else "Times New Roman"
     vol, chapters = _load_volume_and_chapters(volume_id, db_path=db_path)
 
     doc = Document()
 
-    # Configure page margins comfortably for reading/printing
+    # Configure A4 page size (21.0cm x 29.7cm) and comfortable margins for reading/printing
     for section in doc.sections:
+        section.page_width = Cm(21.0)
+        section.page_height = Cm(29.7)
         section.top_margin = Cm(2.2)
         section.bottom_margin = Cm(2.2)
         section.left_margin = Cm(2.5)
         section.right_margin = Cm(2.5)
 
-    # Configure Normal body style: 13pt, line spacing 1.3, first-line indent, justified
+    # Configure Normal body style: 14pt, line spacing 1.3, first-line indent, justified
     normal_style = doc.styles["Normal"]
     normal_style.font.size = Pt(font_size_pt)
     _set_run_font_all_scripts(normal_style, chosen_font)
@@ -512,9 +518,10 @@ def get_chapter_proofread_data(
     with db_session(db_path) as conn:
         row = conn.execute(
             """
-            SELECT c.*, v.series_id, v.volume_number
+            SELECT c.*, v.series_id, v.volume_number, s.source_lang
             FROM chapters c
             JOIN volumes v ON v.id = c.volume_id
+            JOIN series s ON s.id = v.series_id
             WHERE c.id = ?
             """,
             (chapter_id,),
@@ -525,6 +532,7 @@ def get_chapter_proofread_data(
         raw_text = str(row["raw_text"] or "")
         raw_nfkc = unicodedata.normalize("NFKC", raw_text)
         series_id = int(row["series_id"])
+        source_lang = str(row["source_lang"] or "ja").lower()
 
         glossary_rows = conn.execute(
             """
@@ -536,12 +544,15 @@ def get_chapter_proofread_data(
             (series_id,),
         ).fetchall()
 
+    raw_nospace = strip_horizontal_spaces(raw_nfkc) if source_lang == "ko" else None
     matched_glossary: list[dict[str, Any]] = []
     for g in glossary_rows:
         src = str(g["source_term"] or "")
         if not src:
             continue
-        if src in raw_text or normalize_term_key(src) in raw_nfkc:
+        if src in raw_text or glossary_term_matches_text(
+            src, raw_nfkc, source_lang, text_nospace=raw_nospace
+        ):
             matched_glossary.append(
                 {
                     "id": int(g["id"]),

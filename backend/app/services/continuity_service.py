@@ -16,7 +16,11 @@ from pydantic import BaseModel, Field
 
 from app.core.database import db_session
 from app.core.gemini_pool import GeminiPool, gemini_pool
-from app.services.languages.base import normalize_term_key
+from app.services.languages.base import (
+    glossary_term_matches_text,
+    normalize_term_key,
+    strip_horizontal_spaces,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1147,12 +1151,18 @@ def build_relevant_context(
 
     with db_session(db_path) as conn:
         vol_row = conn.execute(
-            "SELECT id, series_id, volume_number FROM volumes WHERE id = ?",
+            """
+            SELECT v.id, v.series_id, v.volume_number, s.source_lang
+            FROM volumes v
+            JOIN series s ON s.id = v.series_id
+            WHERE v.id = ?
+            """,
             (volume_id,),
         ).fetchone()
         if vol_row is None:
             raise LookupError("Không tìm thấy tập truyện.")
         series_id = int(vol_row["series_id"])
+        source_lang = str(vol_row["source_lang"] or "ja").lower()
 
         char_rows = [
             dict(r)
@@ -1249,6 +1259,7 @@ def build_relevant_context(
         and (r["pair_pronoun"] or "").strip()
     ]
 
+    text_nospace = strip_horizontal_spaces(text_nfkc) if source_lang == "ko" else None
     matched_terms = [
         {
             "id": int(g["id"]),
@@ -1259,7 +1270,9 @@ def build_relevant_context(
             "term_type": g["term_type"] or "Concept",
         }
         for g in glossary_rows
-        if normalize_term_key(g["source_term"]) in text_nfkc
+        if glossary_term_matches_text(
+            g["source_term"], text_nfkc, source_lang, text_nospace=text_nospace
+        )
     ]
 
     return {

@@ -1527,6 +1527,52 @@ def preview_glossary_tabular(filename: str, file_bytes: bytes) -> dict[str, Any]
     }
 
 
+def _strip_vi_accents_lower(text: str) -> str:
+    """Lowercase and strip Vietnamese diacritics (including đ -> d) for robust status label matching."""
+    s = unicodedata.normalize("NFKD", (text or "").strip())
+    s = "".join(ch for ch in s if not unicodedata.combining(ch))
+    s = s.replace("đ", "d").replace("Đ", "d").lower()
+    return re.sub(r"[\s_\-]+", " ", s).strip()
+
+
+_GLOSSARY_STATUS_ALIASES: dict[str, str] = {
+    # English
+    "approved": "approved",
+    "approve": "approved",
+    "ok": "approved",
+    "done": "approved",
+    "translated": "translated",
+    "translate": "translated",
+    "ignored": "ignored",
+    "ignore": "ignored",
+    "skip": "ignored",
+    "skipped": "ignored",
+    "new": "new",
+    "pending": "new",
+    "untranslated": "new",
+    # Vietnamese (accent-stripped, lowercase)
+    "da duyet": "approved",
+    "duyet": "approved",
+    "chot": "approved",
+    "da chot": "approved",
+    "da dich": "translated",
+    "dich": "translated",
+    "bo qua": "ignored",
+    "chua dich": "new",
+    "moi": "new",
+}
+
+
+def parse_glossary_status_cell(raw_value: str) -> str | None:
+    """Resolve an English or Vietnamese glossary status cell (case/accent insensitive)."""
+    cleaned = _strip_vi_accents_lower(raw_value)
+    if not cleaned:
+        return None
+    if cleaned in VALID_GLOSSARY_STATUSES:
+        return cleaned
+    return _GLOSSARY_STATUS_ALIASES.get(cleaned)
+
+
 def import_glossary_tabular(
     series_id: int,
     filename: str,
@@ -1536,11 +1582,16 @@ def import_glossary_tabular(
     duplicate_mode: str = "upsert",
     default_first_seen_vol: int = 0,
     force_default_status: bool = True,
+    preserve_file_status: bool = False,
     column_mapping: dict[str, int | None] | None = None,
     has_header: bool | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, int]:
-    """Import TSV or CSV glossary file (including 2-step historical Excel sync & custom column mapping) into Master DB."""
+    """Import TSV or CSV glossary file (including 2-step historical Excel sync, preserve-status mode & custom column mapping)."""
+    effective_preserve = (
+        bool(preserve_file_status)
+        or str(default_status or "").strip().lower() == "keep"
+    )
     if default_status not in VALID_GLOSSARY_STATUSES:
         default_status = "approved"
     if duplicate_mode not in ("skip", "upsert"):
@@ -1599,12 +1650,17 @@ def import_glossary_tabular(
             english_meaning = _cell(row, "english_meaning")
             raw_type = _cell(row, "term_type")
             term_type = _normalize_term_type(raw_type)
-            raw_status = _cell(row, "status").lower()
+            parsed_file_status = parse_glossary_status_cell(_cell(row, "status"))
 
-            if force_default_status:
+            if effective_preserve:
+                if parsed_file_status is not None:
+                    row_status = parsed_file_status
+                else:
+                    row_status = "translated" if vi_term else "new"
+            elif force_default_status:
                 row_status = default_status
-            elif raw_status in VALID_GLOSSARY_STATUSES:
-                row_status = raw_status
+            elif parsed_file_status is not None:
+                row_status = parsed_file_status
             elif default_status == "ignored":
                 row_status = "ignored"
             else:

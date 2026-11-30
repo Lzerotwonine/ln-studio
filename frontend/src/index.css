@@ -2,13 +2,33 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Global dynamic font family overriding Tailwind v4 --font-sans */
+:root {
+  --app-font-scale: 1;
+  --app-icon-scale: 1;
+  --app-font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-sans: var(--app-font-family);
+}
+
+:root[data-font-preset="system"] {
+  --app-font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+:root[data-font-preset="serif"] {
+  --app-font-family: "Lora", Georgia, "Times New Roman", serif;
+}
+
+:root[data-font-preset="sans"] {
+  --app-font-family: "Be Vietnam Pro", "Segoe UI", sans-serif;
+}
+
+:root[data-font-preset="mono"] {
+  --app-font-family: "JetBrains Mono", Consolas, monospace;
+}
+
 @layer base {
   :root {
-    --app-font-scale: 1;
-    --app-icon-scale: 1;
-    --app-font-body: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
-    --app-font-editor: Georgia, 'Noto Serif', 'Times New Roman', serif;
-    font-family: var(--app-font-body);
+    font-family: var(--app-font-family);
     font-size: calc(16px * var(--app-font-scale));
     color-scheme: light;
   }
@@ -17,30 +37,18 @@
     color-scheme: dark;
   }
 
-  /* Font presets */
-  :root[data-font-preset="serif"] {
-    --app-font-body: Georgia, 'Noto Serif', 'Times New Roman', serif;
-    --app-font-editor: Georgia, 'Noto Serif', 'Times New Roman', serif;
-  }
-
-  :root[data-font-preset="sans"] {
-    --app-font-body: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
-    --app-font-editor: 'Segoe UI', 'Helvetica Neue', Arial, sans-serif;
-  }
-
-  :root[data-font-preset="mono"] {
-    --app-font-body: Inter, 'Segoe UI', system-ui, -apple-system, sans-serif;
-    --app-font-editor: 'Cascadia Code', 'JetBrains Mono', Consolas, monospace;
-  }
-
-  :root[data-font-preset="mono"] textarea,
-  :root[data-font-preset="mono"] article {
-    font-family: var(--app-font-editor) !important;
+  html,
+  body,
+  button,
+  input,
+  select,
+  textarea {
+    font-family: var(--app-font-family);
   }
 
   body {
     @apply bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100 m-0 min-h-screen antialiased;
-    font-family: var(--app-font-body);
+    font-family: var(--app-font-family);
     line-height: 1.55;
   }
 
@@ -170,4 +178,13 @@
   ::-webkit-scrollbar-thumb:hover {
     @apply bg-slate-400 dark:bg-zinc-600;
   }
+}
+
+/* Force dynamic app font on CodeMirror 6 editor and reader/preview containers */
+.cm-editor,
+.cm-editor .cm-scroller,
+.cm-editor .cm-content,
+.cm-editor .cm-placeholder,
+.app-reader-font {
+  font-family: var(--app-font-family) !important;
 }

@@ -440,7 +440,7 @@ export function ParagraphDiffView({
                   {r.rawPara !== null ? (
                     <div
                       style={{ fontSize: `${fontSize}px` }}
-                      className="flex-1 p-3 font-serif leading-relaxed text-slate-800 dark:text-zinc-200 break-words whitespace-pre-wrap"
+                      className="flex-1 p-3 app-reader-font leading-relaxed text-slate-800 dark:text-zinc-200 break-words whitespace-pre-wrap"
                     >
                       {r.rawPara}
                     </div>
@@ -486,7 +486,7 @@ export function ParagraphDiffView({
                             onChange={(e) => setEditBuffer(e.target.value)}
                             placeholder="Nhập nội dung đoạn dịch (nhấn Enter xuống dòng để tách thành 2 đoạn)..."
                             style={{ fontSize: `${fontSize}px` }}
-                            className="w-full p-2.5 rounded-lg border border-indigo-400 bg-white dark:bg-zinc-950 font-serif leading-relaxed text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                            className="w-full p-2.5 rounded-lg border border-indigo-400 bg-white dark:bg-zinc-950 app-reader-font leading-relaxed text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                           />
                           <div className="flex items-center gap-1.5 text-xs">
                             <button
@@ -511,7 +511,7 @@ export function ParagraphDiffView({
                         <>
                           <div
                             style={{ fontSize: `${fontSize}px` }}
-                            className="font-serif leading-relaxed text-slate-900 dark:text-zinc-100 break-words whitespace-pre-wrap"
+                            className="app-reader-font leading-relaxed text-slate-900 dark:text-zinc-100 break-words whitespace-pre-wrap"
                           >
                             {r.trPara}
                           </div>
