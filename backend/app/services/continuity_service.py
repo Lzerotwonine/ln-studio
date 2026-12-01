@@ -114,81 +114,208 @@ def _build_scoring_rubric(translation_mode: str) -> str:
 
 # ---------- Gemini Structured Response Schemas ----------
 
+_NON_VI_SCRIPT_RE = re.compile(
+    r"[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F"
+    r"\u3040-\u309F\u30A0-\u30FF\u31F0-\u31FF"
+    r"\u4E00-\u9FFF\u3400-\u4DBF]"
+)
+_RAW_SUFFIX_RE = re.compile(r"\s*(\[Raw:[^\]]*\])", re.IGNORECASE)
+
+
+def _split_raw_suffix(note: str) -> tuple[str, str]:
+    """Separate human-readable note body from any trailing/inline [Raw: ...] annotations."""
+    text = (note or "").strip()
+    if not text:
+        return "", ""
+    raw_parts = [m.group(1).strip() for m in _RAW_SUFFIX_RE.finditer(text)]
+    body = _RAW_SUFFIX_RE.sub("", text).strip()
+    return body, " ".join(raw_parts).strip()
+
+
+def _contains_non_vietnamese_script(text: str) -> bool:
+    """Return True if text contains Hangul, Hiragana/Katakana, or CJK Hanzi characters."""
+    return bool(_NON_VI_SCRIPT_RE.search(text or ""))
+
+
 class MapCharacterEntry(BaseModel):
-    name: str
-    display_name: str = ""
-    aliases: list[str] = Field(default_factory=list)
-    personality_note: str = ""
-    archetype_hint: str = ""
+    name: str = Field(description="Tên gốc của nhân vật trong văn bản nguyên tác")
+    display_name: str = Field(
+        default="",
+        description="Tên hiển thị bằng Romaji hoặc tiếng Việt (tránh để nguyên chữ Hàn/Nhật nếu có tên Romaji/Việt)",
+    )
+    aliases: list[str] = Field(
+        default_factory=list,
+        description="Danh sách biệt danh, chức danh hoặc tên gọi khác xuất hiện trong chương",
+    )
+    personality_note: str = Field(
+        default="",
+        description="BẮT BUỘC 100% tiếng Việt: nhận xét ngắn về tính cách, vai vế hoặc thái độ thể hiện trong chương",
+    )
+    archetype_hint: str = Field(
+        default="",
+        description="1 mã Archetype chuẩn sát nhất từ quy chuẩn (VD: PRAGMATIC, WARRIOR, ELDER...), KHÔNG gán NORMAL đồng loạt",
+    )
 
 
 class DialogueInteractionEntry(BaseModel):
-    speaker: str
-    listener: str
-    self_pronoun_raw: str = ""
-    address_raw: str = ""
-    suggested_pair_vi: str = ""
-    emotion_note: str = ""
-    evidence_quote: str = ""
-    rtas_score: float = 3.5
+    speaker: str = Field(description="Tên người nói (khớp với tên nhân vật trong characters_actual)")
+    listener: str = Field(description="Tên người nghe (khớp với tên nhân vật trong characters_actual)")
+    self_pronoun_raw: str = Field(
+        default="",
+        description="Đại từ tự xưng nguyên ngữ trong bản gốc (VD: 俺, 私, 나, 저, 我)",
+    )
+    address_raw: str = Field(
+        default="",
+        description="Cách gọi đối phương nguyên ngữ trong bản gốc (VD: お前, 師匠, 당신, 님)",
+    )
+    suggested_pair_vi: str = Field(
+        default="",
+        description=(
+            "BẮT BUỘC 100% tiếng Việt dạng 'Tự xưng-Gọi đối phương' "
+            "(VD: 'Tôi-Ngài', 'Em-Anh', 'Ta-Ngươi', 'Cháu-Bác'). "
+            "TUYỆT ĐỐI KHÔNG chứa tiếng Hàn, tiếng Nhật hay chữ Hán."
+        ),
+    )
+    emotion_note: str = Field(
+        default="",
+        description=(
+            "BẮT BUỘC 100% tiếng Việt mô tả ngắn gọn sắc thái quan hệ/cảm xúc "
+            "(VD: 'Lịch sự, kính trọng', 'Căng thẳng, đề phòng'). "
+            "TUYỆT ĐỐI KHÔNG chứa tiếng Hàn, tiếng Nhật hay chữ Hán."
+        ),
+    )
+    evidence_quote: str = Field(
+        default="",
+        description="Trích nguyên văn 1 câu thoại ngắn tiêu biểu từ văn bản gốc",
+    )
+    rtas_score: float = Field(
+        default=3.5,
+        description="Điểm gắn kết & thái độ thực tế từ 1.0 đến 5.0 theo thang quy chuẩn (KHÔNG để mặc định 3.5 đồng loạt)",
+    )
 
 
 class ChapterMapSchema(BaseModel):
-    main_events: list[str] = Field(default_factory=list)
+    main_events: list[str] = Field(
+        default_factory=list,
+        description="3–8 sự kiện chính theo đúng trình tự thời gian, viết 100% bằng tiếng Việt",
+    )
     characters_actual: list[MapCharacterEntry] = Field(default_factory=list)
     characters_mentioned: list[MapCharacterEntry] = Field(default_factory=list)
     dialogue_interactions: list[DialogueInteractionEntry] = Field(default_factory=list)
 
 
 class SubArcStateEntry(BaseModel):
-    character_name: str
-    subarc: str = ""
-    current_state: str = ""
-    notes: str = ""
+    character_name: str = Field(description="Tên nhân vật khớp với danh sách ACTUAL")
+    subarc: str = Field(default="", description="100% tiếng Việt: tên nhánh/chặng phát triển tâm lý hiện tại")
+    current_state: str = Field(default="", description="100% tiếng Việt: trạng thái tâm lý/vị thế hiện tại")
+    notes: str = Field(default="", description="100% tiếng Việt: ghi chú chuyển biến ngắn gọn")
 
 
 class CharacterProfileEntry(BaseModel):
-    canonical_name: str
-    archetype: str = "NORMAL"
-    default_pair: str = ""
-    rtas_baseline: float = 3.5
+    canonical_name: str = Field(
+        description="Tên nhân vật khớp chính xác với một nhân vật trong danh sách ACTUAL ở đầu prompt"
+    )
+    archetype: str = Field(
+        default="NORMAL",
+        description="Mã Archetype chuẩn phân hóa theo quy chuẩn (KHÔNG gán NORMAL hàng loạt)",
+    )
+    default_pair: str = Field(
+        default="",
+        description=(
+            "BẮT BUỘC 100% tiếng Việt: cặp xưng hô mặc định tiêu biểu nhất của nhân vật dạng "
+            "'Tự xưng-Gọi đối phương' (VD: 'Ta-Ngươi', 'Tôi-Anh', 'Tôi-Ngài', 'Cháu-Bác', 'Anh-Em'). "
+            "KHÔNG để trống, KHÔNG chứa tiếng Hàn/Nhật/Trung và KHÔNG gán 'Tôi-Cậu' đồng loạt cho tất cả."
+        ),
+    )
+    rtas_baseline: float = Field(
+        default=3.5,
+        description=(
+            "Điểm gắn kết nền thực tế (1.0–5.0) phản ánh tính cách và mặt bằng quan hệ của nhân vật "
+            "(phân hóa rõ từ 1.2 đến 4.8, KHÔNG để mặc định 3.5 hàng loạt)."
+        ),
+    )
 
 
 class RelationshipScoreEntry(BaseModel):
-    source: str
-    target: str
-    rtas_score: float = 3.5
-    notes: str = ""
+    source: str = Field(description="Tên người nói khớp với danh sách ACTUAL")
+    target: str = Field(description="Tên người nghe khớp với danh sách ACTUAL")
+    rtas_score: float = Field(
+        default=3.5,
+        description="Điểm gắn kết thực tế (1.0–5.0), phân hóa rõ theo thái độ hội thoại",
+    )
+    notes: str = Field(
+        default="",
+        description="BẮT BUỘC 100% tiếng Việt mô tả ngắn sắc thái quan hệ. TUYỆT ĐỐI KHÔNG chứa tiếng Hàn/Nhật/Trung.",
+    )
 
 
 class VolumeReduceSchema(BaseModel):
-    volume_summary: str = ""
-    rtas_current_avg: float = 3.5
-    rtas_drift: str = ""
+    volume_summary: str = Field(
+        default="",
+        description="Đoạn tóm tắt mạch truyện chính của cả tập bằng 100% tiếng Việt (5–10 câu, súc tích)",
+    )
+    rtas_current_avg: float = Field(
+        default=3.5,
+        description="Điểm trung bình mức độ gắn kết/sắc thái cảm xúc thực tế của cả tập (1.0–5.0)",
+    )
+    rtas_drift: str = Field(
+        default="",
+        description="100% tiếng Việt: nhận xét ngắn về xu hướng biến động cảm xúc/quan hệ so với nền",
+    )
     sub_arc_states: list[SubArcStateEntry] = Field(default_factory=list)
-    character_profiles: list[CharacterProfileEntry] = Field(default_factory=list)
+    character_profiles: list[CharacterProfileEntry] = Field(
+        default_factory=list,
+        description="Hồ sơ tổng hợp cho TẤT CẢ nhân vật ACTUAL xuất hiện trong tập (đủ archetype, default_pair tiếng Việt, rtas_baseline phân hóa)",
+    )
     relationship_scores: list[RelationshipScoreEntry] = Field(default_factory=list)
+
+
+class RepairRelationshipEntry(BaseModel):
+    rel_id: int = Field(description="ID của bản ghi quan hệ cần chuẩn hóa")
+    pair_pronoun_vi: str = Field(
+        default="",
+        description=(
+            "Cặp xưng hô chuẩn 100% tiếng Việt dạng 'Tự xưng-Gọi đối phương' "
+            "(VD: 'Tôi-Ngài', 'Ta-Ngươi', 'Tôi-Anh', 'Chúng tôi-Các người'). "
+            "TUYỆT ĐỐI KHÔNG chứa tiếng Hàn, tiếng Nhật hay chữ Hán."
+        ),
+    )
+    notes_vi: str = Field(
+        default="",
+        description=(
+            "Ghi chú sắc thái quan hệ 100% tiếng Việt ngắn gọn, tự nhiên "
+            "(KHÔNG viết lại hậu tố [Raw: ...], hệ thống sẽ tự giữ nguyên)."
+        ),
+    )
+
+
+class RepairRelationshipsSchema(BaseModel):
+    items: list[RepairRelationshipEntry] = Field(default_factory=list)
 
 
 _MAP_SYSTEM_PROMPT = """Bạn là chuyên gia phân tích cốt truyện, tính cách nhân vật và xưng hô Light Novel / Web Novel.
 Nhiệm vụ: Đọc chương truyện gốc và trích xuất JSON chính xác theo schema yêu cầu.
 
-QUY TẮC BẮT BUỘC:
-1. `main_events`: 3–8 sự kiện chính theo đúng trình tự thời gian, viết ngắn gọn bằng tiếng Việt.
+QUY TẮC NGÔN NGỮ TUYỆT ĐỐI:
+- CÁC TRƯỜNG PHẢI VIẾT 100% BẰNG TIẾNG VIỆT (TUYỆT ĐỐI CẤM chữ Hàn/Hangul, chữ Nhật/Kana, chữ Hán): `main_events`, `personality_note`, `suggested_pair_vi`, `emotion_note`.
+- CHỈ được giữ nguyên ngữ bản gốc ở đúng 3 trường: `evidence_quote`, `self_pronoun_raw`, `address_raw` (và tên gốc ở `name`).
+
+QUY TẮC TRÍCH XUẤT BẮT BUỘC:
+1. `main_events`: 3–8 sự kiện chính theo đúng trình tự thời gian, viết ngắn gọn bằng 100% tiếng Việt.
 2. `characters_actual`: danh sách nhân vật trực tiếp có mặt/hành động/thoại trong chương:
    - `name`: tên gốc trong raw
    - `display_name`: tên Romaji/Việt
    - `aliases`: biệt danh xuất hiện trong chương
-   - `personality_note`: nhận xét ngắn về tính cách, vai vế hoặc thái độ thể hiện trong chương
+   - `personality_note`: nhận xét ngắn bằng 100% tiếng Việt về tính cách, vai vế hoặc thái độ thể hiện trong chương
    - `archetype_hint`: 1 mã Archetype sát nhất theo quy chuẩn (KHÔNG gán đồng loạt NORMAL)
 3. `characters_mentioned`: nhân vật chỉ được nhắc tên gián tiếp, không xuất hiện trực tiếp trong cảnh.
 4. `dialogue_interactions`: trích xuất MỌI cặp tương tác hội thoại trực tiếp giữa 2 nhân vật cụ thể trong chương:
    - `speaker`: tên người nói (khớp với tên trong `characters_actual`)
    - `listener`: tên người nghe (khớp với tên trong `characters_actual`)
-   - `self_pronoun_raw`: đại từ tự xưng trong bản gốc (VD: 俺, 私, 僕, わし, 我, 나...)
-   - `address_raw`: cách gọi đối phương trong bản gốc (VD: お前, 貴様, ルディ, 師匠, 선배...)
-   - `suggested_pair_vi`: gợi ý cặp xưng hô tiếng Việt dạng "Tự xưng-Gọi đối phương"
-   - `emotion_note`: sắc thái quan hệ/cảm xúc ngắn gọn
+   - `self_pronoun_raw`: đại từ tự xưng trong bản gốc (VD: 俺, 私, 僕, わし, 我, 나, 저...)
+   - `address_raw`: cách gọi đối phương trong bản gốc (VD: お前, 貴様, ルディ, 師匠, 선배, 당신...)
+   - `suggested_pair_vi`: gợi ý cặp xưng hô **100% tiếng Việt** dạng "Tự xưng-Gọi đối phương" (VD: "Tôi-Ngài", "Ta-Ngươi", "Em-Anh", "Tôi-Ông chủ"). CẤM để sót tiếng Hàn/Nhật/Trung như "나-당신" hay "저-마구간지기님".
+   - `emotion_note`: sắc thái quan hệ/cảm xúc ngắn gọn bằng **100% tiếng Việt**. CẤM viết tiếng Hàn/Nhật/Trung.
    - `evidence_quote`: trích nguyên văn 1 câu thoại ngắn tiêu biểu từ văn bản gốc
    - `rtas_score`: điểm gắn kết & thái độ thực tế từ 1.0 đến 5.0 theo thang quy chuẩn (KHÔNG để mặc định 3.5 hàng loạt).
 5. Trả về đúng JSON hợp lệ, không thêm lời giải thích ngoài JSON."""
@@ -196,14 +323,28 @@ QUY TẮC BẮT BUỘC:
 
 _REDUCE_SYSTEM_PROMPT = """Bạn là biên tập viên tổng hợp Continuity Pack cho Light Novel / Web Novel tiếng Việt.
 Dựa trên tóm tắt sự kiện các chương, ghi chú tính cách nhân vật và các cặp tương tác của tập, hãy trả về JSON gồm:
-- `volume_summary`: đoạn tóm tắt mạch truyện chính của cả tập bằng tiếng Việt (5–10 câu, súc tích, chính xác).
+- `volume_summary`: đoạn tóm tắt mạch truyện chính của cả tập bằng 100% tiếng Việt (5–10 câu, súc tích, chính xác).
 - `rtas_current_avg`: điểm trung bình mức độ gắn kết/sắc thái cảm xúc của tập (1.0–5.0).
-- `rtas_drift`: nhận xét ngắn về xu hướng biến động cảm xúc/quan hệ so với nền.
-- `sub_arc_states`: trạng thái phát triển tâm lý/arc (`character_name`, `subarc`, `current_state`, `notes`) cho các nhân vật có chuyển biến trong tập.
-- `character_profiles`: hồ sơ tổng hợp cho từng nhân vật quan trọng (`canonical_name`, `archetype`, `default_pair`, `rtas_baseline`) phân hóa rõ theo quy chuẩn.
-- `relationship_scores`: điểm gắn kết thực tế (`source`, `target`, `rtas_score`, `notes`) cho các cặp tương tác trong tập (phân hóa thực tế 1.0–5.0, KHÔNG gán đồng loạt 3.5).
+- `rtas_drift`: nhận xét ngắn bằng 100% tiếng Việt về xu hướng biến động cảm xúc/quan hệ so với nền.
+- `sub_arc_states`: trạng thái phát triển tâm lý/arc bằng 100% tiếng Việt (`character_name`, `subarc`, `current_state`, `notes`) cho các nhân vật có chuyển biến trong tập.
+- `character_profiles`: hồ sơ tổng hợp cho **TẤT CẢ** nhân vật trong danh sách ACTUAL (`canonical_name`, `archetype`, `default_pair`, `rtas_baseline`):
+  + `canonical_name`: giữ đúng tên gốc hoặc tên hiển thị trong danh sách ACTUAL để khớp chính xác.
+  + `archetype`: phân hóa rõ theo quy chuẩn, KHÔNG gán NORMAL đồng loạt.
+  + `default_pair`: **BẮT BUỘC 100% tiếng Việt** phản ánh cách xưng hô mặc định đặc trưng nhất của nhân vật (VD: "Tôi-Anh", "Tôi-Ngài", "Ta-Ngươi", "Lão-Cậu", "Em-Anh", "Tôi-Cô", "Cháu-Bác"), KHÔNG để trống và KHÔNG lặp "Tôi-Cậu" cho tất cả.
+  + `rtas_baseline`: điểm nền thực tế 1.0–5.0 dựa trên tính cách và các cặp quan hệ thực tế của nhân vật (phân hóa rõ, KHÔNG để 3.5 hàng loạt).
+- `relationship_scores`: điểm gắn kết thực tế (`source`, `target`, `rtas_score`, `notes`) cho các cặp tương tác trong tập (phân hóa thực tế 1.0–5.0, `notes` **100% tiếng Việt**).
 
+QUY TẮC NGÔN NGỮ TUYỆT ĐỐI: Mọi trường mô tả (`volume_summary`, `rtas_drift`, `sub_arc_states`, `default_pair`, `notes`) PHẢI viết **100% bằng tiếng Việt**, TUYỆT ĐỐI KHÔNG chứa chữ Hàn/Nhật/Trung.
 TUYỆT ĐỐI KHÔNG xuất XML và KHÔNG liệt kê Glossary."""
+
+
+_REPAIR_VI_SYSTEM_PROMPT = """Bạn là biên tập viên chuẩn hóa tiếng Việt cho bảng Xưng hô Light Novel / Web Novel.
+Bạn sẽ nhận danh sách JSON các bản ghi quan hệ đang bị lẫn tiếng Hàn/Nhật/Trung ở cột `pair_pronoun` hoặc `notes`.
+Nhiệm vụ:
+1. Chuyển `pair_pronoun_vi` sang cặp xưng hô **100% tiếng Việt** tự nhiên dạng "Tự xưng-Gọi đối phương" (VD: "우리-너희" -> "Chúng ta-Các ngươi", "나-당신" -> "Tôi-Ngài" hoặc "Tôi-Anh", "저-후작 각하" -> "Tôi-Hầu tước đại nhân" hoặc "Thần-Ngài", "저-마구간지기님" -> "Tôi-Bác giữ ngựa", "내-자네" -> "Ta-Cậu"). Dựa vào ngữ cảnh nhân vật, câu thoại và phần ghi chú đi kèm.
+2. Chuyển `notes_vi` sang **100% tiếng Việt** ngắn gọn, sát sắc thái gốc (KHÔNG kèm hậu tố `[Raw: ...]`, hệ thống sẽ tự giữ lại nguyên vẹn).
+3. TUYỆT ĐỐI KHÔNG để sót bất kỳ ký tự Hàn (Hangul), Nhật (Kana) hay Hán tự nào trong `pair_pronoun_vi` và `notes_vi`.
+4. Trả về đúng JSON hợp lệ theo schema với đầy đủ `rel_id` đầu vào."""
 
 
 def _norm_key(value: str) -> str:
@@ -941,19 +1082,49 @@ def run_reduce_and_merge(
                 existing_pair_set.add((b, a))
                 missing_reverse_created += 1
 
-        # Prepare compact input for the single AI REDUCE call (with MAP personality hints & pair interactions)
+        # Build per-character relationship summary from DB to enrich the REDUCE prompt
+        all_rels_after_merge = conn.execute(
+            """
+            SELECT id, source_char_id, target_char_id, pair_pronoun, rtas_score
+            FROM relationships
+            WHERE series_id = ?
+            """,
+            (series_id,),
+        ).fetchall()
+        char_rel_scores: dict[int, list[float]] = defaultdict(list)
+        char_out_pairs: dict[int, list[str]] = defaultdict(list)
+        for rel_r in all_rels_after_merge:
+            s_id = int(rel_r["source_char_id"])
+            t_id = int(rel_r["target_char_id"])
+            sc = _clamp_rtas(rel_r["rtas_score"], 3.5)
+            char_rel_scores[s_id].append(sc)
+            char_rel_scores[t_id].append(sc)
+            pp = str(rel_r["pair_pronoun"] or "").strip()
+            if pp and not _contains_non_vietnamese_script(pp):
+                char_out_pairs[s_id].append(pp)
+
+        # Prepare compact input for ALL ACTUAL characters in the single AI REDUCE call
         actual_char_lines: list[str] = []
         for cid in sorted(actual_char_ids):
             if cid not in chars_by_id:
                 continue
             c_info = chars_by_id[cid]
-            notes_sample = "; ".join(char_map_notes.get(cid, [])[:3])
+            notes_sample = "; ".join(char_map_notes.get(cid, [])[:2])
             hints_sample = ", ".join(sorted(set(char_arch_hints.get(cid, []))))
-            extra = ""
+            scores_list = char_rel_scores.get(cid, [])
+            pairs_list = char_out_pairs.get(cid, [])
+            extra_parts: list[str] = []
             if hints_sample:
-                extra += f" | Gợi ý: {hints_sample}"
+                extra_parts.append(f"Gợi ý: {hints_sample}")
+            if scores_list:
+                avg_c = sum(scores_list) / len(scores_list)
+                extra_parts.append(f"TB quan hệ: {avg_c:.2f}")
+            if pairs_list:
+                uniq_pairs = list(dict.fromkeys(pairs_list))[:3]
+                extra_parts.append(f"Xưng hô: {' / '.join(uniq_pairs)}")
             if notes_sample:
-                extra += f" | Ghi chú: {notes_sample}"
+                extra_parts.append(f"Ghi chú: {notes_sample}")
+            extra = (" | " + " | ".join(extra_parts)) if extra_parts else ""
             actual_char_lines.append(
                 f"- {c_info['canonical_name']} ({c_info['display_name']}){extra}"
             )
@@ -976,27 +1147,58 @@ def run_reduce_and_merge(
     sub_arc_updated = 0
     profiles_updated = 0
     rel_scores_updated = 0
+    relationships_repaired = 0
 
     def _resolve_char_id_fuzzy(raw_label: str) -> int | None:
-        nk = _norm_key(raw_label)
+        raw_clean = (raw_label or "").strip()
+        nk = _norm_key(raw_clean)
         if not nk:
             return None
+
+        # 1. Exact NFKC lookup across canonical_name, display_name, ai_display_name, aliases_json
         cid = name_to_char_id.get(nk)
         if cid is not None:
             return cid
+
+        # 2. Extract parenthetical segments like "위드 (Weed)" or "Lee Hyun (이현)"
+        sub_tokens: list[str] = [nk]
+        if "(" in raw_clean or ")" in raw_clean:
+            for part in re.split(r"[()（）]", raw_clean):
+                pk = _norm_key(part)
+                if pk and pk not in sub_tokens:
+                    sub_tokens.append(pk)
+                    hit = name_to_char_id.get(pk)
+                    if hit is not None:
+                        return hit
+
+        # 3. Substring / alias NFKC scan across canonical_name, display_name, ai_display_name, and aliases_json
         for cand_id, c_info in chars_by_id.items():
-            if nk in _norm_key(c_info["display_name"]) or nk in _norm_key(c_info["canonical_name"]):
-                return cand_id
+            cand_keys = [
+                _norm_key(c_info.get("canonical_name", "")),
+                _norm_key(c_info.get("display_name", "")),
+                _norm_key(c_info.get("ai_display_name", "")),
+                *[_norm_key(a) for a in _load_existing_aliases(c_info.get("aliases_json"))],
+            ]
+            cand_keys = [ck for ck in cand_keys if ck]
+            for tk in sub_tokens:
+                if any(tk == ck for ck in cand_keys):
+                    return cand_id
+            for tk in sub_tokens:
+                if len(tk) < 2:
+                    continue
+                if any(tk in ck or (len(ck) >= 2 and ck in tk) for ck in cand_keys):
+                    return cand_id
         return None
 
     if not skip_ai_summary:
         reduce_prompt = (
             f"Bộ truyện: {series_title} — Tập {volume_number}: {vol_row['title']}\n"
             f"RTAS nền đầu tập: {vol_row['rtas_baseline']}\n\n"
-            f"Nhân vật xuất hiện chính (ACTUAL):\n"
-            + ("\n".join(actual_char_lines[:45]) or "(Không có)")
+            f"Nhân vật xuất hiện chính (ACTUAL — {len(actual_char_lines)} nhân vật, "
+            f"hãy chấm đủ character_profiles với archetype, default_pair tiếng Việt và rtas_baseline phân hóa):\n"
+            + ("\n".join(actual_char_lines) or "(Không có)")
             + "\n\nCác cặp tương tác hội thoại chính trong tập:\n"
-            + ("\n".join(active_rel_lines[:60]) or "(Không có)")
+            + ("\n".join(active_rel_lines[:150]) or "(Không có)")
             + "\n\nDiễn biến chính theo từng chương:\n"
             + "\n".join(chapter_events_for_ai)
         )
@@ -1054,7 +1256,7 @@ def run_reduce_and_merge(
                     )
                     sub_arc_updated += 1
 
-            # Apply REDUCE character_profiles (protect user-edited non-NORMAL archetypes!)
+            # Apply REDUCE character_profiles (protect user-edited non-default values!)
             for prof in reduce_obj.character_profiles:
                 cid = _resolve_char_id_fuzzy(prof.canonical_name)
                 if cid is None or cid not in chars_by_id:
@@ -1074,7 +1276,12 @@ def run_reduce_and_merge(
                     c_params.append(new_arch)
                 new_pair = (prof.default_pair or "").strip()
                 cur_pair = str(cur_row["default_pair"] or "").strip()
-                if new_pair and cur_pair in ("", "Tôi-Cậu"):
+                if (
+                    new_pair
+                    and not _contains_non_vietnamese_script(new_pair)
+                    and cur_pair in ("", "Tôi-Cậu")
+                    and new_pair != cur_pair
+                ):
                     c_updates.append("default_pair = ?")
                     c_params.append(new_pair)
                 new_base = _clamp_rtas(prof.rtas_baseline, 3.5)
@@ -1119,6 +1326,73 @@ def run_reduce_and_merge(
                         (new_score, int(rel_row["id"])),
                     )
                 rel_scores_updated += 1
+
+        # Step D: Post-processing Vietnamese sanitizer for unlocked relationships
+        # (fixes Hangul/Kana/Hanzi leaks including ones from cached MAP summary_json)
+        relationships_repaired = _repair_non_vietnamese_relationships(
+            series_id,
+            model_override=model_override,
+            pool=active_pool,
+            db_path=db_path,
+        )
+
+        # Step E: Deterministic fallback derivation for ACTUAL characters still stuck at default
+        # (uses actual relationships in DB if AI skipped a character in character_profiles)
+        with db_session(db_path) as conn:
+            fresh_rels = conn.execute(
+                """
+                SELECT source_char_id, target_char_id, pair_pronoun, rtas_score
+                FROM relationships
+                WHERE series_id = ?
+                """,
+                (series_id,),
+            ).fetchall()
+            fb_scores: dict[int, list[float]] = defaultdict(list)
+            fb_pairs: dict[int, list[str]] = defaultdict(list)
+            for rr in fresh_rels:
+                sid = int(rr["source_char_id"])
+                tid = int(rr["target_char_id"])
+                sc = _clamp_rtas(rr["rtas_score"], 3.5)
+                fb_scores[sid].append(sc)
+                fb_scores[tid].append(sc)
+                pp = str(rr["pair_pronoun"] or "").strip()
+                if pp and pp != "Tôi-Cậu" and not _contains_non_vietnamese_script(pp):
+                    fb_pairs[sid].append(pp)
+
+            for cid in sorted(actual_char_ids):
+                cur_row = conn.execute(
+                    "SELECT default_pair, rtas_baseline FROM characters WHERE id = ?",
+                    (cid,),
+                ).fetchone()
+                if cur_row is None:
+                    continue
+                fb_updates: list[str] = []
+                fb_params: list[Any] = []
+                cur_pair = str(cur_row["default_pair"] or "").strip()
+                cur_base = float(cur_row["rtas_baseline"] or 3.5)
+
+                if cur_pair in ("", "Tôi-Cậu") and fb_pairs.get(cid):
+                    candidates = fb_pairs[cid]
+                    best_pair = max(dict.fromkeys(candidates), key=candidates.count)
+                    fb_updates.append("default_pair = ?")
+                    fb_params.append(best_pair)
+
+                if abs(cur_base - 3.5) < 0.01 and fb_scores.get(cid):
+                    scores_for_char = fb_scores[cid]
+                    non_default = [s for s in scores_for_char if abs(s - 3.5) >= 0.05]
+                    pool_scores = non_default or scores_for_char
+                    avg_sc = round(sum(pool_scores) / len(pool_scores), 2)
+                    if abs(avg_sc - 3.5) >= 0.05:
+                        fb_updates.append("rtas_baseline = ?")
+                        fb_params.append(avg_sc)
+
+                if fb_updates:
+                    fb_params.append(cid)
+                    conn.execute(
+                        f"UPDATE characters SET {', '.join(fb_updates)} WHERE id = ?",
+                        fb_params,
+                    )
+                    profiles_updated += 1
     else:
         with db_session(db_path) as conn:
             conn.execute(
@@ -1130,7 +1404,8 @@ def run_reduce_and_merge(
         progress_cb(
             2,
             2,
-            f"Hoàn tất tổng hợp: {len(actual_char_ids)} nhân vật, {relationships_added} quan hệ mới, bảo toàn {locked_preserved} cặp đã khóa.",
+            f"Hoàn tất tổng hợp: {len(actual_char_ids)} nhân vật, {relationships_added} quan hệ mới, "
+            f"chuẩn hóa {relationships_repaired} cặp ngoại ngữ, bảo toàn {locked_preserved} cặp đã khóa.",
         )
 
     return {
@@ -1146,11 +1421,144 @@ def run_reduce_and_merge(
         "sub_arc_updated": sub_arc_updated,
         "profiles_updated": profiles_updated,
         "rel_scores_updated": rel_scores_updated,
+        "relationships_repaired": relationships_repaired,
         "volume_summary": volume_summary,
         "rtas_current_avg": rtas_current_avg,
         "rtas_drift": rtas_drift,
         "used_slot": ai_used_slot,
     }
+
+
+def _repair_non_vietnamese_relationships(
+    series_id: int,
+    rel_ids: list[int] | None = None,
+    *,
+    model_override: str | None = None,
+    pool: GeminiPool | None = None,
+    db_path: Path | str | None = None,
+) -> int:
+    """Detect Hangul/Kana/Hanzi in unlocked relationships (pair_pronoun or notes outside [Raw: ...]) and batch-repair to Vietnamese."""
+    active_pool = pool or gemini_pool
+
+    with db_session(db_path) as conn:
+        if rel_ids is not None:
+            if not rel_ids:
+                return 0
+            placeholders = ",".join("?" for _ in rel_ids)
+            rows = conn.execute(
+                f"""
+                SELECT r.id, r.pair_pronoun, r.notes, r.evidence_quote, r.is_locked,
+                       sc.display_name AS source_name, tc.display_name AS target_name
+                FROM relationships r
+                JOIN characters sc ON sc.id = r.source_char_id
+                JOIN characters tc ON tc.id = r.target_char_id
+                WHERE r.series_id = ? AND r.is_locked = 0 AND r.id IN ({placeholders})
+                ORDER BY r.id ASC
+                """,
+                [series_id, *rel_ids],
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT r.id, r.pair_pronoun, r.notes, r.evidence_quote, r.is_locked,
+                       sc.display_name AS source_name, tc.display_name AS target_name
+                FROM relationships r
+                JOIN characters sc ON sc.id = r.source_char_id
+                JOIN characters tc ON tc.id = r.target_char_id
+                WHERE r.series_id = ? AND r.is_locked = 0
+                ORDER BY r.id ASC
+                """,
+                (series_id,),
+            ).fetchall()
+
+    dirty_items: list[dict[str, Any]] = []
+    meta_by_id: dict[int, dict[str, Any]] = {}
+    for r in rows:
+        rid = int(r["id"])
+        pair_val = str(r["pair_pronoun"] or "").strip()
+        notes_val = str(r["notes"] or "").strip()
+        note_body, raw_suffix = _split_raw_suffix(notes_val)
+        pair_bad = _contains_non_vietnamese_script(pair_val)
+        note_bad = _contains_non_vietnamese_script(note_body)
+        if not (pair_bad or note_bad):
+            continue
+        meta_by_id[rid] = {
+            "pair_bad": pair_bad,
+            "note_bad": note_bad,
+            "raw_suffix": raw_suffix,
+        }
+        dirty_items.append(
+            {
+                "rel_id": rid,
+                "speaker": str(r["source_name"] or ""),
+                "listener": str(r["target_name"] or ""),
+                "pair_pronoun": pair_val,
+                "notes": note_body,
+                "raw_hint": raw_suffix,
+                "evidence_quote": str(r["evidence_quote"] or "")[:200],
+            }
+        )
+
+    if not dirty_items:
+        return 0
+
+    repaired_count = 0
+    chunk_size = 50
+    for start in range(0, len(dirty_items), chunk_size):
+        batch = dirty_items[start : start + chunk_size]
+        prompt = (
+            "Hãy chuẩn hóa toàn bộ danh sách quan hệ sau sang 100% tiếng Việt "
+            "(trả về đúng JSON schema `items` với đầy đủ `rel_id`):\n\n"
+            + json.dumps(batch, ensure_ascii=False, indent=2)
+        )
+        try:
+            resp = active_pool.generate_content(
+                prompt,
+                system_instruction=_REPAIR_VI_SYSTEM_PROMPT,
+                temperature=0.2,
+                response_mime_type="application/json",
+                response_schema=RepairRelationshipsSchema,
+                task_type="continuity_repair",
+                models=[model_override] if model_override and model_override.strip() else None,
+            )
+            parsed = RepairRelationshipsSchema.model_validate(_parse_json_object(resp.text))
+        except Exception as exc:
+            logger.warning("Vietnamese post-repair skipped for batch due to error: %s", exc)
+            continue
+
+        with db_session(db_path) as conn:
+            for item in parsed.items:
+                meta = meta_by_id.get(int(item.rel_id))
+                if meta is None:
+                    continue
+                updates: list[str] = []
+                params: list[Any] = []
+                if meta["pair_bad"]:
+                    clean_pair = (item.pair_pronoun_vi or "").strip()
+                    if clean_pair and not _contains_non_vietnamese_script(clean_pair):
+                        updates.append("pair_pronoun = ?")
+                        params.append(clean_pair)
+                if meta["note_bad"]:
+                    clean_body, _ = _split_raw_suffix(item.notes_vi or "")
+                    if clean_body and not _contains_non_vietnamese_script(clean_body):
+                        final_note = (
+                            f"{clean_body} {meta['raw_suffix']}".strip()
+                            if meta["raw_suffix"]
+                            else clean_body
+                        )
+                        updates.append("notes = ?")
+                        params.append(final_note)
+                if updates:
+                    params.extend([int(item.rel_id), series_id])
+                    cur = conn.execute(
+                        f"UPDATE relationships SET {', '.join(updates)} "
+                        f"WHERE id = ? AND series_id = ? AND is_locked = 0",
+                        params,
+                    )
+                    if cur.rowcount > 0:
+                        repaired_count += 1
+
+    return repaired_count
 
 
 def sync_characters_from_glossary(

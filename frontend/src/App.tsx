@@ -544,9 +544,12 @@ export function App() {
     }
 
     const onScroll = () => {
-      if (restoringScrollRef.current) return
+      if (restoringScrollRef.current || el.dataset.suspendScrollSave === '1') {
+        return
+      }
       if (rafSave) window.cancelAnimationFrame(rafSave)
       rafSave = window.requestAnimationFrame(() => {
+        if (el.dataset.suspendScrollSave === '1') return
         try {
           window.localStorage.setItem(storageKey, String(Math.round(el.scrollTop)))
         } catch {
@@ -600,7 +603,8 @@ export function App() {
 
         <main
           ref={mainScrollRef}
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden"
+          data-main-scroll="1"
+          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]"
         >
           {activeSection === 'dashboard' && (
             <DashboardPage

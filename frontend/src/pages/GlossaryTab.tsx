@@ -261,9 +261,137 @@ export function GlossaryTab({
     ],
   )
 
+  const [pageInput, setPageInput] = useState<string>('1')
+  const savedTableScrollRef = useRef<number>(0)
+  const scrollBehaviorOnLoadRef = useRef<'preserve' | 'reset-top'>('preserve')
+  const searchSnapshotRef = useRef<{
+    prevPage: number
+    prevTableScrollTop: number
+    prevOuterScrollTop: number
+  } | null>(null)
+  const pendingOuterScrollRestoreRef = useRef<number | null>(null)
+  const skipNextFilterResetRef = useRef(false)
+  const filterEffectMountedRef = useRef(false)
+  const prevSearchTrimmedRef = useRef('')
+
+  const getMainScrollEl = () =>
+    typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('[data-main-scroll="1"]')
+      : null
+
+  const persistTableScrollToSession = useCallback(
+    (top: number) => {
+      if (!seriesId || searchSnapshotRef.current) return
+      try {
+        window.sessionStorage.setItem(
+          `ln-studio-glossary-table-scroll:${seriesId}`,
+          String(Math.round(Math.max(0, top))),
+        )
+      } catch {
+        // ignore
+      }
+    },
+    [seriesId],
+  )
+
+  // Hydrate saved table scrollTop when returning to Glossary tab for the same series
   useEffect(() => {
+    if (!seriesId) return
+    try {
+      const raw = window.sessionStorage.getItem(
+        `ln-studio-glossary-table-scroll:${seriesId}`,
+      )
+      const parsed = raw ? Number(raw) : 0
+      if (Number.isFinite(parsed) && parsed > 0) {
+        savedTableScrollRef.current = parsed
+        scrollBehaviorOnLoadRef.current = 'preserve'
+      }
+    } catch {
+      // ignore
+    }
+  }, [seriesId])
+
+  // Ensure main scroll save flag is always released on unmount
+  useEffect(() => {
+    return () => {
+      const mainEl = getMainScrollEl()
+      if (mainEl && mainEl.dataset.suspendScrollSave === '1') {
+        delete mainEl.dataset.suspendScrollSave
+      }
+    }
+  }, [])
+
+  const handleSearchInputChange = useCallback(
+    (nextVal: string, immediateClear = false) => {
+      const prevTrimmed = prevSearchTrimmedRef.current
+      const nextTrimmed = nextVal.trim()
+      prevSearchTrimmedRef.current = nextTrimmed
+
+      if (!prevTrimmed && nextTrimmed) {
+        // Empty -> Non-empty: capture exact browsing snapshot and suspend outer scroll overwrite
+        const mainEl = getMainScrollEl()
+        searchSnapshotRef.current = {
+          prevPage: page,
+          prevTableScrollTop:
+            tableContainerRef.current?.scrollTop ?? savedTableScrollRef.current,
+          prevOuterScrollTop: mainEl?.scrollTop ?? 0,
+        }
+        if (mainEl) {
+          mainEl.dataset.suspendScrollSave = '1'
+        }
+        scrollBehaviorOnLoadRef.current = 'reset-top'
+      } else if (prevTrimmed && !nextTrimmed) {
+        // Non-empty -> Empty: restore exact browsing snapshot (page + inner scroll + outer scroll)
+        const snap = searchSnapshotRef.current
+        searchSnapshotRef.current = null
+        if (snap) {
+          skipNextFilterResetRef.current = true
+          scrollBehaviorOnLoadRef.current = 'preserve'
+          savedTableScrollRef.current = snap.prevTableScrollTop
+          pendingOuterScrollRestoreRef.current = snap.prevOuterScrollTop
+          setPage(snap.prevPage)
+        } else {
+          const mainEl = getMainScrollEl()
+          if (mainEl) delete mainEl.dataset.suspendScrollSave
+        }
+      }
+
+      setSearchInput(nextVal)
+      if (immediateClear && !nextTrimmed) {
+        setDebouncedSearch('')
+      }
+    },
+    [page],
+  )
+
+  const goToPage = useCallback(
+    (targetPage: number) => {
+      scrollBehaviorOnLoadRef.current = 'reset-top'
+      savedTableScrollRef.current = 0
+      persistTableScrollToSession(0)
+      if (targetPage === page && tableContainerRef.current) {
+        tableContainerRef.current.scrollTop = 0
+        setScrollTop(0)
+      }
+      setPage(targetPage)
+    },
+    [page, persistTableScrollToSession],
+  )
+
+  useEffect(() => {
+    if (!filterEffectMountedRef.current) {
+      filterEffectMountedRef.current = true
+      return
+    }
+    if (skipNextFilterResetRef.current) {
+      skipNextFilterResetRef.current = false
+      clearSelection()
+      return
+    }
     setPage(1)
     clearSelection()
+    scrollBehaviorOnLoadRef.current = 'reset-top'
+    savedTableScrollRef.current = 0
     if (tableContainerRef.current) {
       tableContainerRef.current.scrollTop = 0
       setScrollTop(0)
@@ -281,7 +409,6 @@ export function GlossaryTab({
     debouncedSearch,
     sortBy,
     sortDir,
-    pageSize,
     clearSelection,
   ])
 
@@ -344,9 +471,6 @@ export function GlossaryTab({
     page,
   ])
 
-  const [pageInput, setPageInput] = useState<string>('1')
-  const savedTableScrollRef = useRef<number>(0)
-
   useEffect(() => {
     setPageInput(String(page))
   }, [page])
@@ -355,25 +479,68 @@ export function GlossaryTab({
     void loadGlossary()
   }, [loadGlossary])
 
-  // Restore saved table scroll position cleanly after any data/page/filter update (clamped to new scrollHeight)
+  // Split table scroll behavior:
+  // - 'reset-top' on explicit page navigation or filter change -> scrollTop = 0
+  // - 'preserve' on same-page updates, inline edits, pageSize change, search clear, or tab return -> restore clamped scrollTop
   useLayoutEffect(() => {
     const el = tableContainerRef.current
     if (!el || loading) return
-    const target = savedTableScrollRef.current
-    if (target <= 0) return
+
+    const mode = scrollBehaviorOnLoadRef.current
+    const outerTarget = pendingOuterScrollRestoreRef.current
+
     const apply = () => {
-      const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
-      const clamped = Math.min(target, maxScroll)
-      el.scrollTop = clamped
-      savedTableScrollRef.current = clamped
-      if (terms.length > VIRTUAL_THRESHOLD) {
-        setScrollTop(clamped)
+      if (mode === 'reset-top') {
+        el.scrollTop = 0
+        savedTableScrollRef.current = 0
+        setScrollTop(0)
+      } else {
+        const target = savedTableScrollRef.current
+        const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+        const clamped = Math.min(Math.max(0, target), maxScroll)
+        if (el.scrollTop !== clamped) {
+          el.scrollTop = clamped
+        }
+        savedTableScrollRef.current = clamped
+        if (terms.length > VIRTUAL_THRESHOLD) {
+          setScrollTop(clamped)
+        }
+      }
+
+      if (outerTarget !== null) {
+        const mainEl = getMainScrollEl()
+        if (mainEl) {
+          const maxOuter = Math.max(0, mainEl.scrollHeight - mainEl.clientHeight)
+          const clampedOuter = Math.min(Math.max(0, outerTarget), maxOuter)
+          mainEl.scrollTop = clampedOuter
+        }
       }
     }
+
     apply()
-    const rafId = window.requestAnimationFrame(apply)
+    const rafId = window.requestAnimationFrame(() => {
+      apply()
+      if (mode === 'reset-top') {
+        scrollBehaviorOnLoadRef.current = 'preserve'
+      }
+      if (outerTarget !== null) {
+        pendingOuterScrollRestoreRef.current = null
+        const mainEl = getMainScrollEl()
+        if (mainEl) {
+          delete mainEl.dataset.suspendScrollSave
+          try {
+            window.localStorage.setItem(
+              'ln-studio-scroll:glossary',
+              String(Math.round(mainEl.scrollTop)),
+            )
+          } catch {
+            // ignore
+          }
+        }
+      }
+    })
     return () => window.cancelAnimationFrame(rafId)
-  }, [terms, loading, pageSize, page])
+  }, [terms, loading, pageSize])
 
   // Track viewport height of scroll container for Virtual List
   useEffect(() => {
@@ -904,6 +1071,10 @@ export function GlossaryTab({
     setMissingVi(false)
     setMissingHanViet(false)
     setFirstSeenVolFilter('all')
+    searchSnapshotRef.current = null
+    prevSearchTrimmedRef.current = ''
+    const mainEl = getMainScrollEl()
+    if (mainEl) delete mainEl.dataset.suspendScrollSave
     setSearchInput('')
     setDebouncedSearch('')
   }
@@ -1213,10 +1384,21 @@ export function GlossaryTab({
             <input
               type="text"
               value={searchInput}
-              onChange={(e) => setSearchInput(e.target.value)}
+              onChange={(e) => handleSearchInputChange(e.target.value)}
               placeholder="Tìm theo từ gốc, nghĩa Việt, phiên âm..."
-              className="w-full pl-9 pr-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+              className="w-full pl-9 pr-8 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
             />
+            {searchInput && (
+              <button
+                type="button"
+                aria-label="Xóa từ khóa tìm kiếm"
+                title="Xóa tìm kiếm và quay lại vị trí đang duyệt"
+                onClick={() => handleSearchInputChange('', true)}
+                className="absolute right-2 top-1/2 -translate-y-1/2 !min-h-0 p-0.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-zinc-200 hover:bg-slate-200/70 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <select
@@ -1353,11 +1535,12 @@ export function GlossaryTab({
           onScroll={(e) => {
             const top = e.currentTarget.scrollTop
             savedTableScrollRef.current = top
+            persistTableScrollToSession(top)
             if (isVirtualized) {
               setScrollTop(top)
             }
           }}
-          className="overflow-x-auto max-h-[62vh] overflow-y-auto"
+          className="overflow-x-auto min-h-[460px] max-h-[62vh] overflow-y-auto [scrollbar-gutter:stable]"
         >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800 select-none">
@@ -1734,7 +1917,7 @@ export function GlossaryTab({
                   const parsed = Math.floor(Number(pageInput))
                   if (Number.isFinite(parsed)) {
                     const target = Math.max(1, Math.min(totalPages, parsed))
-                    setPage(target)
+                    goToPage(target)
                     setPageInput(String(target))
                   } else {
                     setPageInput(String(page))
@@ -1745,7 +1928,7 @@ export function GlossaryTab({
                 <button
                   type="button"
                   disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  onClick={() => goToPage(Math.max(1, page - 1))}
                   className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                   title="Trang trước"
                 >
@@ -1775,7 +1958,7 @@ export function GlossaryTab({
                 <button
                   type="button"
                   disabled={page >= totalPages}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  onClick={() => goToPage(Math.min(totalPages, page + 1))}
                   className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                   title="Trang sau"
                 >
@@ -1787,9 +1970,9 @@ export function GlossaryTab({
         </div>
       </div>
 
-      {/* Floating Bottom Bulk Action Bar */}
+      {/* Floating Bottom Bulk Action Bar (position: fixed so toggling 0 <-> N selection causes zero layout shift/jitter) */}
       {effectiveSelectedCount > 0 && (
-        <div className="sticky bottom-3 z-30 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/95 dark:bg-zinc-900/95 text-white border border-slate-700/80 shadow-2xl backdrop-blur-sm text-xs">
+        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,980px)] flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/95 dark:bg-zinc-900/95 text-white border border-slate-700/80 shadow-2xl backdrop-blur-sm text-xs">
           <div className="flex items-center gap-2 font-semibold">
             <span className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-mono">
               {effectiveSelectedCount.toLocaleString('vi-VN')}
