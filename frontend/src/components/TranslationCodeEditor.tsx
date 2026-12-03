@@ -7,7 +7,13 @@ import {
   highlightSelectionMatches,
   selectNextOccurrence,
 } from '@codemirror/search'
-import { EditorState, RangeSetBuilder, StateEffect, StateField } from '@codemirror/state'
+import {
+  EditorSelection,
+  EditorState,
+  RangeSetBuilder,
+  StateEffect,
+  StateField,
+} from '@codemirror/state'
 import {
   Decoration,
   type DecorationSet,
@@ -22,6 +28,11 @@ import {
   useImperativeHandle,
   useRef,
 } from 'react'
+import type { DiffHighlightInfo } from '../lib/paragraphDiff'
+import {
+  type ChangeCaseMode,
+  transformVietnameseCase,
+} from '../lib/vietnameseCase'
 
 export interface EditorSelectionRange {
   from: number
@@ -40,6 +51,9 @@ export interface TranslationCodeEditorHandle {
   selectRange: (from: number, to: number) => void
   wrapSelection: (marker: '**' | '*') => void
   replaceRange: (from: number, to: number, text: string) => void
+  changeCase: (mode: ChangeCaseMode) => boolean
+  getScrollElement: () => HTMLElement | null
+  scrollToLine: (lineNumber: number) => void
 }
 
 interface TranslationCodeEditorProps {
@@ -47,13 +61,17 @@ interface TranslationCodeEditorProps {
   fontSize: number
   placeholder?: string
   searchHighlight?: SearchHighlightSpec
+  diffLineHighlights?: Record<number, DiffHighlightInfo>
   onChange: (nextValue: string) => void
   onSelectionChange?: (sel: EditorSelectionRange | null) => void
   onRequestFind?: (withReplace: boolean) => void
   onRequestSave?: () => void
+  onScroll?: (scrollEl: HTMLElement) => void
 }
 
 const setSearchHighlightsEffect = StateEffect.define<SearchHighlightSpec>()
+const setDiffLinesEffect =
+  StateEffect.define<Record<number, DiffHighlightInfo>>()
 
 const searchMatchMark = Decoration.mark({ class: 'cm-ln-search-match' })
 const activeSearchMatchMark = Decoration.mark({
@@ -90,6 +108,130 @@ const searchHighlightField = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 })
+
+const diffLineField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decos, tr) {
+    let next = decos.map(tr.changes)
+    for (const ef of tr.effects) {
+      if (ef.is(setDiffLinesEffect)) {
+        const map = ef.value
+        const builder = new RangeSetBuilder<Decoration>()
+        const totalLines = tr.state.doc.lines
+        const lineNums = Object.keys(map)
+          .map(Number)
+          .filter((n) => Number.isFinite(n) && n >= 1 && n <= totalLines)
+          .sort((a, b) => a - b)
+        for (const lineNum of lineNums) {
+          const info = map[lineNum]
+          if (!info) continue
+          const line = tr.state.doc.line(lineNum)
+          builder.add(
+            line.from,
+            line.from,
+            Decoration.line({
+              class:
+                info.severity === 'error'
+                  ? 'cm-ln-diff-error'
+                  : 'cm-ln-diff-warning',
+              attributes: { title: info.reason },
+            }),
+          )
+        }
+        next = builder.finish()
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+
+const WORD_CHAR_RE = /[\p{L}\p{N}\p{M}]/u
+
+function applyChangeCaseInView(
+  view: EditorView,
+  mode: ChangeCaseMode,
+): boolean {
+  const doc = view.state.doc
+  let changedAny = false
+
+  const transactionSpec = view.state.changeByRange((range) => {
+    let from = range.from
+    let to = range.to
+    const wasEmpty = range.empty
+
+    // If no text is selected, expand to the Unicode word under the cursor (like Microsoft Word)
+    if (wasEmpty) {
+      const line = doc.lineAt(range.from)
+      const rel = range.from - line.from
+      const chars = Array.from(line.text)
+      // Build UTF-16 offset map for each Unicode char
+      const offsets: number[] = [0]
+      for (const ch of chars) {
+        offsets.push(offsets[offsets.length - 1] + ch.length)
+      }
+      // Find char index at or immediately before cursor
+      let charIdx = chars.length - 1
+      for (let i = 0; i < chars.length; i++) {
+        if (offsets[i] <= rel && rel < offsets[i + 1]) {
+          charIdx = i
+          break
+        }
+        if (rel === offsets[i + 1] && i + 1 === chars.length) {
+          charIdx = i
+          break
+        }
+      }
+      if (chars.length === 0) {
+        return { range }
+      }
+      if (!WORD_CHAR_RE.test(chars[charIdx])) {
+        if (charIdx > 0 && WORD_CHAR_RE.test(chars[charIdx - 1])) {
+          charIdx -= 1
+        } else {
+          return { range }
+        }
+      }
+      let startIdx = charIdx
+      let endIdx = charIdx
+      while (startIdx > 0 && WORD_CHAR_RE.test(chars[startIdx - 1])) {
+        startIdx -= 1
+      }
+      while (
+        endIdx + 1 < chars.length &&
+        WORD_CHAR_RE.test(chars[endIdx + 1])
+      ) {
+        endIdx += 1
+      }
+      from = line.from + offsets[startIdx]
+      to = line.from + offsets[endIdx + 1]
+    }
+
+    if (to <= from) return { range }
+    const original = doc.sliceString(from, to)
+    const converted = transformVietnameseCase(original, mode)
+    if (converted === original) {
+      return { range }
+    }
+    changedAny = true
+    return {
+      changes: { from, to, insert: converted },
+      range: wasEmpty
+        ? EditorSelection.cursor(
+            Math.min(from + converted.length, range.from),
+          )
+        : EditorSelection.range(from, from + converted.length),
+    }
+  })
+
+  if (changedAny) {
+    view.dispatch(transactionSpec)
+  }
+  view.focus()
+  return changedAny
+}
 
 function toggleMarkdownWrapInView(view: EditorView, marker: '**' | '*'): boolean {
   const mLen = marker.length
@@ -178,6 +320,20 @@ const baseEditorTheme = EditorView.theme({
     borderRadius: '2px',
     outline: '1.5px solid #ea580c',
   },
+  '.cm-ln-diff-warning': {
+    borderLeft: '3px solid rgba(245, 158, 11, 0.85)',
+    backgroundColor: 'rgba(245, 158, 11, 0.08)',
+    paddingLeft: '9px !important',
+    marginLeft: '-12px',
+    borderRadius: '3px',
+  },
+  '.cm-ln-diff-error': {
+    borderLeft: '3px solid rgba(244, 63, 94, 0.85)',
+    backgroundColor: 'rgba(244, 63, 94, 0.09)',
+    paddingLeft: '9px !important',
+    marginLeft: '-12px',
+    borderRadius: '3px',
+  },
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: '#4f46e5',
     borderLeftWidth: '2px',
@@ -198,10 +354,12 @@ export const TranslationCodeEditor = forwardRef<
     fontSize,
     placeholder = 'Bản dịch tiếng Việt sẽ hiển thị tại đây. Hỗ trợ Ctrl+D (đa con trỏ), Ctrl+B/I, Ctrl+F/H và tự lưu sau 1,5 giây.',
     searchHighlight,
+    diffLineHighlights,
     onChange,
     onSelectionChange,
     onRequestFind,
     onRequestSave,
+    onScroll,
   },
   ref,
 ) {
@@ -214,10 +372,12 @@ export const TranslationCodeEditor = forwardRef<
   const onSelectionChangeRef = useRef(onSelectionChange)
   const onRequestFindRef = useRef(onRequestFind)
   const onRequestSaveRef = useRef(onRequestSave)
+  const onScrollRef = useRef(onScroll)
   onChangeRef.current = onChange
   onSelectionChangeRef.current = onSelectionChange
   onRequestFindRef.current = onRequestFind
   onRequestSaveRef.current = onRequestSave
+  onScrollRef.current = onScroll
 
   useEffect(() => {
     const host = hostRef.current
@@ -274,6 +434,7 @@ export const TranslationCodeEditor = forwardRef<
         history(),
         highlightSelectionMatches({ minSelectionLength: 1, maxMatches: 300 }),
         searchHighlightField,
+        diffLineField,
         cmPlaceholder(placeholder),
         baseEditorTheme,
         customKeymap,
@@ -303,7 +464,14 @@ export const TranslationCodeEditor = forwardRef<
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
 
+    const scroller = view.scrollDOM
+    const handleScroll = () => {
+      onScrollRef.current?.(scroller)
+    }
+    scroller.addEventListener('scroll', handleScroll, { passive: true })
+
     return () => {
+      scroller.removeEventListener('scroll', handleScroll)
       view.destroy()
       viewRef.current = null
     }
@@ -339,6 +507,15 @@ export const TranslationCodeEditor = forwardRef<
       ),
     })
   }, [searchHighlight])
+
+  // Sync paragraph-diff line highlights (left bar + soft tint, non-intrusive)
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: setDiffLinesEffect.of(diffLineHighlights ?? {}),
+    })
+  }, [diffLineHighlights, value])
 
   useImperativeHandle(
     ref,
@@ -383,6 +560,23 @@ export const TranslationCodeEditor = forwardRef<
           effects: EditorView.scrollIntoView(a, { y: 'center' }),
         })
         view.focus()
+      },
+      changeCase: (mode: ChangeCaseMode) => {
+        const view = viewRef.current
+        if (!view) return false
+        return applyChangeCaseInView(view, mode)
+      },
+      getScrollElement: () => viewRef.current?.scrollDOM ?? null,
+      scrollToLine: (lineNumber: number) => {
+        const view = viewRef.current
+        if (!view) return
+        const total = view.state.doc.lines
+        if (total === 0) return
+        const clamped = Math.max(1, Math.min(total, lineNumber))
+        const line = view.state.doc.line(clamped)
+        view.dispatch({
+          effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+        })
       },
     }),
     [],

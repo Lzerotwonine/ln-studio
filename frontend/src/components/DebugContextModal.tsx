@@ -1,4 +1,4 @@
-import { Bug, X } from 'lucide-react'
+import { AlertTriangle, Bug, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { extractErrorMessage, fetchChapterDebugContext } from '../lib/api'
 import type {
@@ -13,6 +13,7 @@ interface DebugContextModalProps {
   mode: TranslationMode
   hybridConfig: HybridConfig
   onClose: () => void
+  onEnableGlossary?: () => Promise<void> | void
 }
 
 export function DebugContextModal({
@@ -20,9 +21,11 @@ export function DebugContextModal({
   mode,
   hybridConfig,
   onClose,
+  onEnableGlossary,
 }: DebugContextModalProps) {
   const [data, setData] = useState<DebugContextResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [enablingGlossary, setEnablingGlossary] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
   useEffect(() => {
@@ -49,6 +52,21 @@ export function DebugContextModal({
       active = false
     }
   }, [chapter.id, mode, hybridConfig])
+
+  const glossaryDisabled =
+    data !== null &&
+    (data.glossary_included === false ||
+      (mode !== 'ln_vn' && !hybridConfig.use_glossary))
+
+  const handleEnableGlossaryClick = async () => {
+    if (!onEnableGlossary || enablingGlossary) return
+    setEnablingGlossary(true)
+    try {
+      await onEnableGlossary()
+    } finally {
+      setEnablingGlossary(false)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -103,10 +121,28 @@ export function DebugContextModal({
                     {data.matched_relationships.length}
                   </div>
                 </div>
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50 dark:bg-zinc-950/60">
-                  <div className="text-slate-400">Thuật ngữ approved</div>
-                  <div className="text-lg font-bold text-slate-900 dark:text-zinc-100">
-                    {data.matched_glossary.length}
+                <div
+                  className={`rounded-xl border p-3 ${
+                    glossaryDisabled
+                      ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50/70 dark:bg-amber-500/10'
+                      : 'border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60'
+                  }`}
+                >
+                  <div className="text-slate-400">
+                    {glossaryDisabled
+                      ? 'Thuật ngữ (đang tắt)'
+                      : 'Thuật ngữ đã duyệt'}
+                  </div>
+                  <div
+                    className={`text-lg font-bold ${
+                      glossaryDisabled
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-slate-900 dark:text-zinc-100'
+                    }`}
+                  >
+                    {glossaryDisabled
+                      ? `0 / ${data.matched_glossary.length}`
+                      : data.matched_glossary.length}
                   </div>
                 </div>
                 <div className="rounded-xl border border-slate-200 dark:border-zinc-800 p-3 bg-slate-50 dark:bg-zinc-950/60">
@@ -116,6 +152,33 @@ export function DebugContextModal({
                   </div>
                 </div>
               </div>
+
+              {glossaryDisabled && (
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/40 text-amber-900 dark:text-amber-200">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                    <span>
+                      Chương khớp{' '}
+                      <strong>{data.matched_glossary.length}</strong> thuật ngữ
+                      đã duyệt nhưng mục <strong>Thuật ngữ</strong> trong{' '}
+                      <em>Tùy chọn mở rộng</em> đang tắt nên khối{' '}
+                      <code>&lt;GLOSSARY&gt;</code> chưa được nạp vào prompt.
+                    </span>
+                  </div>
+                  {onEnableGlossary && (
+                    <button
+                      type="button"
+                      disabled={enablingGlossary}
+                      onClick={() => void handleEnableGlossaryClick()}
+                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white shrink-0 cursor-pointer"
+                    >
+                      {enablingGlossary
+                        ? 'Đang bật...'
+                        : 'Bật nạp Thuật ngữ & tải lại'}
+                    </button>
+                  )}
+                </div>
+              )}
 
               {data.ignored_shared_parts.length > 0 && (
                 <div className="px-3.5 py-2 rounded-xl bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-300">

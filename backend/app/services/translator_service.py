@@ -637,7 +637,9 @@ def build_chapter_debug_context(
     """Assemble and return full debug prompt & matched context for inspection in UI."""
     opts = options or TranslationOptions()
     ctx = _load_chapter_context(chapter_id, db_path=db_path)
-    effective_mode = opts.mode or ctx.series_mode
+    effective_mode = (opts.mode or ctx.series_mode or "ln_vn").strip().lower()
+    effective_cfg = opts.hybrid_config or ctx.series_hybrid_config
+    glossary_included = True if effective_mode == "ln_vn" else bool(effective_cfg.use_glossary)
     strategy = get_translation_strategy(effective_mode)
     built = strategy.build_prompt(ctx, opts, fiction_retry=False)
 
@@ -647,6 +649,7 @@ def build_chapter_debug_context(
         "chapter_title": ctx.chapter_title,
         "mode": built.mode,
         "using_masked_text": ctx.using_masked_text,
+        "glossary_included": glossary_included,
         "source_char_count": len(ctx.effective_source_text),
         "system_instruction_length": len(built.system_instruction),
         "system_instruction_preview": built.system_instruction[:1200],

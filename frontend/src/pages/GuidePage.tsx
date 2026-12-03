@@ -89,7 +89,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
     summary:
-      'Biên tập đa con trỏ, đối chiếu đoạn phát hiện sót dịch, tìm và thay thế toàn tập và xuất Docx / Epub.',
+      'Biên tập Song song cuộn đồng bộ có vạch màu đối chiếu trực tiếp, đổi kiểu chữ, tìm và thay thế toàn tập và xuất Docx / Epub.',
   },
 ]
 

@@ -879,6 +879,7 @@ class DebugContextResponse(BaseModel):
     chapter_title: str
     mode: str
     using_masked_text: bool
+    glossary_included: bool = True
     source_char_count: int
     system_instruction_length: int
     system_instruction_preview: str

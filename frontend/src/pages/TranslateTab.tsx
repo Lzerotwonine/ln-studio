@@ -481,6 +481,46 @@ export function TranslateTab({
     }
   }
 
+  const hybridSaveTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (hybridSaveTimerRef.current) {
+        window.clearTimeout(hybridSaveTimerRef.current)
+      }
+    }
+  }, [])
+
+  const updateHybridConfig = useCallback(
+    async (nextCfg: HybridConfig, debounceMs = 0) => {
+      setHybridCfg(nextCfg)
+      if (!selectedSeries) return
+      const targetSeriesId = selectedSeries.id
+      const persist = async () => {
+        try {
+          const updated = await updateSeries(targetSeriesId, {
+            hybrid_config: nextCfg,
+          })
+          onSeriesUpdated?.(updated)
+        } catch (err) {
+          setErrorMsg(extractErrorMessage(err))
+        }
+      }
+      if (hybridSaveTimerRef.current) {
+        window.clearTimeout(hybridSaveTimerRef.current)
+        hybridSaveTimerRef.current = null
+      }
+      if (debounceMs > 0) {
+        hybridSaveTimerRef.current = window.setTimeout(() => {
+          void persist()
+        }, debounceMs)
+      } else {
+        await persist()
+      }
+    },
+    [selectedSeries, onSeriesUpdated],
+  )
+
   const handleSaveAsNewPreset = async () => {
     if (!selectedSeries) return
     const trimmedName = newPresetName.trim()
@@ -1060,6 +1100,21 @@ export function TranslateTab({
                 Chế độ 18+
               </span>
             )}
+            {(mode === 'freeform' || mode === 'hybrid') && !hybridCfg.use_glossary && (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 dark:bg-amber-500/20 dark:text-amber-200 font-medium">
+                <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                Đang tắt nạp Thuật ngữ
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateHybridConfig({ ...hybridCfg, use_glossary: true })
+                  }
+                  className="!min-h-0 px-1.5 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-semibold cursor-pointer"
+                >
+                  Bật ngay
+                </button>
+              </span>
+            )}
             {(mode === 'freeform' || mode === 'hybrid') && (
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800">
                 Câu nối: {hybridCfg.rolling_context_lines} dòng
@@ -1274,7 +1329,7 @@ export function TranslateTab({
                     type="checkbox"
                     checked={hybridCfg.use_glossary}
                     onChange={(e) =>
-                      setHybridCfg({
+                      void updateHybridConfig({
                         ...hybridCfg,
                         use_glossary: e.target.checked,
                       })
@@ -1291,7 +1346,7 @@ export function TranslateTab({
                         type="checkbox"
                         checked={hybridCfg.use_characters}
                         onChange={(e) =>
-                          setHybridCfg({
+                          void updateHybridConfig({
                             ...hybridCfg,
                             use_characters: e.target.checked,
                           })
@@ -1305,7 +1360,7 @@ export function TranslateTab({
                         type="checkbox"
                         checked={hybridCfg.use_relationships}
                         onChange={(e) =>
-                          setHybridCfg({
+                          void updateHybridConfig({
                             ...hybridCfg,
                             use_relationships: e.target.checked,
                           })
@@ -1319,7 +1374,7 @@ export function TranslateTab({
                         type="checkbox"
                         checked={hybridCfg.use_subarc}
                         onChange={(e) =>
-                          setHybridCfg({
+                          void updateHybridConfig({
                             ...hybridCfg,
                             use_subarc: e.target.checked,
                           })
@@ -1343,13 +1398,16 @@ export function TranslateTab({
                     max={50}
                     value={hybridCfg.rolling_context_lines}
                     onChange={(e) =>
-                      setHybridCfg({
-                        ...hybridCfg,
-                        rolling_context_lines: Math.max(
-                          0,
-                          Number(e.target.value) || 0,
-                        ),
-                      })
+                      void updateHybridConfig(
+                        {
+                          ...hybridCfg,
+                          rolling_context_lines: Math.max(
+                            0,
+                            Math.min(50, Number(e.target.value) || 0),
+                          ),
+                        },
+                        350,
+                      )
                     }
                     className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-center"
                   />
@@ -1830,6 +1888,10 @@ export function TranslateTab({
           mode={mode}
           hybridConfig={hybridCfg}
           onClose={() => setDebugChapter(null)}
+          onEnableGlossary={async () => {
+            await updateHybridConfig({ ...hybridCfg, use_glossary: true })
+            notify('Đã bật nạp Thuật ngữ cho bộ truyện này.')
+          }}
         />
       )}
 

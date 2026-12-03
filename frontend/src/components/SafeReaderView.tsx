@@ -1,5 +1,6 @@
 import { Image as ImageIcon, X } from 'lucide-react'
 import React, { useMemo, useState } from 'react'
+import type { DiffHighlightInfo } from '../lib/paragraphDiff'
 import type { GlossaryHighlightItem } from '../types'
 import { resolveDisplayMediaUrl } from './MarkdownPreview'
 
@@ -9,6 +10,7 @@ interface SafeReaderViewProps {
   volumeId?: number | null
   fontSize?: number
   glossaryHighlights: GlossaryHighlightItem[]
+  diffHighlights?: Record<number, DiffHighlightInfo>
   searchQuery?: string
   searchCaseSensitive?: boolean
   searchWholeWord?: boolean
@@ -175,6 +177,7 @@ export function SafeReaderView({
   volumeId = null,
   fontSize = 15,
   glossaryHighlights,
+  diffHighlights,
   searchQuery = '',
   searchCaseSensitive = false,
   searchWholeWord = false,
@@ -215,6 +218,19 @@ export function SafeReaderView({
   }, [sourceHtml])
 
   const matchCounter = { current: 0 }
+  const paraCounter = { current: 0 }
+
+  const getDiffDecoration = (paraIdx: number) => {
+    const info = diffHighlights?.[paraIdx]
+    if (!info) return { cls: '', title: undefined as string | undefined }
+    return {
+      cls:
+        info.severity === 'error'
+          ? 'border-l-[3px] border-rose-500/85 bg-rose-500/[0.08] pl-2.5 -ml-3 rounded'
+          : 'border-l-[3px] border-amber-500/85 bg-amber-500/[0.08] pl-2.5 -ml-3 rounded',
+      title: info.reason,
+    }
+  }
 
   const renderDomNode = (
     node: Node,
@@ -276,42 +292,84 @@ export function SafeReaderView({
     )
 
     switch (tag) {
-      case 'h1':
+      case 'h1': {
+        const hasText = Boolean((el.textContent || '').trim())
+        const pIdx = hasText ? paraCounter.current++ : -1
+        const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
-          <h1 key={key} className="text-xl font-bold text-center py-2 text-slate-900 dark:text-zinc-100">
+          <h1
+            key={key}
+            data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            title={diff.title}
+            className={`text-xl font-bold text-center py-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
+          >
             {children}
           </h1>
         )
-      case 'h2':
+      }
+      case 'h2': {
+        const hasText = Boolean((el.textContent || '').trim())
+        const pIdx = hasText ? paraCounter.current++ : -1
+        const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
-          <h2 key={key} className="text-lg font-bold pt-3 pb-1 text-slate-900 dark:text-zinc-100">
+          <h2
+            key={key}
+            data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            title={diff.title}
+            className={`text-lg font-bold pt-3 pb-1 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
+          >
             {children}
           </h2>
         )
+      }
       case 'h3':
       case 'h4':
       case 'h5':
-      case 'h6':
+      case 'h6': {
+        const hasText = Boolean((el.textContent || '').trim())
+        const pIdx = hasText ? paraCounter.current++ : -1
+        const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
-          <h3 key={key} className="text-base font-bold pt-2 text-slate-900 dark:text-zinc-100">
+          <h3
+            key={key}
+            data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            title={diff.title}
+            className={`text-base font-bold pt-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
+          >
             {children}
           </h3>
         )
-      case 'p':
+      }
+      case 'p': {
+        const hasContent = Boolean((el.textContent || '').trim() || el.querySelector('img'))
+        const pIdx = hasContent ? paraCounter.current++ : -1
+        const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
-          <p key={key} className="my-2.5 leading-[1.9]">
+          <p
+            key={key}
+            data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            title={diff.title}
+            className={`my-2.5 leading-[1.9] ${diff.cls}`}
+          >
             {children}
           </p>
         )
-      case 'blockquote':
+      }
+      case 'blockquote': {
+        const hasText = Boolean((el.textContent || '').trim())
+        const pIdx = hasText ? paraCounter.current++ : -1
+        const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <blockquote
             key={key}
-            className="my-3 pl-4 border-l-3 border-indigo-400/70 italic text-slate-700 dark:text-zinc-300"
+            data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            title={diff.title}
+            className={`my-3 pl-4 border-l-3 border-indigo-400/70 italic text-slate-700 dark:text-zinc-300 ${diff.cls}`}
           >
             {children}
           </blockquote>
         )
+      }
       case 'figure':
         return (
           <figure key={key} className="my-4 flex flex-col items-center gap-1.5">
@@ -435,15 +493,23 @@ export function SafeReaderView({
   // Fallback: render Markdown / plain rawText as EPUB-style reader blocks with images + glossary + search
   const renderMarkdownFallback = () => {
     const lines = (rawText || '').replace(/\r\n/g, '\n').split('\n')
+    let pIdx = 0
     return lines.map((rawLine, idx) => {
       const line = rawLine.trim()
       if (!line) return null
+      const curParaIdx = pIdx++
+      const diff = getDiffDecoration(curParaIdx)
       const imgMatch = line.match(IMAGE_LINE_RE)
       if (imgMatch) {
         const alt = imgMatch[1] || 'Minh họa'
         const src = resolveDisplayMediaUrl(imgMatch[2], volumeId)
         return (
-          <figure key={idx} className="my-4 flex flex-col items-center gap-1.5">
+          <figure
+            key={idx}
+            data-raw-para-idx={curParaIdx}
+            title={diff.title}
+            className={`my-4 flex flex-col items-center gap-1.5 ${diff.cls}`}
+          >
             <button
               type="button"
               onClick={() => setZoomImg({ src, alt })}
@@ -464,7 +530,13 @@ export function SafeReaderView({
         )
       }
       if (line === '---' || line === '***' || line === '___') {
-        return <hr key={idx} className="my-5 border-slate-300 dark:border-zinc-700" />
+        return (
+          <hr
+            key={idx}
+            data-raw-para-idx={curParaIdx}
+            className="my-5 border-slate-300 dark:border-zinc-700"
+          />
+        )
       }
       const rendered = renderTextWithGlossaryAndSearch(
         line,
@@ -477,7 +549,12 @@ export function SafeReaderView({
         `fb-${idx}`,
       )
       return (
-        <p key={idx} className="my-2.5 first:mt-0 leading-[1.75]">
+        <p
+          key={idx}
+          data-raw-para-idx={curParaIdx}
+          title={diff.title}
+          className={`my-2.5 first:mt-0 leading-[1.75] ${diff.cls}`}
+        >
           {rendered}
         </p>
       )

@@ -19,6 +19,7 @@ from app.core.gemini_pool import GeminiPool, gemini_pool
 from app.services.languages.base import (
     glossary_term_matches_text,
     normalize_term_key,
+    strip_furigana_brackets,
     strip_horizontal_spaces,
 )
 
@@ -1855,7 +1856,9 @@ def build_relevant_context(
     Automatically ignores split name parts shared across >= 2 characters (e.g. 'Greyrat' / 'グレイラット').
     """
     text_nfkc = unicodedata.normalize("NFKC", chapter_text or "")
-    text_lower = text_nfkc.lower()
+    text_no_furigana = strip_furigana_brackets(text_nfkc)
+    text_cf = text_nfkc.casefold()
+    text_no_furigana_cf = text_no_furigana.casefold()
 
     with db_session(db_path) as conn:
         vol_row = conn.execute(
@@ -1911,7 +1914,7 @@ def build_relevant_context(
             dict(r)
             for r in conn.execute(
                 """
-                SELECT id, source_term, vi_term, reading, han_viet, term_type
+                SELECT id, source_term, normalized_key, vi_term, reading, han_viet, term_type
                 FROM glossary_terms
                 WHERE series_id = ? AND status = 'approved' AND TRIM(vi_term) != ''
                 ORDER BY LENGTH(source_term) DESC, total_freq DESC
@@ -1930,7 +1933,8 @@ def build_relevant_context(
         hits = [
             alias
             for alias in alias_index.get(cid, [])
-            if _alias_matches_text(alias, text_nfkc, text_lower)
+            if _alias_matches_text(alias, text_nfkc, text_cf)
+            or _alias_matches_text(alias, text_no_furigana, text_no_furigana_cf)
         ]
         if hits:
             matched_char_ids.add(cid)
@@ -1967,7 +1971,7 @@ def build_relevant_context(
         and (r["pair_pronoun"] or "").strip()
     ]
 
-    text_nospace = strip_horizontal_spaces(text_nfkc) if source_lang == "ko" else None
+    text_nospace_cf = strip_horizontal_spaces(text_no_furigana_cf) if source_lang == "ko" else None
     matched_terms = [
         {
             "id": int(g["id"]),
@@ -1979,7 +1983,13 @@ def build_relevant_context(
         }
         for g in glossary_rows
         if glossary_term_matches_text(
-            g["source_term"], text_nfkc, source_lang, text_nospace=text_nospace
+            g["source_term"],
+            text_nfkc,
+            source_lang,
+            normalized_key=g.get("normalized_key") or "",
+            text_casefold=text_cf,
+            text_no_furigana_casefold=text_no_furigana_cf,
+            text_nospace_casefold=text_nospace_cf,
         )
     ]
 

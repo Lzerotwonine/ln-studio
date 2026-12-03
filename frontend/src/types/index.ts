@@ -756,6 +756,7 @@ export interface DebugContextResponse {
   chapter_title: string
   mode: string
   using_masked_text: boolean
+  glossary_included?: boolean
   source_char_count: number
   system_instruction_length: number
   system_instruction_preview: string
