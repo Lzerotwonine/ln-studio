@@ -729,6 +729,17 @@ export interface TranslateLogEvent {
   state?: string
   done_in_run?: number
   total_targets?: number
+  is_initial?: boolean
+}
+
+export interface ProofreadReturnContext {
+  volumeId: number
+  chapterId: number | null
+  layoutMode: 'split' | 'raw' | 'translated'
+  rawViewMode: 'reader' | 'markdown'
+  rawScrollTop: number
+  trScrollTop: number
+  searchTerm: string
 }
 
 export interface TranslateStatusResponse {

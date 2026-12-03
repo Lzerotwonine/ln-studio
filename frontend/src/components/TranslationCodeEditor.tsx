@@ -18,6 +18,7 @@ import {
   Decoration,
   type DecorationSet,
   EditorView,
+  WidgetType,
   drawSelection,
   keymap,
   placeholder as cmPlaceholder,
@@ -45,14 +46,35 @@ export interface SearchHighlightSpec {
   activeIndex: number
 }
 
+export interface AlignmentWidgetSpec {
+  afterLine: number // 0 = before line 1; >= 1 = after that 1-based line
+  height: number // px
+  kind: 'spacer' | 'missing'
+  label?: string
+}
+
 export interface TranslationCodeEditorHandle {
   focus: () => void
   getSelection: () => EditorSelectionRange
-  selectRange: (from: number, to: number) => void
+  getCursorOffset: () => number
+  selectRange: (
+    from: number,
+    to: number,
+    opts?: { focus?: boolean },
+  ) => void
   wrapSelection: (marker: '**' | '*') => void
-  replaceRange: (from: number, to: number, text: string) => void
+  replaceRange: (
+    from: number,
+    to: number,
+    text: string,
+    nextMatch?: { from: number; to: number } | null,
+  ) => void
   changeCase: (mode: ChangeCaseMode) => boolean
   getScrollElement: () => HTMLElement | null
+  setScrollTop: (top: number) => void
+  getLineBlockMetrics: (
+    lineNumbers: number[],
+  ) => Record<number, { top: number; height: number }>
   scrollToLine: (lineNumber: number) => void
 }
 
@@ -62,6 +84,7 @@ interface TranslationCodeEditorProps {
   placeholder?: string
   searchHighlight?: SearchHighlightSpec
   diffLineHighlights?: Record<number, DiffHighlightInfo>
+  alignmentWidgets?: AlignmentWidgetSpec[]
   onChange: (nextValue: string) => void
   onSelectionChange?: (sel: EditorSelectionRange | null) => void
   onRequestFind?: (withReplace: boolean) => void
@@ -72,6 +95,98 @@ interface TranslationCodeEditorProps {
 const setSearchHighlightsEffect = StateEffect.define<SearchHighlightSpec>()
 const setDiffLinesEffect =
   StateEffect.define<Record<number, DiffHighlightInfo>>()
+const setAlignmentWidgetsEffect = StateEffect.define<AlignmentWidgetSpec[]>()
+
+class AlignmentSpacerWidget extends WidgetType {
+  readonly height: number
+  readonly kind: 'spacer' | 'missing'
+  readonly label: string
+
+  constructor(height: number, kind: 'spacer' | 'missing', label = '') {
+    super()
+    this.height = Math.max(4, Math.round(height))
+    this.kind = kind
+    this.label = label
+  }
+
+  eq(other: AlignmentSpacerWidget): boolean {
+    return (
+      other.height === this.height &&
+      other.kind === this.kind &&
+      other.label === this.label
+    )
+  }
+
+  get estimatedHeight(): number {
+    return this.height
+  }
+
+  toDOM(): HTMLElement {
+    const el = document.createElement('div')
+    el.className =
+      this.kind === 'missing' ? 'cm-ln-align-missing' : 'cm-ln-align-spacer'
+    el.style.height = `${this.height}px`
+    el.setAttribute('aria-hidden', 'true')
+    if (this.kind === 'missing') {
+      el.textContent = this.label || 'Thiếu 1 đoạn tương ứng'
+    }
+    return el
+  }
+
+  ignoreEvent(): boolean {
+    return true
+  }
+}
+
+const alignmentWidgetField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(decos, tr) {
+    let next = decos.map(tr.changes)
+    for (const ef of tr.effects) {
+      if (ef.is(setAlignmentWidgetsEffect)) {
+        const specs = ef.value
+        if (!specs || specs.length === 0) {
+          next = Decoration.none
+          continue
+        }
+        const totalLines = tr.state.doc.lines
+        const resolved = specs
+          .filter((s) => Number.isFinite(s.height) && s.height >= 4)
+          .map((s, order) => {
+            if (s.afterLine <= 0 || totalLines === 0) {
+              return { pos: 0, side: -1, order, spec: s }
+            }
+            const clamped = Math.min(totalLines, s.afterLine)
+            const line = tr.state.doc.line(clamped)
+            return { pos: line.to, side: 1, order, spec: s }
+          })
+          .sort((a, b) => a.pos - b.pos || a.side - b.side || a.order - b.order)
+
+        const builder = new RangeSetBuilder<Decoration>()
+        for (const item of resolved) {
+          builder.add(
+            item.pos,
+            item.pos,
+            Decoration.widget({
+              widget: new AlignmentSpacerWidget(
+                item.spec.height,
+                item.spec.kind,
+                item.spec.label,
+              ),
+              block: true,
+              side: item.side,
+            }),
+          )
+        }
+        next = builder.finish()
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
 
 const searchMatchMark = Decoration.mark({ class: 'cm-ln-search-match' })
 const activeSearchMatchMark = Decoration.mark({
@@ -334,6 +449,27 @@ const baseEditorTheme = EditorView.theme({
     marginLeft: '-12px',
     borderRadius: '3px',
   },
+  '.cm-ln-align-spacer': {
+    display: 'block',
+    pointerEvents: 'none',
+    userSelect: 'none',
+  },
+  '.cm-ln-align-missing': {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    pointerEvents: 'none',
+    userSelect: 'none',
+    borderRadius: '6px',
+    border: '1px dashed rgba(244, 63, 94, 0.45)',
+    backgroundImage:
+      'repeating-linear-gradient(-45deg, rgba(244, 63, 94, 0.045), rgba(244, 63, 94, 0.045) 6px, rgba(244, 63, 94, 0.11) 6px, rgba(244, 63, 94, 0.11) 12px)',
+    color: 'rgba(190, 18, 60, 0.72)',
+    fontSize: '11px',
+    fontStyle: 'italic',
+    fontFamily: 'system-ui, sans-serif',
+    margin: '2px 0',
+  },
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: '#4f46e5',
     borderLeftWidth: '2px',
@@ -355,6 +491,7 @@ export const TranslationCodeEditor = forwardRef<
     placeholder = 'Bản dịch tiếng Việt sẽ hiển thị tại đây. Hỗ trợ Ctrl+D (đa con trỏ), Ctrl+B/I, Ctrl+F/H và tự lưu sau 1,5 giây.',
     searchHighlight,
     diffLineHighlights,
+    alignmentWidgets,
     onChange,
     onSelectionChange,
     onRequestFind,
@@ -435,6 +572,7 @@ export const TranslationCodeEditor = forwardRef<
         highlightSelectionMatches({ minSelectionLength: 1, maxMatches: 300 }),
         searchHighlightField,
         diffLineField,
+        alignmentWidgetField,
         cmPlaceholder(placeholder),
         baseEditorTheme,
         customKeymap,
@@ -517,6 +655,15 @@ export const TranslationCodeEditor = forwardRef<
     })
   }, [diffLineHighlights, value])
 
+  // Sync paragraph alignment spacer / missing-paragraph block widgets
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: setAlignmentWidgetsEffect.of(alignmentWidgets ?? []),
+    })
+  }, [alignmentWidgets, value])
+
   useImperativeHandle(
     ref,
     () => ({
@@ -531,7 +678,16 @@ export const TranslationCodeEditor = forwardRef<
           text: view.state.doc.sliceString(main.from, main.to),
         }
       },
-      selectRange: (from: number, to: number) => {
+      getCursorOffset: () => {
+        const view = viewRef.current
+        if (!view) return 0
+        return view.state.selection.main.to
+      },
+      selectRange: (
+        from: number,
+        to: number,
+        opts?: { focus?: boolean },
+      ) => {
         const view = viewRef.current
         if (!view) return
         const docLen = view.state.doc.length
@@ -539,26 +695,53 @@ export const TranslationCodeEditor = forwardRef<
         const b = Math.max(a, Math.min(docLen, to))
         view.dispatch({
           selection: { anchor: a, head: b },
-          effects: EditorView.scrollIntoView(a, { y: 'center' }),
+          effects: EditorView.scrollIntoView(EditorSelection.range(a, b), {
+            y: 'center',
+            yMargin: 120,
+          }),
         })
-        view.focus()
+        if (opts?.focus !== false) {
+          view.focus()
+        }
       },
       wrapSelection: (marker: '**' | '*') => {
         const view = viewRef.current
         if (!view) return
         toggleMarkdownWrapInView(view, marker)
       },
-      replaceRange: (from: number, to: number, text: string) => {
+      replaceRange: (
+        from: number,
+        to: number,
+        text: string,
+        nextMatch?: { from: number; to: number } | null,
+      ) => {
         const view = viewRef.current
         if (!view) return
         const docLen = view.state.doc.length
         const a = Math.max(0, Math.min(docLen, from))
         const b = Math.max(a, Math.min(docLen, to))
-        view.dispatch({
-          changes: { from: a, to: b, insert: text },
-          selection: { anchor: a, head: a + text.length },
-          effects: EditorView.scrollIntoView(a, { y: 'center' }),
-        })
+        if (nextMatch) {
+          const newDocLen = docLen - (b - a) + text.length
+          const na = Math.max(0, Math.min(newDocLen, nextMatch.from))
+          const nb = Math.max(na, Math.min(newDocLen, nextMatch.to))
+          view.dispatch({
+            changes: { from: a, to: b, insert: text },
+            selection: { anchor: na, head: nb },
+            effects: EditorView.scrollIntoView(EditorSelection.range(na, nb), {
+              y: 'center',
+              yMargin: 120,
+            }),
+          })
+        } else {
+          view.dispatch({
+            changes: { from: a, to: b, insert: text },
+            selection: { anchor: a, head: a + text.length },
+            effects: EditorView.scrollIntoView(
+              EditorSelection.range(a, a + text.length),
+              { y: 'center', yMargin: 120 },
+            ),
+          })
+        }
         view.focus()
       },
       changeCase: (mode: ChangeCaseMode) => {
@@ -567,6 +750,24 @@ export const TranslationCodeEditor = forwardRef<
         return applyChangeCaseInView(view, mode)
       },
       getScrollElement: () => viewRef.current?.scrollDOM ?? null,
+      setScrollTop: (top: number) => {
+        const scroller = viewRef.current?.scrollDOM
+        if (!scroller) return
+        scroller.scrollTop = Math.max(0, top)
+      },
+      getLineBlockMetrics: (lineNumbers: number[]) => {
+        const view = viewRef.current
+        const out: Record<number, { top: number; height: number }> = {}
+        if (!view) return out
+        const totalLines = view.state.doc.lines
+        for (const ln of lineNumbers) {
+          if (ln < 1 || ln > totalLines) continue
+          const line = view.state.doc.line(ln)
+          const block = view.lineBlockAt(line.from)
+          out[ln] = { top: block.top, height: block.height }
+        }
+        return out
+      },
       scrollToLine: (lineNumber: number) => {
         const view = viewRef.current
         if (!view) return
@@ -575,7 +776,10 @@ export const TranslationCodeEditor = forwardRef<
         const clamped = Math.max(1, Math.min(total, lineNumber))
         const line = view.state.doc.line(clamped)
         view.dispatch({
-          effects: EditorView.scrollIntoView(line.from, { y: 'center' }),
+          effects: EditorView.scrollIntoView(line.from, {
+            y: 'center',
+            yMargin: 120,
+          }),
         })
       },
     }),

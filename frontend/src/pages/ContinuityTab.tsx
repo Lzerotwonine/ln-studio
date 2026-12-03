@@ -1108,35 +1108,45 @@ export function ContinuityTab({
           </div>
 
           <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto max-h-[64vh] overflow-y-auto [scrollbar-gutter:stable]">
               <table className="w-full text-left text-xs border-collapse">
-                <thead className="bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
+                <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
                   <tr>
-                    <th className="w-12 px-2.5 py-2.5 text-center font-semibold">
+                    <th className="w-10 min-w-[40px] px-2 py-2 text-center font-semibold">
                       #
                     </th>
-                    <th className="px-3 py-2.5 font-semibold">
-                      Tên gốc / Hiển thị
+                    <th className="px-2.5 py-2 font-semibold min-w-[185px]">
+                      Tên hiển thị / Gốc
                     </th>
-                    <th className="px-2.5 py-2.5 font-semibold">Xuất hiện</th>
-                    <th className="px-2.5 py-2.5 font-semibold">Biệt danh</th>
-                    <th className="px-2.5 py-2.5 font-semibold">
-                      Tính cách (Archetype)
+                    <th className="px-2 py-2 font-semibold whitespace-nowrap">
+                      Xuất hiện
                     </th>
-                    <th className="px-2.5 py-2.5 font-semibold min-w-[140px]">
-                      Xưng hô mặc định
+                    <th className="px-2 py-2 font-semibold min-w-[130px]">
+                      Biệt danh
                     </th>
-                    <th className="px-2.5 py-2.5 font-semibold">
-                      Diễn biến / Trạng thái tập
+                    <th className="px-2 py-2 font-semibold min-w-[160px]">
+                      Tính cách
                     </th>
-                    <th className="w-10 px-2 py-2.5" />
+                    <th className="px-2 py-2 font-semibold min-w-[128px] whitespace-nowrap">
+                      Xưng hô
+                    </th>
+                    <th
+                      className="px-1.5 py-2 font-semibold text-center w-12 whitespace-nowrap"
+                      title="Điểm RTAS nền của nhân vật"
+                    >
+                      RTAS
+                    </th>
+                    <th className="px-2 py-2 font-semibold min-w-[270px]">
+                      Diễn biến · Trạng thái · Ghi chú
+                    </th>
+                    <th className="w-9 px-1.5 py-2" />
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
                   {filteredCharacters.length === 0 ? (
                     <tr>
                       <td
-                        colSpan={8}
+                        colSpan={9}
                         className="p-10 text-center text-sm text-slate-400"
                       >
                         {characters.length === 0
@@ -1158,18 +1168,19 @@ export function ContinuityTab({
                       return (
                         <tr
                           key={c.id}
-                          className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 align-top"
+                          className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 align-middle"
                         >
-                          <td className="px-2.5 py-3 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                          <td className="px-2 py-1.5 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
                             #{idx + 1}
                           </td>
 
-                          <td className="px-3 py-2.5 min-w-[205px]">
-                            <div className="flex items-center gap-1">
-                              <div className="flex-1 min-w-0 font-semibold text-slate-900 dark:text-zinc-100">
+                          <td className="px-2.5 py-1.5 min-w-[185px]">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <div className="min-w-0 flex-1 font-semibold text-slate-900 dark:text-zinc-100">
                                 <EditableInlineText
                                   value={c.display_name}
                                   placeholder="Tên hiển thị..."
+                                  className="px-1.5 py-0.5 font-semibold"
                                   onSave={(val) => {
                                     const trimmed = val.trim()
                                     if (trimmed && trimmed !== c.display_name) {
@@ -1180,30 +1191,27 @@ export function ContinuityTab({
                                   }}
                                 />
                               </div>
+                              <span
+                                className="shrink-0 max-w-[96px] truncate text-[10px] text-slate-400 dark:text-zinc-500 px-1.5 py-0.5 rounded bg-slate-100/80 dark:bg-zinc-800/80"
+                                title={`Tên gốc: ${c.canonical_name}`}
+                              >
+                                {c.canonical_name}
+                              </span>
                               {canRestoreAi && (
                                 <button
                                   type="button"
                                   title={`Khôi phục tên AI: “${aiName}”`}
                                   aria-label={`Khôi phục tên AI cho ${c.canonical_name}`}
                                   onClick={() => void handleRestoreAiName(c)}
-                                  className="p-1 rounded-lg text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 shrink-0 cursor-pointer"
+                                  className="!min-h-0 p-1 rounded-md text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/15 shrink-0 cursor-pointer"
                                 >
-                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <RotateCcw className="w-3 h-3" />
                                 </button>
                               )}
                             </div>
-                            <div className="px-1.5 text-[11px] text-slate-400 flex items-center gap-2">
-                              <span>{c.canonical_name}</span>
-                              <span
-                                className="font-mono text-[10px] text-slate-400/90"
-                                title="Điểm RTAS nền của nhân vật"
-                              >
-                                · {c.rtas_baseline.toFixed(1)}
-                              </span>
-                            </div>
                           </td>
 
-                          <td className="px-2.5 py-2.5">
+                          <td className="px-2 py-1.5 whitespace-nowrap">
                             <select
                               value={c.appearance}
                               onChange={(e) =>
@@ -1212,7 +1220,7 @@ export function ContinuityTab({
                                     .value as CharacterAppearance,
                                 })
                               }
-                              className={`px-2 py-1 rounded-full text-[11px] font-semibold border-0 cursor-pointer ${
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border-0 cursor-pointer ${
                                 c.appearance === 'ACTUAL'
                                   ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                                   : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
@@ -1223,10 +1231,11 @@ export function ContinuityTab({
                             </select>
                           </td>
 
-                          <td className="px-2.5 py-2.5 min-w-[165px]">
+                          <td className="px-2 py-1.5 min-w-[130px] max-w-[175px]">
                             <EditableInlineText
                               value={c.aliases.join(' | ')}
-                              placeholder="Nhập bí danh..."
+                              placeholder="Bí danh..."
+                              className="px-1.5 py-0.5"
                               onSave={(val) =>
                                 void handlePatchCharacter(c.id, {
                                   aliases: val
@@ -1238,7 +1247,7 @@ export function ContinuityTab({
                             />
                           </td>
 
-                          <td className="px-2.5 py-2.5 min-w-[180px]">
+                          <td className="px-2 py-1.5 min-w-[160px]">
                             <select
                               value={c.archetype}
                               onChange={(e) =>
@@ -1246,7 +1255,7 @@ export function ContinuityTab({
                                   archetype: e.target.value,
                                 })
                               }
-                              className="w-full max-w-[210px] px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                              className="w-full max-w-[190px] px-2 py-1 rounded-md border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
                             >
                               {archetypeOptions.map((arch) => (
                                 <option key={arch} value={arch}>
@@ -1256,7 +1265,7 @@ export function ContinuityTab({
                             </select>
                           </td>
 
-                          <td className="px-2.5 py-2.5 min-w-[140px]">
+                          <td className="px-2 py-1.5 min-w-[128px] w-36">
                             <PronounCombobox
                               value={charPairDrafts[c.id] ?? c.default_pair}
                               placeholder="Tôi-Cậu"
@@ -1280,15 +1289,20 @@ export function ContinuityTab({
                                   }))
                                 }
                               }}
-                              inputClassName="px-2 py-1 text-xs font-medium"
+                              inputClassName="px-2 py-0.5 text-xs font-medium"
                             />
                           </td>
 
-                          <td className="px-2.5 py-2.5 min-w-[240px] space-y-1.5">
-                            <div className="grid grid-cols-2 gap-1.5">
+                          <td className="px-1.5 py-1.5 text-center font-mono text-[11px] font-semibold text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+                            {c.rtas_baseline.toFixed(1)}
+                          </td>
+
+                          <td className="px-2 py-1.5 min-w-[270px]">
+                            <div className="grid grid-cols-3 gap-1">
                               <EditableInlineText
                                 value={c.subarc}
-                                placeholder="Diễn biến nhánh"
+                                placeholder="Nhánh..."
+                                className="px-1.5 py-0.5"
                                 onSave={(val) =>
                                   void handlePatchCharState(c.id, {
                                     subarc: val,
@@ -1297,31 +1311,33 @@ export function ContinuityTab({
                               />
                               <EditableInlineText
                                 value={c.current_state}
-                                placeholder="Trạng thái"
+                                placeholder="Trạng thái..."
+                                className="px-1.5 py-0.5"
                                 onSave={(val) =>
                                   void handlePatchCharState(c.id, {
                                     current_state: val,
                                   })
                                 }
                               />
+                              <EditableInlineText
+                                value={c.state_notes}
+                                placeholder="Ghi chú tập..."
+                                className="px-1.5 py-0.5"
+                                onSave={(val) =>
+                                  void handlePatchCharState(c.id, { notes: val })
+                                }
+                              />
                             </div>
-                            <EditableInlineText
-                              value={c.state_notes}
-                              placeholder="Ghi chú chuyển biến tâm lý trong tập..."
-                              onSave={(val) =>
-                                void handlePatchCharState(c.id, { notes: val })
-                              }
-                            />
                           </td>
 
-                          <td className="px-2 py-2.5 text-center">
+                          <td className="px-1.5 py-1.5 text-center">
                             <button
                               type="button"
                               title="Xóa nhân vật"
                               onClick={() => void handleDeleteCharacter(c)}
-                              className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              className="!min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </td>
                         </tr>
@@ -2052,10 +2068,12 @@ function EditableInlineText({
   value,
   placeholder,
   onSave,
+  className = '',
 }: {
   value: string
   placeholder: string
   onSave: (next: string) => void
+  className?: string
 }) {
   const [draft, setDraft] = useState(value)
 
@@ -2068,6 +2086,7 @@ function EditableInlineText({
       type="text"
       value={draft}
       placeholder={placeholder}
+      title={draft || placeholder}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
         if (draft !== value) onSave(draft)
@@ -2079,7 +2098,7 @@ function EditableInlineText({
           e.currentTarget.blur()
         }
       }}
-      className="w-full px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-transparent focus:bg-white dark:focus:bg-zinc-950 text-xs focus:outline-none"
+      className={`w-full px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-transparent focus:bg-white dark:focus:bg-zinc-950 text-xs focus:outline-none ${className}`}
     />
   )
 }

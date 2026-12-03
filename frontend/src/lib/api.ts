@@ -844,6 +844,7 @@ export async function startTranslationJob(
     mode?: TranslationMode
     temperature?: number
     hybrid_config?: HybridConfig
+    system_prompt_override?: string | null
     pre_mask?: boolean
     mature_mode?: boolean
     model_override?: string | null
@@ -854,6 +855,15 @@ export async function startTranslationJob(
   const { data } = await http.post<TranslateStatusResponse>(
     `/api/volumes/${volumeId}/translate/start`,
     payload,
+  )
+  return data
+}
+
+export async function clearTranslationLogs(
+  volumeId: number,
+): Promise<{ volume_id: number; cleared: boolean }> {
+  const { data } = await http.post<{ volume_id: number; cleared: boolean }>(
+    `/api/volumes/${volumeId}/translate/clear-logs`,
   )
   return data
 }
@@ -897,6 +907,7 @@ export async function retranslateSingleChapter(
     mode?: TranslationMode
     temperature?: number
     hybrid_config?: HybridConfig
+    system_prompt_override?: string | null
     pre_mask?: boolean
     mature_mode?: boolean
     model_override?: string | null

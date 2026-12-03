@@ -1,5 +1,6 @@
 import {
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   Ban,
@@ -75,6 +76,9 @@ interface GlossaryTabProps {
   runningJobs?: BackgroundJobItem[]
   recentJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
+  initialSearchTerm?: string | null
+  hasReturnToProofread?: boolean
+  onReturnToProofread?: () => void
 }
 
 type ScopeMode = 'volume' | 'series'
@@ -91,12 +95,17 @@ export function GlossaryTab({
   runningJobs = [],
   recentJobs = [],
   onRefreshJobs,
+  initialSearchTerm = null,
+  hasReturnToProofread = false,
+  onReturnToProofread,
 }: GlossaryTabProps) {
   // Scope & Filters
   const [scope, setScope] = useState<ScopeMode>(
-    selectedVolume ? 'volume' : 'series',
+    initialSearchTerm ? 'series' : selectedVolume ? 'volume' : 'series',
   )
-  const hadVolumeOnceRef = useRef<boolean>(selectedVolume !== null)
+  const hadVolumeOnceRef = useRef<boolean>(
+    selectedVolume !== null || Boolean(initialSearchTerm),
+  )
   const [statusFilter, setStatusFilter] = useState<'all' | GlossaryStatus>(
     'all',
   )
@@ -106,8 +115,10 @@ export function GlossaryTab({
   const [missingVi, setMissingVi] = useState<boolean>(false)
   const [missingHanViet, setMissingHanViet] = useState<boolean>(false)
   const [firstSeenVolFilter, setFirstSeenVolFilter] = useState<string>('all')
-  const [searchInput, setSearchInput] = useState('')
-  const [debouncedSearch, setDebouncedSearch] = useState('')
+  const [searchInput, setSearchInput] = useState(initialSearchTerm ?? '')
+  const [debouncedSearch, setDebouncedSearch] = useState(
+    initialSearchTerm ?? '',
+  )
 
   // Sorting & Pagination
   const [sortBy, setSortBy] = useState<GlossarySortBy>('freq')
@@ -272,7 +283,17 @@ export function GlossaryTab({
   const pendingOuterScrollRestoreRef = useRef<number | null>(null)
   const skipNextFilterResetRef = useRef(false)
   const filterEffectMountedRef = useRef(false)
-  const prevSearchTrimmedRef = useRef('')
+  const prevSearchTrimmedRef = useRef((initialSearchTerm ?? '').trim())
+
+  useEffect(() => {
+    if (!initialSearchTerm) return
+    const trimmed = initialSearchTerm.trim()
+    prevSearchTrimmedRef.current = trimmed
+    setScope('series')
+    setSearchInput(trimmed)
+    setDebouncedSearch(trimmed)
+    setPage(1)
+  }, [initialSearchTerm])
 
   const getMainScrollEl = () =>
     typeof document !== 'undefined'
@@ -1133,6 +1154,27 @@ export function GlossaryTab({
 
   return (
     <div className="max-w-[1640px] mx-auto p-5 pb-20 space-y-4">
+      {hasReturnToProofread && onReturnToProofread && (
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 text-xs">
+          <span className="text-indigo-800 dark:text-indigo-200 font-medium">
+            Đang tra nhanh thuật ngữ từ Hiệu đính
+            {initialSearchTerm ? (
+              <>
+                : <strong className="font-bold">“{initialSearchTerm}”</strong>
+              </>
+            ) : null}
+          </span>
+          <button
+            type="button"
+            onClick={onReturnToProofread}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Quay lại Hiệu đính
+          </button>
+        </div>
+      )}
+
       {/* Header + 2 Primary Actions + Compact Dropdown */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>

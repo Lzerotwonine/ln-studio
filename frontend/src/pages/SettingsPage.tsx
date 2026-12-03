@@ -119,44 +119,12 @@ interface SettingsPageProps {
   onChangeAppearance: (next: AppearanceSettings) => void
 }
 
-const SETTINGS_SUBTAB_KEY = 'ln-studio-subtab:settings'
-const VALID_SETTINGS_TABS: SettingsTab[] = [
-  'appearance',
-  'keys',
-  'models',
-  'quota',
-  'presets',
-  'masks',
-  'references',
-]
-
-function loadSavedSettingsTab(): SettingsTab {
-  if (typeof window === 'undefined') return 'appearance'
-  try {
-    const raw = window.localStorage.getItem(SETTINGS_SUBTAB_KEY)
-    if (raw && VALID_SETTINGS_TABS.includes(raw as SettingsTab)) {
-      return raw as SettingsTab
-    }
-  } catch {
-    // ignore
-  }
-  return 'appearance'
-}
-
 export function SettingsPage({
   selectedSeries = null,
   appearance,
   onChangeAppearance,
 }: SettingsPageProps) {
-  const [activeTab, setActiveTab] = useState<SettingsTab>(loadSavedSettingsTab)
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(SETTINGS_SUBTAB_KEY, activeTab)
-    } catch {
-      // ignore
-    }
-  }, [activeTab])
+  const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 

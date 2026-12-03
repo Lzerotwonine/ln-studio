@@ -32,6 +32,7 @@ import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
 import { TaskModelSelector } from '../components/TaskModelSelector'
 import {
   buildChapterWebPrompt,
+  clearTranslationLogs,
   createPreset,
   extractErrorMessage,
   fetchPresets,
@@ -43,6 +44,7 @@ import {
   retranslateSingleChapter,
   startTranslationJob,
   stopTranslationJob,
+  updatePreset,
   updateSeries,
 } from '../lib/api'
 import type {
@@ -95,6 +97,114 @@ function composeStructuredPromptLocal(
 
 const TRANSLATE_SUBTAB_KEY = 'ln-studio-subtab:translate'
 
+interface SavedTranslateOptions {
+  optionsOpen: boolean
+  onlyUncompleted: boolean
+  preMask: boolean
+  matureMode: boolean
+  temperature: number
+  selectedPresetId: string
+}
+
+const DEFAULT_TRANSLATE_OPTIONS: SavedTranslateOptions = {
+  optionsOpen: false,
+  onlyUncompleted: true,
+  preMask: false,
+  matureMode: false,
+  temperature: 0.7,
+  selectedPresetId: '',
+}
+
+function loadTranslateOptions(seriesId: number | null): SavedTranslateOptions {
+  if (typeof window === 'undefined' || !seriesId) {
+    return { ...DEFAULT_TRANSLATE_OPTIONS }
+  }
+  try {
+    const raw = window.localStorage.getItem(`ln-studio-translate-opts:${seriesId}`)
+    if (!raw) return { ...DEFAULT_TRANSLATE_OPTIONS }
+    const parsed = JSON.parse(raw) as Partial<SavedTranslateOptions>
+    return {
+      optionsOpen:
+        typeof parsed.optionsOpen === 'boolean'
+          ? parsed.optionsOpen
+          : DEFAULT_TRANSLATE_OPTIONS.optionsOpen,
+      onlyUncompleted:
+        typeof parsed.onlyUncompleted === 'boolean'
+          ? parsed.onlyUncompleted
+          : DEFAULT_TRANSLATE_OPTIONS.onlyUncompleted,
+      preMask:
+        typeof parsed.preMask === 'boolean'
+          ? parsed.preMask
+          : DEFAULT_TRANSLATE_OPTIONS.preMask,
+      matureMode:
+        typeof parsed.matureMode === 'boolean'
+          ? parsed.matureMode
+          : DEFAULT_TRANSLATE_OPTIONS.matureMode,
+      temperature:
+        typeof parsed.temperature === 'number' &&
+        Number.isFinite(parsed.temperature)
+          ? Math.max(0, Math.min(1.5, parsed.temperature))
+          : DEFAULT_TRANSLATE_OPTIONS.temperature,
+      selectedPresetId:
+        typeof parsed.selectedPresetId === 'string'
+          ? parsed.selectedPresetId
+          : '',
+    }
+  } catch {
+    return { ...DEFAULT_TRANSLATE_OPTIONS }
+  }
+}
+
+function saveTranslateOptions(
+  seriesId: number | null,
+  opts: SavedTranslateOptions,
+): void {
+  if (typeof window === 'undefined' || !seriesId) return
+  try {
+    window.localStorage.setItem(
+      `ln-studio-translate-opts:${seriesId}`,
+      JSON.stringify(opts),
+    )
+  } catch {
+    // ignore
+  }
+}
+
+function loadSavedChapterRange(
+  volumeId: number | null,
+): { start: number; end: number } | null {
+  if (typeof window === 'undefined' || !volumeId) return null
+  try {
+    const raw = window.localStorage.getItem(`ln-studio-translate-range:${volumeId}`)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { start?: unknown; end?: unknown }
+    const s = Number(parsed.start)
+    const e = Number(parsed.end)
+    if (Number.isInteger(s) && Number.isInteger(e) && s >= 1 && e >= s) {
+      return { start: s, end: e }
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+function saveChapterRange(
+  volumeId: number | null,
+  start: number,
+  end: number,
+): void {
+  if (typeof window === 'undefined' || !volumeId) return
+  try {
+    window.localStorage.setItem(
+      `ln-studio-translate-range:${volumeId}`,
+      JSON.stringify({ start, end }),
+    )
+  } catch {
+    // ignore
+  }
+}
+
 function loadSavedTranslateChannel(): ExecutionChannel {
   if (typeof window === 'undefined') return 'api'
   try {
@@ -135,19 +245,29 @@ export function TranslateTab({
     conflictingJobs: BackgroundJobItem[]
   } | null>(null)
 
+  const initialOpts = loadTranslateOptions(selectedSeries?.id ?? null)
+
   // Primary Controls
   const [startChapter, setStartChapter] = useState<number>(1)
   const [endChapter, setEndChapter] = useState<number>(1)
+  const [startChInput, setStartChInput] = useState<string>('1')
+  const [endChInput, setEndChInput] = useState<string>('1')
+  const justFocusedStartRef = useRef<boolean>(false)
+  const justFocusedEndRef = useRef<boolean>(false)
   const [mode, setMode] = useState<TranslationMode>(
     selectedSeries?.translation_mode ?? 'ln_vn',
   )
   const [modelOverride, setModelOverride] = useState<string>('')
 
   // Collapsible Secondary Options & 3-Part Prompt Drawer
-  const [optionsOpen, setOptionsOpen] = useState<boolean>(false)
+  const [optionsOpen, setOptionsOpen] = useState<boolean>(
+    initialOpts.optionsOpen,
+  )
   const [promptEditorOpen, setPromptEditorOpen] = useState<boolean>(false)
   const [presets, setPresets] = useState<PromptPreset[]>([])
-  const [selectedPresetId, setSelectedPresetId] = useState<string>('')
+  const [selectedPresetId, setSelectedPresetId] = useState<string>(
+    initialOpts.selectedPresetId,
+  )
   const [rolePrompt, setRolePrompt] = useState<string>(
     selectedSeries?.role_prompt ?? '',
   )
@@ -163,10 +283,14 @@ export function TranslateTab({
   const [savingNewPreset, setSavingNewPreset] = useState<boolean>(false)
 
   // Fine-tuning controls inside secondary options
-  const [temperature, setTemperature] = useState<number>(0.7)
-  const [onlyUncompleted, setOnlyUncompleted] = useState<boolean>(true)
-  const [preMask, setPreMask] = useState<boolean>(false)
-  const [matureMode, setMatureMode] = useState<boolean>(false)
+  const [temperature, setTemperature] = useState<number>(
+    initialOpts.temperature,
+  )
+  const [onlyUncompleted, setOnlyUncompleted] = useState<boolean>(
+    initialOpts.onlyUncompleted,
+  )
+  const [preMask, setPreMask] = useState<boolean>(initialOpts.preMask)
+  const [matureMode, setMatureMode] = useState<boolean>(initialOpts.matureMode)
   const [masksDrawerOpen, setMasksDrawerOpen] = useState<boolean>(false)
   const [hybridCfg, setHybridCfg] = useState<HybridConfig>(
     selectedSeries?.hybrid_config ?? {
@@ -205,6 +329,8 @@ export function TranslateTab({
   const prevLogCountRef = useRef<number>(0)
   const isNearBottomRef = useRef<boolean>(true)
   const loadSeqRef = useRef(0)
+  const hydratedSeriesIdRef = useRef<number | null>(selectedSeries?.id ?? null)
+  const prevJobStateRef = useRef<string>('idle')
 
   const notify = (msg: string) => {
     setToastMsg(msg)
@@ -219,6 +345,24 @@ export function TranslateTab({
       .catch(() => {})
   }, [])
 
+  // Restore per-series persisted options when switching series
+  useEffect(() => {
+    if (!selectedSeries) {
+      hydratedSeriesIdRef.current = null
+      return
+    }
+    const opts = loadTranslateOptions(selectedSeries.id)
+    hydratedSeriesIdRef.current = null
+    setOptionsOpen(opts.optionsOpen)
+    setOnlyUncompleted(opts.onlyUncompleted)
+    setPreMask(opts.preMask)
+    setMatureMode(opts.matureMode)
+    setTemperature(opts.temperature)
+    setSelectedPresetId(opts.selectedPresetId)
+    hydratedSeriesIdRef.current = selectedSeries.id
+  }, [selectedSeries?.id])
+
+  // Sync 3-part prompt, mode & hybrid_config whenever selectedSeries data updates (same id or switch)
   useEffect(() => {
     if (!selectedSeries) return
     setMode(selectedSeries.translation_mode)
@@ -226,19 +370,89 @@ export function TranslateTab({
     setRolePrompt(selectedSeries.role_prompt ?? '')
     setTaskPrompt(selectedSeries.task_prompt ?? '')
     setStylePrompt(selectedSeries.style_prompt ?? '')
-    setSelectedPresetId('')
-  }, [selectedSeries?.id])
+  }, [
+    selectedSeries?.id,
+    selectedSeries?.translation_mode,
+    selectedSeries?.role_prompt,
+    selectedSeries?.task_prompt,
+    selectedSeries?.style_prompt,
+    selectedSeries?.hybrid_config,
+  ])
+
+  // Auto-match active preset if selectedPresetId is unset and series prompt matches a saved preset
+  useEffect(() => {
+    if (!selectedSeries || presets.length === 0 || selectedPresetId) return
+    const sr = (selectedSeries.role_prompt ?? '').trim()
+    const st = (selectedSeries.task_prompt ?? '').trim()
+    const ss = (selectedSeries.style_prompt ?? '').trim()
+    if (!sr && !st && !ss) return
+    const matched = presets.find(
+      (p) =>
+        (p.role_prompt || '').trim() === sr &&
+        (p.task_prompt || '').trim() === st &&
+        (p.style_prompt || p.content || '').trim() === ss,
+    )
+    if (matched) {
+      setSelectedPresetId(String(matched.id))
+    }
+  }, [
+    presets,
+    selectedPresetId,
+    selectedSeries?.id,
+    selectedSeries?.role_prompt,
+    selectedSeries?.task_prompt,
+    selectedSeries?.style_prompt,
+  ])
+
+  // Persist per-series UI options to localStorage
+  useEffect(() => {
+    if (!selectedSeries || hydratedSeriesIdRef.current !== selectedSeries.id) {
+      return
+    }
+    saveTranslateOptions(selectedSeries.id, {
+      optionsOpen,
+      onlyUncompleted,
+      preMask,
+      matureMode,
+      temperature,
+      selectedPresetId,
+    })
+  }, [
+    selectedSeries?.id,
+    optionsOpen,
+    onlyUncompleted,
+    preMask,
+    matureMode,
+    temperature,
+    selectedPresetId,
+  ])
 
   const volumeId = selectedVolume?.id ?? null
 
+  const applyRange = useCallback(
+    (nextStart: number, nextEnd: number, persist = true) => {
+      setStartChapter(nextStart)
+      setEndChapter(nextEnd)
+      setStartChInput(String(nextStart))
+      setEndChInput(String(nextEnd))
+      if (persist && volumeId) {
+        saveChapterRange(volumeId, nextStart, nextEnd)
+      }
+    },
+    [volumeId],
+  )
+
   const loadStatus = useCallback(
-    async (resetRange = false) => {
+    async (rangeMode: 'init' | 'keep' | 'after_run' = 'keep') => {
       const seq = ++loadSeqRef.current
       if (!volumeId) {
         setStatusData(null)
         setLogs([])
+        prevJobStateRef.current = 'idle'
         setStartChapter(1)
         setEndChapter(1)
+        setStartChInput('1')
+        setEndChInput('1')
         setWebChapterId(null)
         return
       }
@@ -246,19 +460,41 @@ export function TranslateTab({
         const data = await fetchTranslateStatus(volumeId)
         if (seq !== loadSeqRef.current) return
         setStatusData(data)
+        prevJobStateRef.current = data.job_state
         if (data.chapters.length > 0) {
           const minIdx = data.chapters[0].chapter_index
           const maxIdx = data.chapters[data.chapters.length - 1].chapter_index
-          if (resetRange) {
-            setStartChapter(minIdx)
-            setEndChapter(maxIdx)
+          if (rangeMode === 'init') {
+            const saved = loadSavedChapterRange(volumeId)
+            if (saved) {
+              const s = Math.max(minIdx, Math.min(maxIdx, saved.start))
+              const e = Math.max(s, Math.min(maxIdx, saved.end))
+              applyRange(s, e, true)
+            } else {
+              applyRange(minIdx, maxIdx, true)
+            }
+          } else if (rangeMode === 'after_run') {
+            const firstUncompleted = data.chapters.find(
+              (c) => c.status !== 'completed',
+            )
+            const nextStart = firstUncompleted
+              ? firstUncompleted.chapter_index
+              : minIdx
+            applyRange(nextStart, maxIdx, true)
           } else {
-            setStartChapter((prev) =>
-              prev < minIdx || prev > maxIdx ? minIdx : prev,
-            )
-            setEndChapter((prev) =>
-              prev < minIdx || prev > maxIdx ? maxIdx : prev,
-            )
+            setStartChapter((prevS) => {
+              const clampedS =
+                prevS < minIdx || prevS > maxIdx ? minIdx : prevS
+              setStartChInput(String(clampedS))
+              setEndChapter((prevE) => {
+                const clampedE =
+                  prevE < clampedS || prevE > maxIdx ? maxIdx : prevE
+                setEndChInput(String(clampedE))
+                saveChapterRange(volumeId, clampedS, clampedE)
+                return clampedE
+              })
+              return clampedS
+            })
           }
           setWebChapterId((curr) => {
             if (curr && data.chapters.some((c) => c.id === curr)) return curr
@@ -268,8 +504,7 @@ export function TranslateTab({
             return (firstPending ?? data.chapters[0]).id
           })
         } else {
-          setStartChapter(1)
-          setEndChapter(1)
+          applyRange(1, 1, false)
           setWebChapterId(null)
         }
         setLogs(data.recent_logs)
@@ -278,13 +513,14 @@ export function TranslateTab({
         setErrorMsg(extractErrorMessage(err))
       }
     },
-    [volumeId],
+    [volumeId, applyRange],
   )
 
   useEffect(() => {
     setStatusData(null)
     setLogs([])
     prevLogCountRef.current = 0
+    prevJobStateRef.current = 'idle'
     isNearBottomRef.current = true
     setDebugChapter(null)
     setMaskChapter(null)
@@ -292,9 +528,7 @@ export function TranslateTab({
     setWebPrompt(null)
     setWebPasteText('')
     setErrorMsg(null)
-    setStartChapter(1)
-    setEndChapter(1)
-    void loadStatus(true)
+    void loadStatus('init')
   }, [volumeId, loadStatus])
 
   // Real-time SSE subscription keyed by volumeId
@@ -356,18 +590,29 @@ export function TranslateTab({
             }
           })
         } else if (payload.type === 'job_status') {
+          const prevState = prevJobStateRef.current
+          const nextState = payload.state ?? prevState
+          prevJobStateRef.current = nextState
           setStatusData((prev) =>
             prev && prev.volume_id === volumeId
               ? {
                   ...prev,
-                  job_state: payload.state ?? prev.job_state,
+                  job_state: nextState,
                   done_in_run: payload.done_in_run ?? prev.done_in_run,
                   total_targets: payload.total_targets ?? prev.total_targets,
                 }
               : prev,
           )
-          if (payload.state === 'completed' || payload.state === 'stopped') {
-            void loadStatus(false)
+          // Ignore initial SSE snapshot on subscribe (prevents race resetting range to 1-1);
+          // only auto-advance range when an active job actually finishes/stops.
+          if (
+            !payload.is_initial &&
+            (prevState === 'running' ||
+              prevState === 'stopping' ||
+              prevState === 'paused') &&
+            (nextState === 'completed' || nextState === 'stopped')
+          ) {
+            void loadStatus('after_run')
           }
         }
       } catch {
@@ -473,7 +718,32 @@ export function TranslateTab({
         hybrid_config: hybridCfg,
       })
       onSeriesUpdated?.(updated)
-      notify(`Đã lưu Prompt và chế độ dịch cho “${updated.title}”.`)
+
+      const presetMatch = selectedPresetId
+        ? presets.find((p) => String(p.id) === selectedPresetId)
+        : undefined
+      if (presetMatch) {
+        const composed = composeStructuredPromptLocal(
+          rolePrompt,
+          taskPrompt,
+          stylePrompt,
+        )
+        const updatedPreset = await updatePreset(presetMatch.id, {
+          mode,
+          role_prompt: rolePrompt,
+          task_prompt: taskPrompt,
+          style_prompt: stylePrompt,
+          content: composed,
+        })
+        setPresets((prev) =>
+          prev.map((p) => (p.id === updatedPreset.id ? updatedPreset : p)),
+        )
+        notify(
+          `Đã lưu Prompt cho “${updated.title}” và cập nhật mẫu “${updatedPreset.name}”.`,
+        )
+      } else {
+        notify(`Đã lưu Prompt và chế độ dịch cho “${updated.title}”.`)
+      }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -583,16 +853,84 @@ export function TranslateTab({
     })
   }
 
+  const getChapterBounds = () => {
+    const list = statusData?.chapters ?? []
+    if (list.length === 0) return { minIdx: 1, maxIdx: 1 }
+    return {
+      minIdx: list[0].chapter_index,
+      maxIdx: list[list.length - 1].chapter_index,
+    }
+  }
+
+  const commitStartChapter = (raw: string): { start: number; end: number } => {
+    const { minIdx, maxIdx } = getChapterBounds()
+    const parsed = Number.parseInt(raw.trim(), 10)
+    const clampedStart = Number.isFinite(parsed)
+      ? Math.max(minIdx, Math.min(maxIdx, parsed))
+      : startChapter
+    const nextEnd = Math.max(clampedStart, Math.min(maxIdx, endChapter))
+    applyRange(clampedStart, nextEnd, true)
+    return { start: clampedStart, end: nextEnd }
+  }
+
+  const commitEndChapter = (raw: string): { start: number; end: number } => {
+    const { minIdx, maxIdx } = getChapterBounds()
+    const parsed = Number.parseInt(raw.trim(), 10)
+    const clampedEnd = Number.isFinite(parsed)
+      ? Math.max(minIdx, Math.min(maxIdx, parsed))
+      : endChapter
+    const nextStart = Math.min(clampedEnd, Math.max(minIdx, startChapter))
+    applyRange(nextStart, clampedEnd, true)
+    return { start: nextStart, end: clampedEnd }
+  }
+
+  const handleClearLogs = async () => {
+    prevLogCountRef.current = 0
+    setLogs([])
+    if (!selectedVolume) return
+    try {
+      await clearTranslationLogs(selectedVolume.id)
+    } catch {
+      // ignore if job doesn't exist yet
+    }
+  }
+
   const executeStart = async (onlyFailedOrBlocked = false) => {
     if (!selectedVolume) return
     setErrorMsg(null)
+    // Commit any pending draft range inputs before launching
+    const { minIdx, maxIdx } = getChapterBounds()
+    const parsedS = Number.parseInt(startChInput.trim(), 10)
+    const parsedE = Number.parseInt(endChInput.trim(), 10)
+    const safeStart = Math.max(
+      minIdx,
+      Math.min(maxIdx, Number.isFinite(parsedS) ? parsedS : startChapter),
+    )
+    const safeEnd = Math.max(
+      safeStart,
+      Math.min(maxIdx, Number.isFinite(parsedE) ? parsedE : endChapter),
+    )
+    if (!onlyFailedOrBlocked) {
+      applyRange(safeStart, safeEnd, true)
+    }
+
+    const isDirtyNow =
+      !!selectedSeries &&
+      (rolePrompt !== (selectedSeries.role_prompt ?? '') ||
+        taskPrompt !== (selectedSeries.task_prompt ?? '') ||
+        stylePrompt !== (selectedSeries.style_prompt ?? ''))
+    const composedOverride = isDirtyNow
+      ? composeStructuredPromptLocal(rolePrompt, taskPrompt, stylePrompt) || null
+      : null
+
     try {
       const res = await startTranslationJob(selectedVolume.id, {
-        start_chapter: onlyFailedOrBlocked ? null : startChapter,
-        end_chapter: onlyFailedOrBlocked ? null : endChapter,
+        start_chapter: onlyFailedOrBlocked ? null : safeStart,
+        end_chapter: onlyFailedOrBlocked ? null : safeEnd,
         mode,
         temperature,
         hybrid_config: hybridCfg,
+        system_prompt_override: composedOverride,
         pre_mask: preMask,
         mature_mode: matureMode,
         model_override: modelOverride || null,
@@ -600,6 +938,7 @@ export function TranslateTab({
         only_failed_or_blocked: onlyFailedOrBlocked,
       })
       setStatusData(res)
+      prevJobStateRef.current = res.job_state
       void onRefreshJobs?.()
       notify(
         onlyFailedOrBlocked
@@ -661,11 +1000,20 @@ export function TranslateTab({
   const handleRetranslateOne = async (ch: TranslateChapterRow) => {
     setRetranslatingId(ch.id)
     setErrorMsg(null)
+    const isDirtyNow =
+      !!selectedSeries &&
+      (rolePrompt !== (selectedSeries.role_prompt ?? '') ||
+        taskPrompt !== (selectedSeries.task_prompt ?? '') ||
+        stylePrompt !== (selectedSeries.style_prompt ?? ''))
+    const composedOverride = isDirtyNow
+      ? composeStructuredPromptLocal(rolePrompt, taskPrompt, stylePrompt) || null
+      : null
     try {
       const res = await retranslateSingleChapter(ch.id, {
         mode,
         temperature,
         hybrid_config: hybridCfg,
+        system_prompt_override: composedOverride,
         pre_mask: preMask,
         mature_mode: matureMode,
         model_override: modelOverride || null,
@@ -673,7 +1021,7 @@ export function TranslateTab({
       notify(
         `Chương ${ch.chapter_index}: ${res.status} (tỷ lệ ${res.char_ratio.toFixed(2)}).`,
       )
-      await loadStatus()
+      await loadStatus('keep')
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -725,7 +1073,7 @@ export function TranslateTab({
       }
       notify(`Đã lưu Chương ${res.chapter_index} (${notes.join(' · ')}).`)
       setWebPasteText('')
-      await loadStatus(false)
+      await loadStatus('keep')
       if (advanceNext && statusData) {
         const list = statusData.chapters
         const curPos = list.findIndex((c) => c.id === webChapterId)
@@ -850,7 +1198,7 @@ export function TranslateTab({
           )}
           <button
             type="button"
-            onClick={() => void loadStatus(false)}
+            onClick={() => void loadStatus('keep')}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
@@ -920,25 +1268,65 @@ export function TranslateTab({
               <div className="inline-flex items-center gap-1.5 text-xs bg-slate-50 dark:bg-zinc-950 border border-slate-200 dark:border-zinc-700 rounded-xl px-2.5 py-1">
                 <span className="text-slate-500 dark:text-zinc-400">Từ</span>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   aria-label="Từ chương"
-                  min={1}
-                  value={startChapter}
-                  onChange={(e) =>
-                    setStartChapter(Math.max(1, Number(e.target.value) || 1))
-                  }
+                  value={startChInput}
+                  onFocus={(e) => {
+                    justFocusedStartRef.current = true
+                    e.currentTarget.select()
+                  }}
+                  onMouseUp={(e) => {
+                    if (justFocusedStartRef.current) {
+                      e.preventDefault()
+                      justFocusedStartRef.current = false
+                    }
+                  }}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '')
+                    setStartChInput(digits)
+                  }}
+                  onBlur={() => {
+                    commitStartChapter(startChInput)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitStartChapter(startChInput)
+                      e.currentTarget.blur()
+                    }
+                  }}
                   className="w-12 bg-transparent text-center font-mono font-semibold focus:outline-none"
                 />
                 <span className="text-slate-400">–</span>
                 <span className="text-slate-500 dark:text-zinc-400">Đến</span>
                 <input
-                  type="number"
+                  type="text"
+                  inputMode="numeric"
                   aria-label="Đến chương"
-                  min={1}
-                  value={endChapter}
-                  onChange={(e) =>
-                    setEndChapter(Math.max(1, Number(e.target.value) || 1))
-                  }
+                  value={endChInput}
+                  onFocus={(e) => {
+                    justFocusedEndRef.current = true
+                    e.currentTarget.select()
+                  }}
+                  onMouseUp={(e) => {
+                    if (justFocusedEndRef.current) {
+                      e.preventDefault()
+                      justFocusedEndRef.current = false
+                    }
+                  }}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '')
+                    setEndChInput(digits)
+                  }}
+                  onBlur={() => {
+                    commitEndChapter(endChInput)
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      commitEndChapter(endChInput)
+                      e.currentTarget.blur()
+                    }
+                  }}
                   className="w-12 bg-transparent text-center font-mono font-semibold focus:outline-none"
                 />
               </div>
@@ -1160,7 +1548,11 @@ export function TranslateTab({
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
                 >
                   <Save className="w-3.5 h-3.5" />
-                  {savingSeriesPrompt ? 'Đang lưu...' : 'Lưu cho bộ truyện'}
+                  {savingSeriesPrompt
+                    ? 'Đang lưu...'
+                    : activePresetObj
+                      ? 'Lưu cho bộ truyện & mẫu'
+                      : 'Lưu cho bộ truyện'}
                 </button>
 
                 <button
@@ -1626,10 +2018,7 @@ export function TranslateTab({
                 )}
                 <button
                   type="button"
-                  onClick={() => {
-                    prevLogCountRef.current = 0
-                    setLogs([])
-                  }}
+                  onClick={() => void handleClearLogs()}
                   className="text-[11px] text-zinc-400 hover:text-zinc-200 px-1.5 py-1 cursor-pointer"
                 >
                   Xóa log
@@ -1906,7 +2295,7 @@ export function TranslateTab({
           onClose={() => setMaskChapter(null)}
           onAppliedAndRetranslated={(msg) => {
             notify(msg)
-            void loadStatus(false)
+            void loadStatus('keep')
           }}
         />
       )}

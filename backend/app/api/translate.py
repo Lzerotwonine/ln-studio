@@ -110,6 +110,11 @@ def stop_volume_translation(
     return TranslateStatusResponse(**data)
 
 
+@router.post("/volumes/{volume_id}/translate/clear-logs")
+def clear_volume_translation_logs(volume_id: int) -> dict[str, int | bool]:
+    return translation_job_manager.clear_logs(volume_id)
+
+
 @router.get(
     "/volumes/{volume_id}/translate/status",
     response_model=TranslateStatusResponse,

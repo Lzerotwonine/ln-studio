@@ -13,6 +13,15 @@ export interface DiffIssueItem {
   reason: string
 }
 
+export interface AlignedParagraphRow {
+  kind: 'match' | 'missing_tr' | 'extra_tr'
+  rawParaIdx: number | null
+  rawLine: number | null
+  trLine: number | null
+  severity: DiffSeverity | null
+  reason: string | null
+}
+
 export interface ParagraphDiffAnalysis {
   rawCount: number
   trCount: number
@@ -21,6 +30,7 @@ export interface ParagraphDiffAnalysis {
   rawLineHighlights: Record<number, DiffHighlightInfo>
   trLineHighlights: Record<number, DiffHighlightInfo>
   issues: DiffIssueItem[]
+  alignedRows: AlignedParagraphRow[]
 }
 
 interface IndexedParagraph {
@@ -152,6 +162,7 @@ export function computeParagraphDiff(
   const rawLineHighlights: Record<number, DiffHighlightInfo> = {}
   const trLineHighlights: Record<number, DiffHighlightInfo> = {}
   const issues: DiffIssueItem[] = []
+  const alignedRows: AlignedParagraphRow[] = []
 
   if (n === 0 && m === 0) {
     return {
@@ -162,6 +173,7 @@ export function computeParagraphDiff(
       rawLineHighlights,
       trLineHighlights,
       issues,
+      alignedRows,
     }
   }
 
@@ -245,6 +257,20 @@ export function computeParagraphDiff(
 
   for (const [rp, tp] of alignedPairs) {
     const issue = evaluatePair(rp, tp, medianRatio)
+    const kind: AlignedParagraphRow['kind'] =
+      rp !== null && tp !== null
+        ? 'match'
+        : rp !== null
+          ? 'missing_tr'
+          : 'extra_tr'
+    alignedRows.push({
+      kind,
+      rawParaIdx: rp?.paraIdx ?? null,
+      rawLine: rp?.lineNumber ?? null,
+      trLine: tp?.lineNumber ?? null,
+      severity: issue?.severity ?? null,
+      reason: issue?.reason ?? null,
+    })
     if (!issue) continue
     issues.push(issue)
     const info: DiffHighlightInfo = {
@@ -270,5 +296,6 @@ export function computeParagraphDiff(
     rawLineHighlights,
     trLineHighlights,
     issues,
+    alignedRows,
   }
 }

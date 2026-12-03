@@ -26,6 +26,7 @@ import { TranslateTab } from './pages/TranslateTab'
 import type {
   BackgroundJobItem,
   NavSection,
+  ProofreadReturnContext,
   Series,
   Volume,
 } from './types'
@@ -482,6 +483,38 @@ export function App() {
     ? (proofreadChapterByVolume[String(selectedVolume.id)] ?? null)
     : null
 
+  // Bridge between ProofreadTab <-> GlossaryTab ("Xem trong Thuật ngữ ↗" <-> "← Quay lại Hiệu đính")
+  const [proofreadReturnCtx, setProofreadReturnCtx] =
+    useState<ProofreadReturnContext | null>(null)
+  const [pendingProofreadRestore, setPendingProofreadRestore] =
+    useState<ProofreadReturnContext | null>(null)
+
+  const handleOpenTermInGlossary = useCallback(
+    (ctx: ProofreadReturnContext) => {
+      setProofreadReturnCtx(ctx)
+      navigateToSection('glossary')
+    },
+    [navigateToSection],
+  )
+
+  const handleReturnToProofread = useCallback(() => {
+    if (!proofreadReturnCtx) {
+      navigateToSection('proofread')
+      return
+    }
+    const snapshot = proofreadReturnCtx
+    setPendingProofreadRestore(snapshot)
+    setProofreadReturnCtx(null)
+    if (snapshot.chapterId !== null) {
+      handleProofreadChapterChange(snapshot.volumeId, snapshot.chapterId)
+    }
+    navigateToSection('proofread')
+  }, [proofreadReturnCtx, handleProofreadChapterChange, navigateToSection])
+
+  const handleConsumeProofreadRestore = useCallback(() => {
+    setPendingProofreadRestore(null)
+  }, [])
+
   // Persist & restore outer <main> scroll position per tab (survives tab switches and F5 reloads)
   const mainScrollRef = useRef<HTMLElement | null>(null)
   const restoringScrollRef = useRef(false)
@@ -489,6 +522,23 @@ export function App() {
   useEffect(() => {
     const el = mainScrollRef.current
     if (!el) return
+
+    // Settings always opens at top of page; Glossary deep-link from Proofread also starts at top so the Return banner is immediately visible
+    if (
+      activeSection === 'settings' ||
+      (activeSection === 'glossary' && proofreadReturnCtx !== null)
+    ) {
+      restoringScrollRef.current = false
+      el.scrollTop = 0
+      if (activeSection === 'settings') {
+        try {
+          window.localStorage.removeItem('ln-studio-scroll:settings')
+        } catch {
+          // ignore
+        }
+      }
+      return
+    }
 
     const storageKey = `ln-studio-scroll:${activeSection}`
     let saved = 0
@@ -572,7 +622,7 @@ export function App() {
       el.removeEventListener('touchstart', onUserInteract)
       el.removeEventListener('pointerdown', onUserInteract)
     }
-  }, [activeSection])
+  }, [activeSection, proofreadReturnCtx])
 
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
@@ -638,6 +688,9 @@ export function App() {
               runningJobs={runningJobs}
               recentJobs={recentJobs}
               onRefreshJobs={refreshActiveJobs}
+              initialSearchTerm={proofreadReturnCtx?.searchTerm ?? null}
+              hasReturnToProofread={proofreadReturnCtx !== null}
+              onReturnToProofread={handleReturnToProofread}
             />
           )}
 
@@ -670,6 +723,9 @@ export function App() {
               onBackToDashboard={() => navigateToSection('dashboard')}
               initialChapterId={activeProofreadChapterId}
               onActiveChapterChange={handleProofreadChapterChange}
+              onOpenTermInGlossary={handleOpenTermInGlossary}
+              restoreContext={pendingProofreadRestore}
+              onRestoreConsumed={handleConsumeProofreadRestore}
             />
           )}
 

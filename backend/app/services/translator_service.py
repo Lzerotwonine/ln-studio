@@ -1220,6 +1220,16 @@ class TranslationJobManager:
             vol_label = (vol["volume_title"] or "").strip() or f"Tập {vol['volume_number']}"
             job_title = f"Dịch chương · {vol['series_title']} · {vol_label}"
 
+            vol_bounds = conn.execute(
+                "SELECT MIN(chapter_index) AS min_ch, MAX(chapter_index) AS max_ch, COUNT(*) AS cnt FROM chapters WHERE volume_id = ?",
+                (volume_id,),
+            ).fetchone()
+            total_ch_in_vol = int(vol_bounds["cnt"] or 0)
+            if total_ch_in_vol == 0:
+                raise ValueError("Tập truyện này chưa có chương nào để dịch.")
+            min_ch = int(vol_bounds["min_ch"] or 1)
+            max_ch = int(vol_bounds["max_ch"] or total_ch_in_vol)
+
             clauses = ["volume_id = ?"]
             params: list[Any] = [volume_id]
             if chapter_ids:
@@ -1227,6 +1237,22 @@ class TranslationJobManager:
                 clauses.append(f"id IN ({placeholders})")
                 params.extend(chapter_ids)
             else:
+                if start_chapter is not None and (start_chapter < min_ch or start_chapter > max_ch):
+                    raise ValueError(
+                        f"Chương bắt đầu ({start_chapter}) nằm ngoài phạm vi hợp lệ [{min_ch}–{max_ch}] của tập."
+                    )
+                if end_chapter is not None and (end_chapter < min_ch or end_chapter > max_ch):
+                    raise ValueError(
+                        f"Chương kết thúc ({end_chapter}) nằm ngoài phạm vi hợp lệ [{min_ch}–{max_ch}] của tập."
+                    )
+                if (
+                    start_chapter is not None
+                    and end_chapter is not None
+                    and start_chapter > end_chapter
+                ):
+                    raise ValueError(
+                        f"Chương bắt đầu ({start_chapter}) không thể lớn hơn chương kết thúc ({end_chapter})."
+                    )
                 if start_chapter is not None:
                     clauses.append("chapter_index >= ?")
                     params.append(start_chapter)
@@ -1489,6 +1515,14 @@ class TranslationJobManager:
                     )
         return self.get_status(volume_id)
 
+    def clear_logs(self, volume_id: int) -> dict[str, Any]:
+        """Clear buffered translation logs for a volume so subsequent status/SSE fetches never replay old logs."""
+        job = self._get_or_create_job(volume_id)
+        with self._lock:
+            cleared_count = len(job.logs)
+            job.logs.clear()
+        return {"volume_id": volume_id, "cleared": True, "cleared_count": cleared_count}
+
     def get_status(
         self, volume_id: int, db_path: Path | str | None = None
     ) -> dict[str, Any]:
@@ -1571,8 +1605,8 @@ class TranslationJobManager:
             job.subscribers.append((loop, queue))
 
         try:
-            # Initial status snapshot + recent log replay
-            yield f"data: {json.dumps({'type': 'job_status', 'volume_id': volume_id, 'state': current_state}, ensure_ascii=False)}\n\n"
+            # Initial status snapshot + recent log replay (marked is_initial so client won't treat replay as a fresh completion)
+            yield f"data: {json.dumps({'type': 'job_status', 'volume_id': volume_id, 'state': current_state, 'is_initial': True}, ensure_ascii=False)}\n\n"
             for item in replay:
                 yield f"data: {json.dumps(item, ensure_ascii=False)}\n\n"
 
