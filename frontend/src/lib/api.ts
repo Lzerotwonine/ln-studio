@@ -747,9 +747,15 @@ export async function upsertVolumeCharacterState(
 
 export async function fetchRelationships(
   seriesId: number,
+  options?: { volumeNumber?: number },
 ): Promise<RelationshipItem[]> {
+  const params: Record<string, unknown> = {}
+  if (options?.volumeNumber !== undefined) {
+    params.volume_number = options.volumeNumber
+  }
   const { data } = await http.get<RelationshipItem[]>(
     `/api/series/${seriesId}/relationships`,
+    { params },
   )
   return data
 }
@@ -759,6 +765,7 @@ export async function createRelationship(
   payload: {
     source_char_id: number
     target_char_id: number
+    valid_from_vol?: number
     pair_pronoun: string
     rtas_score?: number
     notes?: string
@@ -803,6 +810,23 @@ export async function approveRelationship(
 ): Promise<RelationshipItem> {
   const { data } = await http.post<RelationshipItem>(
     `/api/relationships/${relId}/approve`,
+    payload,
+  )
+  return data
+}
+
+export async function resolveRelationshipProposal(
+  relId: number,
+  payload: {
+    action: 'apply_from_vol' | 'update_all' | 'keep_old'
+    pair_pronoun?: string
+    rtas_score?: number
+    notes?: string
+    is_locked?: boolean
+  },
+): Promise<RelationshipItem> {
+  const { data } = await http.post<RelationshipItem>(
+    `/api/relationships/${relId}/resolve-proposal`,
     payload,
   )
   return data

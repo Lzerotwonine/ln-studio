@@ -8,6 +8,7 @@ import {
   selectNextOccurrence,
 } from '@codemirror/search'
 import {
+  Compartment,
   EditorSelection,
   EditorState,
   RangeSetBuilder,
@@ -82,6 +83,8 @@ export interface TranslationCodeEditorHandle {
   getScrollElement: () => HTMLElement | null
   setScrollTop: (top: number) => void
   getViewportTextLineHeights: () => Record<number, number>
+  getDomLineTops: () => Record<number, number>
+  getLineNumberAtOffset: (offset: number) => number
   getContentMetrics: () => EditorContentMetrics | null
   scrollToLine: (lineNumber: number) => void
 }
@@ -89,6 +92,7 @@ export interface TranslationCodeEditorHandle {
 interface TranslationCodeEditorProps {
   value: string
   fontSize: number
+  autoHeight?: boolean
   placeholder?: string
   searchHighlight?: SearchHighlightSpec
   diffLineHighlights?: Record<number, DiffHighlightInfo>
@@ -496,13 +500,10 @@ function toggleMarkdownWrapInView(view: EditorView, marker: '**' | '*'): boolean
 
 const baseEditorTheme = EditorView.theme({
   '&': {
-    height: '100%',
     backgroundColor: 'transparent',
     color: 'inherit',
   },
   '.cm-scroller': {
-    overflow: 'auto',
-    scrollbarGutter: 'stable',
     fontFamily: 'var(--app-font-family)',
     lineHeight: '1.75',
     padding: '20px 20px 20px 4px',
@@ -565,15 +566,13 @@ const baseEditorTheme = EditorView.theme({
     outline: '1.5px solid #ea580c',
   },
   '.cm-ln-diff-warning': {
-    borderLeft: '3px solid rgba(245, 158, 11, 0.85)',
+    boxShadow: 'inset 3px 0 0 rgba(245, 158, 11, 0.85)',
     backgroundColor: 'rgba(245, 158, 11, 0.08)',
-    paddingLeft: '7px !important',
     borderRadius: '3px',
   },
   '.cm-ln-diff-error': {
-    borderLeft: '3px solid rgba(244, 63, 94, 0.85)',
+    boxShadow: 'inset 3px 0 0 rgba(244, 63, 94, 0.85)',
     backgroundColor: 'rgba(244, 63, 94, 0.09)',
-    paddingLeft: '7px !important',
     borderRadius: '3px',
   },
   '.cm-ln-align-spacer': {
@@ -613,6 +612,16 @@ const baseEditorTheme = EditorView.theme({
   },
 })
 
+const independentScrollTheme = EditorView.theme({
+  '&': { height: '100%' },
+  '.cm-scroller': { overflow: 'auto', scrollbarGutter: 'stable' },
+})
+
+const autoHeightScrollTheme = EditorView.theme({
+  '&': { height: 'auto' },
+  '.cm-scroller': { overflow: 'visible', scrollbarGutter: 'auto' },
+})
+
 export const TranslationCodeEditor = forwardRef<
   TranslationCodeEditorHandle,
   TranslationCodeEditorProps
@@ -620,6 +629,7 @@ export const TranslationCodeEditor = forwardRef<
   {
     value,
     fontSize,
+    autoHeight = false,
     placeholder = 'Bản dịch tiếng Việt sẽ hiển thị tại đây. Hỗ trợ Ctrl+D (đa con trỏ), Ctrl+B/I, Ctrl+F/H và tự lưu sau 1,5 giây.',
     searchHighlight,
     diffLineHighlights,
@@ -635,6 +645,7 @@ export const TranslationCodeEditor = forwardRef<
 ) {
   const hostRef = useRef<HTMLDivElement | null>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const heightCompartmentRef = useRef<Compartment>(new Compartment())
   const isExternalSyncRef = useRef(false)
 
   // Latest callback refs so CM6 extensions never go stale
@@ -713,6 +724,9 @@ export const TranslationCodeEditor = forwardRef<
         alignmentWidgetField,
         cmPlaceholder(placeholder),
         baseEditorTheme,
+        heightCompartmentRef.current.of(
+          autoHeight ? autoHeightScrollTheme : independentScrollTheme,
+        ),
         customKeymap,
         keymap.of([...historyKeymap, ...defaultKeymap]),
         EditorView.updateListener.of((update) => {
@@ -758,7 +772,18 @@ export const TranslationCodeEditor = forwardRef<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Sync external value changes (e.g. chapter switch, Replace All, Quote transform, Diff edit)
+  // Switch height/overflow theme cleanly when autoHeight toggles
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    view.dispatch({
+      effects: heightCompartmentRef.current.reconfigure(
+        autoHeight ? autoHeightScrollTheme : independentScrollTheme,
+      ),
+    })
+  }, [autoHeight])
+
+  // Sync external value changes with minimal prefix/suffix diff so CM6 preserves heightMap & widgets
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -766,9 +791,31 @@ export const TranslationCodeEditor = forwardRef<
     if (current === value) return
     isExternalSyncRef.current = true
     try {
+      let start = 0
+      const minLen = Math.min(current.length, value.length)
+      while (
+        start < minLen &&
+        current.charCodeAt(start) === value.charCodeAt(start)
+      ) {
+        start += 1
+      }
+      let endCur = current.length
+      let endNext = value.length
+      while (
+        endCur > start &&
+        endNext > start &&
+        current.charCodeAt(endCur - 1) === value.charCodeAt(endNext - 1)
+      ) {
+        endCur -= 1
+        endNext -= 1
+      }
       const selAnchor = Math.min(view.state.selection.main.anchor, value.length)
       view.dispatch({
-        changes: { from: 0, to: current.length, insert: value },
+        changes: {
+          from: start,
+          to: endCur,
+          insert: value.slice(start, endNext),
+        },
         selection: { anchor: selAnchor },
       })
     } finally {
@@ -900,15 +947,25 @@ export const TranslationCodeEditor = forwardRef<
         const view = viewRef.current
         const out: Record<number, number> = {}
         if (!view) return out
+        // Prefer exact rendered DOM .cm-line[data-tr-line] heights (never includes block widgets)
+        const domLines =
+          view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
+        domLines.forEach((el) => {
+          const ln = Number(el.dataset.trLine)
+          const h = el.getBoundingClientRect().height
+          if (Number.isFinite(ln) && ln >= 1 && h > 0) {
+            out[ln] = h
+          }
+        })
         const doc = view.state.doc
         if (doc.lines === 0) return out
         const { from: vpFrom, to: vpTo } = view.viewport
         const startLn = doc.lineAt(Math.max(0, vpFrom)).number
         const endLn = doc.lineAt(Math.min(doc.length, vpTo)).number
         for (let ln = startLn; ln <= endLn; ln++) {
+          if (out[ln] !== undefined) continue
           const line = doc.line(ln)
           const block = view.lineBlockAt(line.from)
-          // Extract ONLY pure BlockType.Text height (excludes WidgetBefore/WidgetAfter spacers!)
           let pureH = 0
           if (Array.isArray(block.type)) {
             for (const child of block.type) {
@@ -924,6 +981,26 @@ export const TranslationCodeEditor = forwardRef<
           }
         }
         return out
+      },
+      getDomLineTops: () => {
+        const view = viewRef.current
+        const out: Record<number, number> = {}
+        if (!view) return out
+        const domLines =
+          view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
+        domLines.forEach((el) => {
+          const ln = Number(el.dataset.trLine)
+          if (Number.isFinite(ln) && ln >= 1) {
+            out[ln] = el.getBoundingClientRect().top
+          }
+        })
+        return out
+      },
+      getLineNumberAtOffset: (offset: number) => {
+        const view = viewRef.current
+        if (!view || view.state.doc.lines === 0) return 1
+        const clamped = Math.max(0, Math.min(view.state.doc.length, offset))
+        return view.state.doc.lineAt(clamped).number
       },
       getContentMetrics: () => {
         const view = viewRef.current
@@ -960,7 +1037,11 @@ export const TranslationCodeEditor = forwardRef<
     <div
       ref={hostRef}
       style={{ fontSize: `${fontSize}px` }}
-      className="flex-1 min-h-0 w-full overflow-hidden text-slate-900 dark:text-zinc-100"
+      className={
+        autoHeight
+          ? 'w-full overflow-visible text-slate-900 dark:text-zinc-100'
+          : 'flex-1 min-h-0 w-full overflow-hidden text-slate-900 dark:text-zinc-100'
+      }
     />
   )
 })

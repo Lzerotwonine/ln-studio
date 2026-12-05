@@ -735,6 +735,7 @@ class CharacterWithStateResponse(BaseModel):
     archetype: str
     default_pair: str
     rtas_baseline: float
+    first_seen_vol: int = 1
     appearance: CharacterAppearance
     subarc: str
     current_state: str
@@ -745,6 +746,7 @@ class CharacterWithStateResponse(BaseModel):
 class RelationshipCreate(BaseModel):
     source_char_id: int
     target_char_id: int
+    valid_from_vol: int = Field(default=1, ge=1)
     pair_pronoun: str = ""
     rtas_score: float = Field(default=3.5, ge=1.0, le=5.0)
     notes: str = ""
@@ -768,6 +770,7 @@ class RelationshipResponse(BaseModel):
     series_id: int
     source_char_id: int
     target_char_id: int
+    valid_from_vol: int = 1
     source_name: str
     source_canonical: str
     target_name: str
@@ -780,6 +783,18 @@ class RelationshipResponse(BaseModel):
     is_locked: bool
     is_missing_reverse: bool
     last_updated_vol: int
+    proposed_pair: str = ""
+    proposed_rtas: float | None = None
+    proposed_reason: str = ""
+    proposed_vol: int | None = None
+
+
+class RelationshipResolveProposalRequest(BaseModel):
+    action: Literal["apply_from_vol", "update_all", "keep_old"]
+    pair_pronoun: str | None = None
+    rtas_score: float | None = Field(default=None, ge=1.0, le=5.0)
+    notes: str | None = None
+    is_locked: bool = True
 
 
 class RelationshipApproveRequest(BaseModel):

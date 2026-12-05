@@ -628,6 +628,7 @@ export interface CharacterWithState {
   archetype: string
   default_pair: string
   rtas_baseline: number
+  first_seen_vol: number
   appearance: CharacterAppearance
   subarc: string
   current_state: string
@@ -640,6 +641,7 @@ export interface RelationshipItem {
   series_id: number
   source_char_id: number
   target_char_id: number
+  valid_from_vol: number
   source_name: string
   source_canonical: string
   target_name: string
@@ -652,6 +654,10 @@ export interface RelationshipItem {
   is_locked: boolean
   is_missing_reverse: boolean
   last_updated_vol: number
+  proposed_pair: string
+  proposed_rtas: number | null
+  proposed_reason: string
+  proposed_vol: number | null
 }
 
 // ---------- Phase 4: Translation Engine & Sensitive Masks ----------

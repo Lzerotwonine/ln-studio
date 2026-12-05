@@ -22,6 +22,7 @@ from app.models.schemas import (
     RelationshipApproveRequest,
     RelationshipBulkApproveRequest,
     RelationshipCreate,
+    RelationshipResolveProposalRequest,
     RelationshipResponse,
     RelationshipUpdate,
     RelevantContextRequest,
@@ -33,6 +34,7 @@ from app.services.continuity_service import (
     build_relevant_context,
     get_continuity_status,
     render_continuity_xml,
+    resolve_relationships_for_volume,
     run_map_phase,
     run_reduce_and_merge,
     sync_characters_from_glossary,
@@ -60,11 +62,15 @@ def _row_to_relationship(row: sqlite3.Row, all_pairs: set[tuple[int, int]] | Non
     notes = str(row["notes"] or "")
     has_missing_tag = notes.startswith(MISSING_REVERSE_PREFIX)
     missing_counterpart = all_pairs is not None and (tgt_id, src_id) not in all_pairs
+    keys = row.keys()
+    prop_rtas_raw = row["proposed_rtas"] if "proposed_rtas" in keys else None
+    prop_vol_raw = row["proposed_vol"] if "proposed_vol" in keys else None
     return RelationshipResponse(
         id=int(row["id"]),
         series_id=int(row["series_id"]),
         source_char_id=src_id,
         target_char_id=tgt_id,
+        valid_from_vol=int(row["valid_from_vol"] or 1) if "valid_from_vol" in keys else 1,
         source_name=str(row["source_name"]),
         source_canonical=str(row["source_canonical"]),
         target_name=str(row["target_name"]),
@@ -77,6 +83,10 @@ def _row_to_relationship(row: sqlite3.Row, all_pairs: set[tuple[int, int]] | Non
         is_locked=bool(row["is_locked"]),
         is_missing_reverse=has_missing_tag or missing_counterpart,
         last_updated_vol=int(row["last_updated_vol"] or 1),
+        proposed_pair=str(row["proposed_pair"] or "") if "proposed_pair" in keys else "",
+        proposed_rtas=float(prop_rtas_raw) if prop_rtas_raw is not None else None,
+        proposed_reason=str(row["proposed_reason"] or "") if "proposed_reason" in keys else "",
+        proposed_vol=int(prop_vol_raw) if prop_vol_raw is not None else None,
     )
 
 
@@ -250,11 +260,12 @@ def trigger_reduce_phase(
 def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
     with db_session() as conn:
         vol = conn.execute(
-            "SELECT id, series_id FROM volumes WHERE id = ?", (volume_id,)
+            "SELECT id, series_id, volume_number FROM volumes WHERE id = ?", (volume_id,)
         ).fetchone()
         if vol is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy tập truyện.")
         series_id = int(vol["series_id"])
+        vol_num = int(vol["volume_number"] or 1)
         rows = conn.execute(
             """
             SELECT c.*,
@@ -268,12 +279,13 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
                 ON vcs.character_id = c.id AND vcs.volume_id = ?
             WHERE c.series_id = ?
             ORDER BY
+                CASE WHEN COALESCE(c.first_seen_vol, 1) = ? THEN 0 ELSE 1 END,
                 CASE WHEN vcs.appearance = 'ACTUAL' THEN 0
                      WHEN vcs.appearance = 'MENTIONED' THEN 1
                      ELSE 2 END,
                 c.id ASC
             """,
-            (volume_id, series_id),
+            (volume_id, series_id, vol_num),
         ).fetchall()
 
     return [
@@ -287,6 +299,7 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
             archetype=str(r["archetype"] or "NORMAL"),
             default_pair=str(r["default_pair"] or "Tôi-Cậu"),
             rtas_baseline=float(r["rtas_baseline"] or 3.5),
+            first_seen_vol=int(r["first_seen_vol"] or 1),
             appearance=str(r["appearance"]),
             subarc=str(r["subarc"]),
             current_state=str(r["current_state"]),
@@ -312,14 +325,21 @@ def create_character(
     with db_session() as conn:
         if conn.execute("SELECT id FROM series WHERE id = ?", (series_id,)).fetchone() is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy bộ truyện.")
+        first_seen_vol = 1
+        if payload.volume_id is not None:
+            vrow = conn.execute(
+                "SELECT volume_number FROM volumes WHERE id = ?", (payload.volume_id,)
+            ).fetchone()
+            if vrow is not None:
+                first_seen_vol = int(vrow["volume_number"] or 1)
         try:
             cur = conn.execute(
                 """
                 INSERT INTO characters (
                     series_id, canonical_name, display_name, ai_display_name, aliases_json,
-                    archetype, default_pair, rtas_baseline
+                    archetype, default_pair, rtas_baseline, first_seen_vol
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     series_id,
@@ -330,6 +350,7 @@ def create_character(
                     payload.archetype.strip() or "NORMAL",
                     payload.default_pair.strip() or "Tôi-Cậu",
                     payload.rtas_baseline,
+                    first_seen_vol,
                 ),
             )
         except sqlite3.IntegrityError:
@@ -359,6 +380,7 @@ def create_character(
         archetype=payload.archetype.strip() or "NORMAL",
         default_pair=payload.default_pair.strip() or "Tôi-Cậu",
         rtas_baseline=payload.rtas_baseline,
+        first_seen_vol=first_seen_vol,
         appearance=payload.appearance,
         subarc="",
         current_state="",
@@ -513,10 +535,34 @@ def list_relationships(
     series_id: int,
     needs_review: bool | None = Query(default=None),
     is_locked: bool | None = Query(default=None),
+    volume_number: int | None = Query(default=None, ge=1),
 ) -> list[RelationshipResponse]:
     with db_session() as conn:
         if conn.execute("SELECT id FROM series WHERE id = ?", (series_id,)).fetchone() is None:
             raise HTTPException(status_code=404, detail="Không tìm thấy bộ truyện.")
+
+        if volume_number is not None:
+            resolved = resolve_relationships_for_volume(conn, series_id, volume_number)
+            all_pairs = {
+                (int(r["source_char_id"]), int(r["target_char_id"]))
+                for r in resolved
+            }
+            filtered = []
+            for r in resolved:
+                if needs_review is not None and bool(r["needs_review"]) != needs_review:
+                    continue
+                if is_locked is not None and bool(r["is_locked"]) != is_locked:
+                    continue
+                filtered.append(r)
+            filtered.sort(
+                key=lambda r: (
+                    0 if r["proposed_vol"] is not None else 1,
+                    0 if r["needs_review"] else 1,
+                    0 if r["is_locked"] else 1,
+                    int(r["id"]),
+                )
+            )
+            return [_row_to_relationship(r, all_pairs) for r in filtered]
 
         all_pairs = {
             (int(r["source_char_id"]), int(r["target_char_id"]))
@@ -546,7 +592,8 @@ def list_relationships(
             JOIN characters sc ON sc.id = r.source_char_id
             JOIN characters tc ON tc.id = r.target_char_id
             WHERE {' AND '.join(clauses)}
-            ORDER BY r.needs_review DESC, r.is_locked DESC, r.id ASC
+            ORDER BY CASE WHEN r.proposed_vol IS NOT NULL THEN 0 ELSE 1 END,
+                     r.needs_review DESC, r.is_locked DESC, r.id ASC
             """,
             params,
         ).fetchall()
@@ -571,16 +618,17 @@ def create_relationship(
             cur = conn.execute(
                 """
                 INSERT INTO relationships (
-                    series_id, source_char_id, target_char_id,
+                    series_id, source_char_id, target_char_id, valid_from_vol,
                     pair_pronoun, rtas_score, notes, evidence_quote,
                     needs_review, is_locked, last_updated_vol
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     series_id,
                     payload.source_char_id,
                     payload.target_char_id,
+                    payload.valid_from_vol,
                     payload.pair_pronoun.strip(),
                     payload.rtas_score,
                     payload.notes.strip(),
@@ -593,7 +641,7 @@ def create_relationship(
         except sqlite3.IntegrityError:
             raise HTTPException(
                 status_code=409,
-                detail="Cặp quan hệ có hướng này đã tồn tại trong bộ truyện.",
+                detail="Cặp quan hệ có hướng này đã tồn tại tại mốc tập này.",
             )
         row = conn.execute(
             """
@@ -706,7 +754,11 @@ def approve_relationship(
             SET pair_pronoun = ?,
                 notes = ?,
                 needs_review = 0,
-                is_locked = CASE WHEN ? = 1 THEN 1 ELSE is_locked END
+                is_locked = CASE WHEN ? = 1 THEN 1 ELSE is_locked END,
+                proposed_pair = '',
+                proposed_rtas = NULL,
+                proposed_reason = '',
+                proposed_vol = NULL
             WHERE id = ?
             """,
             (pair_val, notes_val, 1 if req.is_locked else 0, rel_id),
@@ -753,6 +805,197 @@ def bulk_approve_relationships(
             [1 if payload.is_locked else 0, *payload.relationship_ids],
         )
     return {"updated": cur.rowcount}
+
+
+@router.post(
+    "/relationships/{rel_id}/resolve-proposal",
+    response_model=RelationshipResponse,
+)
+def resolve_relationship_proposal(
+    rel_id: int, payload: RelationshipResolveProposalRequest
+) -> RelationshipResponse:
+    with db_session() as conn:
+        existing = conn.execute(
+            "SELECT * FROM relationships WHERE id = ?", (rel_id,)
+        ).fetchone()
+        if existing is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy cặp quan hệ.")
+
+        series_id = int(existing["series_id"])
+        src_id = int(existing["source_char_id"])
+        tgt_id = int(existing["target_char_id"])
+        old_valid_vol = int(existing["valid_from_vol"] or 1)
+        target_vol = int(
+            existing["proposed_vol"]
+            or existing["last_updated_vol"]
+            or old_valid_vol
+        )
+        next_pair = (
+            payload.pair_pronoun.strip()
+            if payload.pair_pronoun is not None
+            else (
+                str(existing["proposed_pair"] or "").strip()
+                or str(existing["pair_pronoun"] or "").strip()
+            )
+        )
+        next_rtas = (
+            float(payload.rtas_score)
+            if payload.rtas_score is not None
+            else (
+                float(existing["proposed_rtas"])
+                if existing["proposed_rtas"] is not None
+                else float(existing["rtas_score"] or 3.5)
+            )
+        )
+        next_notes = (
+            payload.notes.strip()
+            if payload.notes is not None
+            else (
+                str(existing["proposed_reason"] or "").strip()
+                or str(existing["notes"] or "").strip()
+            )
+        )
+        result_id = rel_id
+
+        if payload.action == "apply_from_vol":
+            conn.execute(
+                """
+                UPDATE relationships
+                SET proposed_pair = '',
+                    proposed_rtas = NULL,
+                    proposed_reason = '',
+                    proposed_vol = NULL,
+                    needs_review = 0
+                WHERE id = ?
+                """,
+                (rel_id,),
+            )
+            if target_vol <= old_valid_vol:
+                conn.execute(
+                    """
+                    UPDATE relationships
+                    SET pair_pronoun = ?,
+                        rtas_score = ?,
+                        notes = ?,
+                        needs_review = 0,
+                        is_locked = CASE WHEN ? = 1 THEN 1 ELSE is_locked END,
+                        last_updated_vol = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        next_pair,
+                        next_rtas,
+                        next_notes,
+                        1 if payload.is_locked else 0,
+                        max(int(existing["last_updated_vol"] or 1), target_vol),
+                        rel_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO relationships (
+                        series_id, source_char_id, target_char_id, valid_from_vol,
+                        pair_pronoun, rtas_score, notes, evidence_quote,
+                        needs_review, is_locked, last_updated_vol,
+                        proposed_pair, proposed_rtas, proposed_reason, proposed_vol
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '', NULL, '', NULL)
+                    ON CONFLICT(series_id, source_char_id, target_char_id, valid_from_vol) DO UPDATE SET
+                        pair_pronoun = excluded.pair_pronoun,
+                        rtas_score = excluded.rtas_score,
+                        notes = excluded.notes,
+                        needs_review = 0,
+                        is_locked = CASE WHEN excluded.is_locked = 1 THEN 1 ELSE relationships.is_locked END,
+                        last_updated_vol = excluded.last_updated_vol,
+                        proposed_pair = '',
+                        proposed_rtas = NULL,
+                        proposed_reason = '',
+                        proposed_vol = NULL
+                    """,
+                    (
+                        series_id,
+                        src_id,
+                        tgt_id,
+                        target_vol,
+                        next_pair,
+                        next_rtas,
+                        next_notes,
+                        str(existing["evidence_quote"] or ""),
+                        1 if payload.is_locked else 0,
+                        target_vol,
+                    ),
+                )
+                created = conn.execute(
+                    """
+                    SELECT id FROM relationships
+                    WHERE series_id = ? AND source_char_id = ? AND target_char_id = ? AND valid_from_vol = ?
+                    """,
+                    (series_id, src_id, tgt_id, target_vol),
+                ).fetchone()
+                if created is not None:
+                    result_id = int(created["id"])
+        elif payload.action == "update_all":
+            conn.execute(
+                """
+                UPDATE relationships
+                SET pair_pronoun = ?,
+                    rtas_score = ?,
+                    notes = ?,
+                    needs_review = 0,
+                    is_locked = CASE WHEN ? = 1 THEN 1 ELSE is_locked END,
+                    last_updated_vol = MAX(last_updated_vol, ?),
+                    proposed_pair = '',
+                    proposed_rtas = NULL,
+                    proposed_reason = '',
+                    proposed_vol = NULL
+                WHERE id = ?
+                """,
+                (
+                    next_pair,
+                    next_rtas,
+                    next_notes,
+                    1 if payload.is_locked else 0,
+                    target_vol,
+                    rel_id,
+                ),
+            )
+        else:  # keep_old
+            conn.execute(
+                """
+                UPDATE relationships
+                SET needs_review = 0,
+                    proposed_pair = '',
+                    proposed_rtas = NULL,
+                    proposed_reason = '',
+                    proposed_vol = NULL
+                WHERE id = ?
+                """,
+                (rel_id,),
+            )
+
+        row = conn.execute(
+            """
+            SELECT r.*,
+                   sc.display_name AS source_name,
+                   sc.canonical_name AS source_canonical,
+                   tc.display_name AS target_name,
+                   tc.canonical_name AS target_canonical
+            FROM relationships r
+            JOIN characters sc ON sc.id = r.source_char_id
+            JOIN characters tc ON tc.id = r.target_char_id
+            WHERE r.id = ?
+            """,
+            (result_id,),
+        ).fetchone()
+        all_pairs = {
+            (int(r["source_char_id"]), int(r["target_char_id"]))
+            for r in conn.execute(
+                "SELECT source_char_id, target_char_id FROM relationships WHERE series_id = ?",
+                (series_id,),
+            ).fetchall()
+        }
+    return _row_to_relationship(row, all_pairs)
 
 
 @router.delete("/relationships/{rel_id}", status_code=status.HTTP_204_NO_CONTENT)

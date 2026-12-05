@@ -15,7 +15,7 @@ from typing import Any, Callable, Iterable
 from pydantic import BaseModel, Field
 
 from app.core.database import db_session
-from app.core.gemini_pool import GeminiPool, gemini_pool
+from app.core.gemini_pool import GeminiPool, NoAvailableSlotsError, gemini_pool
 from app.services.languages.base import (
     glossary_term_matches_text,
     normalize_term_key,
@@ -240,6 +240,13 @@ class CharacterProfileEntry(BaseModel):
 class RelationshipScoreEntry(BaseModel):
     source: str = Field(description="Tên người nói khớp với danh sách ACTUAL")
     target: str = Field(description="Tên người nghe khớp với danh sách ACTUAL")
+    pair_pronoun: str = Field(
+        default="",
+        description=(
+            "100% tiếng Việt dạng 'Tự xưng-Gọi đối phương' nếu xưng hô trong tập này đổi rõ rệt "
+            "so với các tập trước (VD: 'Anh-Em'). Để trống nếu không đổi."
+        ),
+    )
     rtas_score: float = Field(
         default=3.5,
         description="Điểm gắn kết thực tế (1.0–5.0), phân hóa rõ theo thái độ hội thoại",
@@ -608,21 +615,35 @@ def run_map_phase(
         translation_mode = str(vol_row["translation_mode"] or "hybrid")
         map_system = f"{_MAP_SYSTEM_PROMPT}\n\n{_build_scoring_rubric(translation_mode)}"
 
-        resp = active_pool.generate_content(
-            prompt,
-            system_instruction=map_system,
-            temperature=0.2,
-            response_mime_type="application/json",
-            response_schema=ChapterMapSchema,
-            task_type="continuity_map",
-            models=[model_override] if model_override and model_override.strip() else None,
-        )
-        if resp.slot_id not in used_slots:
-            used_slots.append(resp.slot_id)
+        try:
+            resp = active_pool.generate_content(
+                prompt,
+                system_instruction=map_system,
+                temperature=0.2,
+                response_mime_type="application/json",
+                response_schema=ChapterMapSchema,
+                task_type="continuity_map",
+                models=[model_override] if model_override and model_override.strip() else None,
+            )
+            if resp.slot_id not in used_slots:
+                used_slots.append(resp.slot_id)
 
-        raw_obj = _parse_json_object(resp.text)
-        validated = _coerce_map_result(raw_obj)
-        serialized = validated.model_dump_json()
+            raw_obj = _parse_json_object(resp.text)
+            validated = _coerce_map_result(raw_obj)
+            serialized = validated.model_dump_json()
+        except Exception as exc:
+            done_so_far = processed + skipped_cached
+            if done_so_far > 0:
+                msg = (
+                    f"Đã lưu {done_so_far}/{total_chapters} chương trước khi gián đoạn tại "
+                    f"chương #{ch['chapter_index']}: {exc}. Bấm “Tiếp tục phân tích” để chạy phần còn lại."
+                )
+                if progress_cb:
+                    progress_cb(done_so_far, total_chapters, msg)
+                if isinstance(exc, NoAvailableSlotsError):
+                    raise NoAvailableSlotsError(msg) from exc
+                raise RuntimeError(msg) from exc
+            raise
 
         with db_session(db_path) as conn:
             conn.execute(
@@ -670,6 +691,70 @@ def run_map_phase(
         "used_slots": used_slots,
         "chapters": chapter_results,
     }
+
+
+def _norm_pronoun_pair(val: str) -> str:
+    """Normalize pronoun pair for comparison (e.g. 'Tôi - Cậu' == 'tôi-cậu')."""
+    cleaned = unicodedata.normalize("NFKC", val or "").strip().casefold()
+    cleaned = re.sub(r"\s*[-–—/→>]+\s*", "-", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned)
+    return cleaned
+
+
+def resolve_relationships_for_volume(
+    conn: Any,
+    series_id: int,
+    volume_number: int,
+) -> list[Any]:
+    """Return the effective relationship row per directed pair (source -> target) for `volume_number`,
+    picking the milestone with the greatest `valid_from_vol <= volume_number`.
+    """
+    return conn.execute(
+        """
+        SELECT r.*,
+               sc.display_name AS source_name,
+               sc.canonical_name AS source_canonical,
+               tc.display_name AS target_name,
+               tc.canonical_name AS target_canonical
+        FROM relationships r
+        JOIN characters sc ON sc.id = r.source_char_id
+        JOIN characters tc ON tc.id = r.target_char_id
+        WHERE r.series_id = ?
+          AND r.valid_from_vol <= ?
+          AND r.valid_from_vol = (
+              SELECT MAX(r2.valid_from_vol)
+              FROM relationships r2
+              WHERE r2.series_id = r.series_id
+                AND r2.source_char_id = r.source_char_id
+                AND r2.target_char_id = r.target_char_id
+                AND r2.valid_from_vol <= ?
+          )
+        ORDER BY r.needs_review DESC, r.is_locked DESC, r.id ASC
+        """,
+        (series_id, volume_number, volume_number),
+    ).fetchall()
+
+
+def _get_effective_relationship(
+    conn: Any,
+    series_id: int,
+    source_char_id: int,
+    target_char_id: int,
+    volume_number: int,
+) -> Any:
+    """Lookup the single effective relationship milestone (valid_from_vol <= volume_number) for a directed pair."""
+    return conn.execute(
+        """
+        SELECT * FROM relationships
+        WHERE series_id = ?
+          AND source_char_id = ?
+          AND target_char_id = ?
+          AND valid_from_vol <= ?
+        ORDER BY valid_from_vol DESC
+        LIMIT 1
+        """,
+        (series_id, source_char_id, target_char_id, volume_number),
+    ).fetchone()
 
 
 # ---------- 2. REDUCE & MERGE ----------
@@ -814,6 +899,12 @@ def run_reduce_and_merge(
                     char_updates.append("display_name = ?")
                     char_params.append(gl_vi)
                     c["display_name"] = gl_vi
+                # Ensure first_seen_vol tracks the earliest volume where this character appears
+                cur_first_vol = int(c.get("first_seen_vol") or 1)
+                if volume_number < cur_first_vol:
+                    char_updates.append("first_seen_vol = ?")
+                    char_params.append(volume_number)
+                    c["first_seen_vol"] = volume_number
                 if char_updates:
                     char_params.append(matched_id)
                     conn.execute(
@@ -854,11 +945,11 @@ def run_reduce_and_merge(
                 """
                 INSERT INTO characters (
                     series_id, canonical_name, display_name, ai_display_name, aliases_json,
-                    archetype, default_pair, rtas_baseline
+                    archetype, default_pair, rtas_baseline, first_seen_vol
                 )
-                VALUES (?, ?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5)
+                VALUES (?, ?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5, ?)
                 """,
-                (series_id, canonical, display, ai_display, aliases_json),
+                (series_id, canonical, display, ai_display, aliases_json, volume_number),
             )
             new_id = int(cur.lastrowid)
             new_dict = {
@@ -871,6 +962,7 @@ def run_reduce_and_merge(
                 "archetype": "NORMAL",
                 "default_pair": "Tôi-Cậu",
                 "rtas_baseline": 3.5,
+                "first_seen_vol": volume_number,
             }
             _register_char_in_index(new_dict)
             return new_id
@@ -978,23 +1070,66 @@ def run_reduce_and_merge(
                 raw_hint = f"[Raw: {inter.self_pronoun_raw or '?'} -> {inter.address_raw or '?'}]"
             note_combined = " ".join(p for p in [inter.emotion_note, raw_hint] if p).strip()
 
-            existing_rel = conn.execute(
-                """
-                SELECT * FROM relationships
-                WHERE series_id = ? AND source_char_id = ? AND target_char_id = ?
-                """,
-                (series_id, src_id, tgt_id),
-            ).fetchone()
+            existing_rel = _get_effective_relationship(
+                conn, series_id, src_id, tgt_id, volume_number
+            )
 
             if existing_rel is not None:
-                if int(existing_rel["is_locked"]) == 1:
-                    # NEVER overwrite locked relationships!
+                is_locked_rel = int(existing_rel["is_locked"]) == 1
+                if is_locked_rel:
+                    # NEVER overwrite or disturb locked relationships from single-chapter MAP noise;
+                    # volume-level REDUCE synthesis below handles genuine evolution proposals.
                     locked_preserved += 1
+                    continue
+
+                existing_valid_vol = int(existing_rel["valid_from_vol"] or 1)
+                cur_pair = str(existing_rel["pair_pronoun"] or "").strip()
+                cur_rtas = float(existing_rel["rtas_score"] or 3.5)
+                sug_pair = (inter.suggested_pair_vi or "").strip()
+                valid_sug_pair = (
+                    sug_pair if (sug_pair and not _contains_non_vietnamese_script(sug_pair)) else ""
+                )
+
+                pair_shifted = bool(
+                    cur_pair
+                    and valid_sug_pair
+                    and _norm_pronoun_pair(cur_pair) != _norm_pronoun_pair(valid_sug_pair)
+                )
+                rtas_shifted = abs(inter_rtas - cur_rtas) >= 1.0
+
+                if (pair_shifted or rtas_shifted) and volume_number > existing_valid_vol:
+                    # NEVER overwrite earlier-volume relationships — record a review proposal!
+                    reason_parts: list[str] = []
+                    if note_combined:
+                        reason_parts.append(note_combined)
+                    if inter.evidence_quote:
+                        reason_parts.append(f"“{inter.evidence_quote.strip()[:160]}”")
+                    reason_text = " · ".join(reason_parts).strip() or (
+                        f"Phát hiện biến động ở Tập {volume_number}"
+                    )
+                    conn.execute(
+                        """
+                        UPDATE relationships
+                        SET proposed_pair = ?,
+                            proposed_rtas = ?,
+                            proposed_reason = ?,
+                            proposed_vol = ?,
+                            needs_review = 1
+                        WHERE id = ?
+                        """,
+                        (
+                            valid_sug_pair or cur_pair,
+                            inter_rtas,
+                            reason_text,
+                            volume_number,
+                            int(existing_rel["id"]),
+                        ),
+                    )
                     continue
 
                 updates: list[str] = ["last_updated_vol = ?"]
                 params: list[Any] = [volume_number]
-                if not (existing_rel["pair_pronoun"] or "").strip() and inter.suggested_pair_vi:
+                if not cur_pair and inter.suggested_pair_vi:
                     updates.append("pair_pronoun = ?")
                     params.append(inter.suggested_pair_vi)
                     updates.append("needs_review = 1")
@@ -1007,7 +1142,7 @@ def run_reduce_and_merge(
                 ) and note_combined:
                     updates.append("notes = ?")
                     params.append(note_combined)
-                if abs(float(existing_rel["rtas_score"] or 3.5) - 3.5) < 0.01 and abs(inter_rtas - 3.5) >= 0.05:
+                if abs(cur_rtas - 3.5) < 0.01 and abs(inter_rtas - 3.5) >= 0.05:
                     updates.append("rtas_score = ?")
                     params.append(inter_rtas)
                 params.append(int(existing_rel["id"]))
@@ -1020,16 +1155,17 @@ def run_reduce_and_merge(
                 conn.execute(
                     """
                     INSERT INTO relationships (
-                        series_id, source_char_id, target_char_id,
+                        series_id, source_char_id, target_char_id, valid_from_vol,
                         pair_pronoun, rtas_score, notes, evidence_quote,
                         needs_review, is_locked, last_updated_vol
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?)
                     """,
                     (
                         series_id,
                         src_id,
                         tgt_id,
+                        volume_number,
                         inter.suggested_pair_vi,
                         inter_rtas,
                         note_combined,
@@ -1039,11 +1175,8 @@ def run_reduce_and_merge(
                 )
                 relationships_added += 1
 
-        # Automatic Symmetry Check:
-        all_series_rels = conn.execute(
-            "SELECT * FROM relationships WHERE series_id = ?",
-            (series_id,),
-        ).fetchall()
+        # Automatic Symmetry Check (resolved for current volume milestone):
+        all_series_rels = resolve_relationships_for_volume(conn, series_id, volume_number)
         existing_pair_set = {
             (int(r["source_char_id"]), int(r["target_char_id"])) for r in all_series_rels
         }
@@ -1064,16 +1197,17 @@ def run_reduce_and_merge(
                 conn.execute(
                     """
                     INSERT INTO relationships (
-                        series_id, source_char_id, target_char_id,
+                        series_id, source_char_id, target_char_id, valid_from_vol,
                         pair_pronoun, rtas_score, notes, evidence_quote,
                         needs_review, is_locked, last_updated_vol
                     )
-                    VALUES (?, ?, ?, '', ?, ?, ?, 1, 0, ?)
+                    VALUES (?, ?, ?, ?, '', ?, ?, ?, 1, 0, ?)
                     """,
                     (
                         series_id,
                         b,
                         a,
+                        volume_number,
                         float(rel["rtas_score"] or 3.5),
                         warning_note,
                         str(rel["evidence_quote"] or ""),
@@ -1083,15 +1217,10 @@ def run_reduce_and_merge(
                 existing_pair_set.add((b, a))
                 missing_reverse_created += 1
 
-        # Build per-character relationship summary from DB to enrich the REDUCE prompt
-        all_rels_after_merge = conn.execute(
-            """
-            SELECT id, source_char_id, target_char_id, pair_pronoun, rtas_score
-            FROM relationships
-            WHERE series_id = ?
-            """,
-            (series_id,),
-        ).fetchall()
+        # Build per-character relationship summary from DB (resolved for this volume) to enrich the REDUCE prompt
+        all_rels_after_merge = resolve_relationships_for_volume(
+            conn, series_id, volume_number
+        )
         char_rel_scores: dict[int, list[float]] = defaultdict(list)
         char_out_pairs: dict[int, list[str]] = defaultdict(list)
         for rel_r in all_rels_after_merge:
@@ -1298,23 +1427,58 @@ def run_reduce_and_merge(
                     )
                     profiles_updated += 1
 
-            # Apply REDUCE relationship_scores (STRICTLY protect is_locked = 1!)
+            # Apply REDUCE relationship_scores (STRICTLY protect is_locked = 1 and earlier milestones; emit proposal on >= 1.0 RTAS shift!)
             for rs in reduce_obj.relationship_scores:
                 src_id = _resolve_char_id_fuzzy(rs.source)
                 tgt_id = _resolve_char_id_fuzzy(rs.target)
                 if src_id is None or tgt_id is None or src_id == tgt_id:
                     continue
-                rel_row = conn.execute(
-                    """
-                    SELECT id, is_locked, notes FROM relationships
-                    WHERE series_id = ? AND source_char_id = ? AND target_char_id = ?
-                    """,
-                    (series_id, src_id, tgt_id),
-                ).fetchone()
-                if rel_row is None or int(rel_row["is_locked"]) == 1:
+                rel_row = _get_effective_relationship(
+                    conn, series_id, src_id, tgt_id, volume_number
+                )
+                if rel_row is None:
                     continue
                 new_score = _clamp_rtas(rs.rtas_score, 3.5)
                 new_note = (rs.notes or "").strip()
+                cur_score = float(rel_row["rtas_score"] or 3.5)
+                is_locked_rel = int(rel_row["is_locked"]) == 1
+                existing_valid_vol = int(rel_row["valid_from_vol"] or 1)
+
+                if is_locked_rel or volume_number > existing_valid_vol:
+                    rs_pair = (rs.pair_pronoun or "").strip()
+                    valid_rs_pair = (
+                        rs_pair if (rs_pair and not _contains_non_vietnamese_script(rs_pair)) else ""
+                    )
+                    cur_pair_str = str(rel_row["pair_pronoun"] or "").strip()
+                    pair_changed = bool(
+                        valid_rs_pair
+                        and cur_pair_str
+                        and _norm_pronoun_pair(valid_rs_pair) != _norm_pronoun_pair(cur_pair_str)
+                    )
+                    rtas_changed = abs(new_score - cur_score) >= 1.0
+                    if pair_changed or rtas_changed:
+                        existing_prop_pair = str(rel_row["proposed_pair"] or "").strip()
+                        existing_prop_reason = str(rel_row["proposed_reason"] or "").strip()
+                        conn.execute(
+                            """
+                            UPDATE relationships
+                            SET proposed_pair = ?,
+                                proposed_rtas = ?,
+                                proposed_reason = ?,
+                                proposed_vol = ?,
+                                needs_review = 1
+                            WHERE id = ?
+                            """,
+                            (
+                                valid_rs_pair or existing_prop_pair or cur_pair_str,
+                                new_score,
+                                new_note or existing_prop_reason or f"Biến động quan hệ ở Tập {volume_number}",
+                                volume_number,
+                                int(rel_row["id"]),
+                            ),
+                        )
+                    continue
+
                 cur_note = str(rel_row["notes"] or "").strip()
                 if new_note and (not cur_note or cur_note.startswith(MISSING_REVERSE_PREFIX)):
                     conn.execute(
@@ -1664,20 +1828,8 @@ def render_continuity_xml(
             (volume_id, series_id),
         ).fetchall()
 
-        # Relationships for series (with display names)
-        rel_rows = conn.execute(
-            """
-            SELECT r.*,
-                   sc.display_name AS source_name,
-                   tc.display_name AS target_name
-            FROM relationships r
-            JOIN characters sc ON sc.id = r.source_char_id
-            JOIN characters tc ON tc.id = r.target_char_id
-            WHERE r.series_id = ?
-            ORDER BY r.is_locked DESC, r.id ASC
-            """,
-            (series_id,),
-        ).fetchall()
+        # Relationships resolved for this volume milestone (valid_from_vol <= vol_num)
+        rel_rows = resolve_relationships_for_volume(conn, series_id, vol_num)
 
         # ONLY approved glossary terms that appear in THIS volume (via volume_glossary_freq)
         glossary_rows = conn.execute(
@@ -1873,6 +2025,7 @@ def build_relevant_context(
         if vol_row is None:
             raise LookupError("Không tìm thấy tập truyện.")
         series_id = int(vol_row["series_id"])
+        vol_num = int(vol_row["volume_number"] or 1)
         source_lang = str(vol_row["source_lang"] or "ja").lower()
 
         char_rows = [
@@ -1896,18 +2049,7 @@ def build_relevant_context(
 
         rel_rows = [
             dict(r)
-            for r in conn.execute(
-                """
-                SELECT r.*,
-                       sc.display_name AS source_name,
-                       tc.display_name AS target_name
-                FROM relationships r
-                JOIN characters sc ON sc.id = r.source_char_id
-                JOIN characters tc ON tc.id = r.target_char_id
-                WHERE r.series_id = ?
-                """,
-                (series_id,),
-            ).fetchall()
+            for r in resolve_relationships_for_volume(conn, series_id, vol_num)
         ]
 
         glossary_rows = [
@@ -2035,30 +2177,29 @@ def get_continuity_status(
                 (series_id,),
             ).fetchone()["c"]
         )
-        rel_stats = conn.execute(
-            """
-            SELECT COUNT(*) AS total,
-                   SUM(CASE WHEN needs_review = 1 THEN 1 ELSE 0 END) AS needs_review,
-                   SUM(CASE WHEN is_locked = 1 THEN 1 ELSE 0 END) AS locked,
-                   SUM(CASE WHEN notes LIKE ? THEN 1 ELSE 0 END) AS missing_reverse
-            FROM relationships
-            WHERE series_id = ?
-            """,
-            (f"{MISSING_REVERSE_PREFIX}%", series_id),
-        ).fetchone()
+        vol_num = int(vol_row["volume_number"] or 1)
+        effective_rels = resolve_relationships_for_volume(conn, series_id, vol_num)
+        rel_total = len(effective_rels)
+        rel_needs_review = sum(1 for r in effective_rels if int(r["needs_review"] or 0) == 1)
+        rel_locked = sum(1 for r in effective_rels if int(r["is_locked"] or 0) == 1)
+        rel_missing_rev = sum(
+            1
+            for r in effective_rels
+            if str(r["notes"] or "").startswith(MISSING_REVERSE_PREFIX)
+        )
 
     return {
         "volume_id": volume_id,
         "series_id": series_id,
-        "volume_number": int(vol_row["volume_number"]),
+        "volume_number": vol_num,
         "status": str(vol_row["status"]),
         "total_chapters": int(ch_stats["total"] or 0),
         "summarized_chapters": int(ch_stats["summarized"] or 0),
         "characters_count": char_count,
-        "relationships_total": int(rel_stats["total"] or 0),
-        "relationships_needs_review": int(rel_stats["needs_review"] or 0),
-        "relationships_locked": int(rel_stats["locked"] or 0),
-        "relationships_missing_reverse": int(rel_stats["missing_reverse"] or 0),
+        "relationships_total": rel_total,
+        "relationships_needs_review": rel_needs_review,
+        "relationships_locked": rel_locked,
+        "relationships_missing_reverse": rel_missing_rev,
         "volume_summary": str(vol_row["volume_summary"] or ""),
         "rtas_baseline": float(vol_row["rtas_baseline"] or 3.0),
         "rtas_current_avg": float(vol_row["rtas_current_avg"] or 3.0),

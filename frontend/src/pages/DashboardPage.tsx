@@ -999,7 +999,7 @@ export function DashboardPage({
       {/* Create/Edit Volume Modal */}
       {volumeModalOpen && selectedSeries && (
         <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-lg rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
+          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingVolume
@@ -1102,11 +1102,11 @@ export function DashboardPage({
                   Tóm tắt tập (tùy chọn)
                 </label>
                 <textarea
-                  rows={3}
+                  rows={7}
                   value={volSummary}
                   onChange={(e) => setVolSummary(e.target.value)}
                   placeholder="Ghi chú bối cảnh chính của tập hoặc quyển này..."
-                  className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  className="w-full min-h-[160px] resize-y px-3 py-2 text-sm leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
 

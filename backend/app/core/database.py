@@ -640,6 +640,82 @@ def init_db(db_path: Path | str | None = None) -> Path:
             """
         )
 
+        # Idempotent schema migration: characters.first_seen_vol + backfill from earliest volume_character_states
+        if "first_seen_vol" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN first_seen_vol INTEGER NOT NULL DEFAULT 1"
+            )
+            conn.execute(
+                """
+                UPDATE characters
+                SET first_seen_vol = COALESCE(
+                    (
+                        SELECT MIN(v.volume_number)
+                        FROM volume_character_states vcs
+                        JOIN volumes v ON v.id = vcs.volume_id
+                        WHERE vcs.character_id = characters.id
+                    ),
+                    1
+                )
+                """
+            )
+
+        # Idempotent schema migration: relationships evolution (valid_from_vol + proposed_* + multi-milestone UNIQUE)
+        rel_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(relationships)").fetchall()
+        }
+        if "valid_from_vol" not in rel_cols:
+            conn.execute(
+                """
+                CREATE TABLE relationships_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+                    source_char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    target_char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+                    valid_from_vol INTEGER NOT NULL DEFAULT 1,
+                    pair_pronoun TEXT NOT NULL DEFAULT '',
+                    rtas_score REAL DEFAULT 3.5,
+                    notes TEXT DEFAULT '',
+                    evidence_quote TEXT DEFAULT '',
+                    needs_review INTEGER DEFAULT 1,
+                    is_locked INTEGER DEFAULT 0,
+                    last_updated_vol INTEGER DEFAULT 1,
+                    proposed_pair TEXT DEFAULT '',
+                    proposed_rtas REAL,
+                    proposed_reason TEXT DEFAULT '',
+                    proposed_vol INTEGER,
+                    UNIQUE(series_id, source_char_id, target_char_id, valid_from_vol)
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO relationships_v2 (
+                    id, series_id, source_char_id, target_char_id, valid_from_vol,
+                    pair_pronoun, rtas_score, notes, evidence_quote,
+                    needs_review, is_locked, last_updated_vol
+                )
+                SELECT
+                    id, series_id, source_char_id, target_char_id, 1,
+                    pair_pronoun, rtas_score, notes, evidence_quote,
+                    needs_review, is_locked, COALESCE(last_updated_vol, 1)
+                FROM relationships
+                """
+            )
+            conn.execute("DROP TABLE relationships")
+            conn.execute("ALTER TABLE relationships_v2 RENAME TO relationships")
+        else:
+            for col_name, col_def in (
+                ("proposed_pair", "TEXT DEFAULT ''"),
+                ("proposed_rtas", "REAL"),
+                ("proposed_reason", "TEXT DEFAULT ''"),
+                ("proposed_vol", "INTEGER"),
+            ):
+                if col_name not in rel_cols:
+                    conn.execute(
+                        f"ALTER TABLE relationships ADD COLUMN {col_name} {col_def}"
+                    )
+
         # Idempotent schema migration: reference_files table
         conn.execute(
             """

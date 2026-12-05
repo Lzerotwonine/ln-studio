@@ -85,6 +85,7 @@ CREATE TABLE IF NOT EXISTS characters (
     archetype TEXT DEFAULT 'NORMAL',
     default_pair TEXT DEFAULT 'Tôi-Cậu',
     rtas_baseline REAL DEFAULT 3.5,
+    first_seen_vol INTEGER NOT NULL DEFAULT 1,
     UNIQUE(series_id, canonical_name)
 );
 
@@ -99,12 +100,13 @@ CREATE TABLE IF NOT EXISTS volume_character_states (
     PRIMARY KEY (volume_id, character_id)
 );
 
--- 6. Quan hệ & Xưng hô có hướng (A -> B) — Giải quyết dứt điểm lỗi thiếu xưng hô
+-- 6. Quan hệ & Xưng hô có hướng (A -> B) — Hỗ trợ tiến hóa theo mốc tập (valid_from_vol)
 CREATE TABLE IF NOT EXISTS relationships (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     source_char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
     target_char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+    valid_from_vol INTEGER NOT NULL DEFAULT 1,
     pair_pronoun TEXT NOT NULL DEFAULT '',  -- VD: "Anh-Em", "Ta-Nhóc"
     rtas_score REAL DEFAULT 3.5,
     notes TEXT DEFAULT '',
@@ -112,7 +114,11 @@ CREATE TABLE IF NOT EXISTS relationships (
     needs_review INTEGER DEFAULT 1,         -- 1 = hiện trong Review Queue, 0 = đã duyệt
     is_locked INTEGER DEFAULT 0,            -- 1 = AI không được tự ý sửa lại ở các tập sau
     last_updated_vol INTEGER DEFAULT 1,
-    UNIQUE(series_id, source_char_id, target_char_id)
+    proposed_pair TEXT DEFAULT '',
+    proposed_rtas REAL,
+    proposed_reason TEXT DEFAULT '',
+    proposed_vol INTEGER,
+    UNIQUE(series_id, source_char_id, target_char_id, valid_from_vol)
 );
 
 -- 7. Từ điển che từ nhạy cảm (thay thế text_cleaner.py hardcode)
