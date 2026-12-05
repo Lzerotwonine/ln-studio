@@ -506,20 +506,20 @@ const baseEditorTheme = EditorView.theme({
   '.cm-scroller': {
     fontFamily: 'var(--app-font-family)',
     lineHeight: '1.75',
-    padding: '20px 20px 20px 4px',
+    padding: '16px 18px 16px 4px',
   },
   '.cm-gutters': {
     backgroundColor: 'transparent',
-    borderRight: 'none',
-    color: 'rgba(148, 163, 184, 0.8)',
+    borderRight: '1px solid rgba(148, 163, 184, 0.3)',
+    color: 'rgba(100, 116, 139, 0.78)',
     padding: 0,
-    margin: 0,
+    margin: '0 10px 0 0',
     userSelect: 'none',
   },
   '.cm-ln-para-gutter': {
-    width: '36px',
-    minWidth: '36px',
-    paddingRight: '8px',
+    width: '44px',
+    minWidth: '44px',
+    paddingRight: '9px',
     boxSizing: 'border-box',
   },
   '.cm-ln-para-gutter .cm-gutterElement': {
@@ -531,9 +531,9 @@ const baseEditorTheme = EditorView.theme({
   },
   '.cm-ln-para-num': {
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
-    fontSize: '11px',
+    fontSize: '12px',
     lineHeight: 'inherit',
-    opacity: '0.85',
+    opacity: '0.92',
   },
   '.cm-content': {
     fontFamily: 'var(--app-font-family)',

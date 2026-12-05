@@ -15,6 +15,8 @@ from app.models.schemas import (
     RetranslateSelectionResponse,
     SaveTranslationRequest,
     SaveTranslationResponse,
+    VolumeSearchRequest,
+    VolumeSearchResponse,
 )
 from app.services.export_service import (
     export_volume_docx,
@@ -23,6 +25,7 @@ from app.services.export_service import (
     get_chapter_proofread_data,
     retranslate_selection,
     save_chapter_translation,
+    search_volume_chapters,
 )
 
 router = APIRouter(prefix="/api", tags=["proofread & export"])
@@ -55,6 +58,30 @@ def patch_chapter_translation(
 
 
 @router.post(
+    "/volumes/{volume_id}/search",
+    response_model=VolumeSearchResponse,
+)
+def volume_search(
+    volume_id: int, payload: VolumeSearchRequest
+) -> VolumeSearchResponse:
+    try:
+        res = search_volume_chapters(
+            volume_id,
+            payload.query,
+            scope=payload.scope,
+            use_regex=payload.use_regex,
+            case_sensitive=payload.case_sensitive,
+            whole_word=payload.whole_word,
+            max_matches_per_chapter=payload.max_matches_per_chapter,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return VolumeSearchResponse(**res)
+
+
+@router.post(
     "/volumes/{volume_id}/find-replace",
     response_model=FindReplaceResponse,
 )
@@ -66,8 +93,11 @@ def volume_find_replace(
             volume_id,
             payload.find_text,
             payload.replace_text,
+            scope=payload.scope,
             use_regex=payload.use_regex,
             case_sensitive=payload.case_sensitive,
+            whole_word=payload.whole_word,
+            preserve_case=payload.preserve_case,
             dry_run=payload.dry_run,
         )
     except LookupError as exc:

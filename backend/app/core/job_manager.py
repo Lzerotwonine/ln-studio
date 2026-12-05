@@ -6,7 +6,9 @@ import logging
 import threading
 import time
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any, Callable, Literal
 
 logger = logging.getLogger(__name__)
@@ -93,13 +95,82 @@ class BackgroundJobRecord:
         }
 
 
-class BackgroundJobManager:
-    """Thread-safe centralized registry for running & recently finished background tasks."""
+def _job_category(job_type: str) -> Literal["translate", "glossary", "continuity"]:
+    if job_type in ("glossary_translate", "glossary_translate_selected", "glossary_fix_han_viet"):
+        return "glossary"
+    if job_type in ("continuity_map", "continuity_reduce"):
+        return "continuity"
+    return "translate"
 
-    def __init__(self, *, retention_seconds: float = 600.0) -> None:
+
+class BackgroundJobManager:
+    """Thread-safe centralized registry for running & recently finished background tasks + structured AI logs."""
+
+    def __init__(self, *, retention_seconds: float = 600.0, max_logs: int = 500) -> None:
         self._lock = threading.RLock()
         self._jobs: dict[str, BackgroundJobRecord] = {}
+        self._logs: deque[dict[str, Any]] = deque(maxlen=max_logs)
         self._retention_seconds = retention_seconds
+
+    def _append_log_locked(
+        self,
+        *,
+        category: Literal["translate", "glossary", "continuity"],
+        level: Literal["info", "success", "warn", "error"],
+        message: str,
+        job_id: str | None = None,
+        job_type: str | None = None,
+        series_id: int | None = None,
+        volume_id: int | None = None,
+        chapter_index: int | None = None,
+        slot: str | None = None,
+    ) -> None:
+        msg = (message or "").strip()
+        if not msg:
+            return
+        now = time.time()
+        self._logs.append(
+            {
+                "id": uuid.uuid4().hex[:10],
+                "ts": datetime.fromtimestamp(now).strftime("%H:%M:%S"),
+                "epoch": now,
+                "category": category,
+                "level": level,
+                "message": msg,
+                "job_id": job_id,
+                "job_type": job_type,
+                "series_id": series_id,
+                "volume_id": volume_id,
+                "chapter_index": chapter_index,
+                "slot": slot,
+            }
+        )
+
+    def append_log(
+        self,
+        *,
+        category: Literal["translate", "glossary", "continuity"],
+        level: Literal["info", "success", "warn", "error"],
+        message: str,
+        job_id: str | None = None,
+        job_type: str | None = None,
+        series_id: int | None = None,
+        volume_id: int | None = None,
+        chapter_index: int | None = None,
+        slot: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._append_log_locked(
+                category=category,
+                level=level,
+                message=message,
+                job_id=job_id,
+                job_type=job_type,
+                series_id=series_id,
+                volume_id=volume_id,
+                chapter_index=chapter_index,
+                slot=slot,
+            )
 
     def _prune_locked(self, now: float | None = None) -> None:
         ts = now if now is not None else time.time()
@@ -169,14 +240,33 @@ class BackgroundJobManager:
                 started_at=time.time(),
             )
             self._jobs[job_id] = rec
+            cat = _job_category(job_type)
+            self._append_log_locked(
+                category=cat,
+                level="info",
+                message=f"[{title}] {initial_message}",
+                job_id=job_id,
+                job_type=job_type,
+                series_id=series_id,
+                volume_id=volume_id,
+            )
 
             def _progress_cb(current: int, total: int, message: str = "") -> None:
                 with self._lock:
                     rec.progress_current = max(0, int(current))
                     if total >= 0:
                         rec.progress_total = int(total)
-                    if message:
+                    if message and message != rec.message:
                         rec.message = message
+                        self._append_log_locked(
+                            category=cat,
+                            level="info",
+                            message=f"[{title}] {message}",
+                            job_id=job_id,
+                            job_type=job_type,
+                            series_id=series_id,
+                            volume_id=volume_id,
+                        )
 
             def _runner() -> None:
                 try:
@@ -189,6 +279,15 @@ class BackgroundJobManager:
                         rec.finished_at = time.time()
                         if not rec.message or rec.message == initial_message:
                             rec.message = "Hoàn tất."
+                        self._append_log_locked(
+                            category=cat,
+                            level="success",
+                            message=f"[{title}] Hoàn tất: {rec.message}",
+                            job_id=job_id,
+                            job_type=job_type,
+                            series_id=series_id,
+                            volume_id=volume_id,
+                        )
                 except Exception as exc:
                     logger.exception("Background job %s (%s) failed", job_id, job_type)
                     with self._lock:
@@ -196,6 +295,15 @@ class BackgroundJobManager:
                         rec.error = str(exc) or exc.__class__.__name__
                         rec.message = f"Lỗi: {rec.error}"
                         rec.finished_at = time.time()
+                        self._append_log_locked(
+                            category=cat,
+                            level="error",
+                            message=f"[{title}] Lỗi: {rec.error}",
+                            job_id=job_id,
+                            job_type=job_type,
+                            series_id=series_id,
+                            volume_id=volume_id,
+                        )
 
             worker = threading.Thread(
                 target=_runner,
@@ -354,10 +462,55 @@ class BackgroundJobManager:
                 "total_running": len(running),
             }
 
+    def list_logs(
+        self,
+        *,
+        category: str = "all",
+        series_id: int | None = None,
+        volume_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            out: list[dict[str, Any]] = []
+            for entry in self._logs:
+                if category != "all" and entry["category"] != category:
+                    continue
+                if series_id is not None and entry["series_id"] not in (None, series_id):
+                    continue
+                if volume_id is not None and entry["volume_id"] not in (None, volume_id):
+                    continue
+                out.append(dict(entry))
+            return out
+
+    def clear_logs(
+        self,
+        *,
+        category: str = "all",
+        volume_id: int | None = None,
+    ) -> int:
+        with self._lock:
+            before = len(self._logs)
+            if category == "all" and volume_id is None:
+                self._logs.clear()
+                return before
+            kept = deque(
+                (
+                    e
+                    for e in self._logs
+                    if not (
+                        (category == "all" or e["category"] == category)
+                        and (volume_id is None or e["volume_id"] in (None, volume_id))
+                    )
+                ),
+                maxlen=self._logs.maxlen,
+            )
+            self._logs = kept
+            return before - len(self._logs)
+
     def clear_all(self) -> None:
-        """Reset in-memory job registry (primarily for isolated tests)."""
+        """Reset in-memory job registry and logs (primarily for isolated tests)."""
         with self._lock:
             self._jobs.clear()
+            self._logs.clear()
 
 
 background_job_manager = BackgroundJobManager()

@@ -24,7 +24,6 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionMenu } from '../components/ActionMenu'
 import { PronounCombobox } from '../components/PronounCombobox'
-import { TaskModelSelector } from '../components/TaskModelSelector'
 import {
   approveRelationship,
   createCharacter,
@@ -46,10 +45,12 @@ import {
   upsertVolumeCharacterState,
 } from '../lib/api'
 import type {
+  AppNotification,
   BackgroundJobItem,
   CharacterAppearance,
   CharacterWithState,
   ContinuityStatus,
+  GlobalSaveState,
   RelationshipItem,
   Series,
   Volume,
@@ -102,6 +103,13 @@ interface ContinuityTabProps {
   runningJobs?: BackgroundJobItem[]
   recentJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
+  modelOverride?: string
+  onSaveStateChange?: (state: GlobalSaveState) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
 }
 
 type ContinuitySubTab = 'roster' | 'review' | 'xml'
@@ -120,6 +128,8 @@ export function ContinuityTab({
   runningJobs = [],
   recentJobs = [],
   onRefreshJobs,
+  modelOverride = '',
+  onSaveStateChange,
 }: ContinuityTabProps) {
   const [subTab, setSubTab] = useState<ContinuitySubTab>(
     loadSavedContinuitySubTab,
@@ -147,11 +157,9 @@ export function ContinuityTab({
   const [characters, setCharacters] = useState<CharacterWithState[]>([])
   const [relationships, setRelationships] = useState<RelationshipItem[]>([])
   const [xmlContent, setXmlContent] = useState('')
-  const [loading, setLoading] = useState(false)
   const loadSeqRef = useRef(0)
 
   // Pipeline buttons — derived from centralized BackgroundJobManager so switching tabs preserves state!
-  const [modelOverride, setModelOverride] = useState('')
   const [submittingMap, setSubmittingMap] = useState(false)
   const [submittingReduce, setSubmittingReduce] = useState(false)
   const handledJobIdsRef = useRef<Set<string>>(new Set())
@@ -286,7 +294,6 @@ export function ContinuityTab({
       setRtasDrafts({})
       return
     }
-    setLoading(true)
     setErrorMsg(null)
     try {
       const [st, chars, rels, xml] = await Promise.all([
@@ -323,10 +330,6 @@ export function ContinuityTab({
     } catch (err) {
       if (seq !== loadSeqRef.current) return
       setErrorMsg(extractErrorMessage(err))
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoading(false)
-      }
     }
   }, [seriesId, volumeId, volumeNumber])
 
@@ -664,14 +667,17 @@ export function ContinuityTab({
     relRowSeqRef.current[rel.id] = seq
     setErrorMsg(null)
     setRelSaveStatus((prev) => ({ ...prev, [rel.id]: 'saving' }))
+    onSaveStateChange?.({ status: 'saving', label: 'Đang lưu...' })
     try {
       const updated = await updateRelationship(rel.id, cleanPatch)
       if (relRowSeqRef.current[rel.id] !== seq) return
       syncUpdatedRelRow(updated)
       markRelSaved(rel.id)
+      onSaveStateChange?.({ status: 'saved', label: 'Đã lưu' })
       void refreshStatusAndXml()
     } catch (err) {
       if (relRowSeqRef.current[rel.id] !== seq) return
+      onSaveStateChange?.({ status: 'error', label: 'Lỗi lưu' })
       setRelSaveStatus((prev) => {
         const next = { ...prev }
         delete next[rel.id]
@@ -956,13 +962,10 @@ export function ContinuityTab({
   }
 
   return (
-    <div className="max-w-[1600px] mx-auto p-5 space-y-4">
-      {/* Header & Pipeline Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-            Nhân vật và Xưng hô
-          </h2>
+    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
+      {/* Compact Pipeline & Sub-Tabs Bar */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300">
             {formatVolumeLabel(selectedVolume)}
           </span>
@@ -975,11 +978,6 @@ export function ContinuityTab({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <TaskModelSelector
-            taskKey="continuity_map"
-            value={modelOverride}
-            onChange={setModelOverride}
-          />
           <button
             type="button"
             disabled={runningMap || runningReduce || totalChapters === 0}
@@ -1037,15 +1035,6 @@ export function ContinuityTab({
             icon={<MoreHorizontal className="w-3.5 h-3.5" />}
             items={[
               {
-                label: loading ? 'Đang làm mới...' : 'Làm mới dữ liệu',
-                icon: (
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`}
-                  />
-                ),
-                onClick: () => void loadAll(),
-              },
-              {
                 label: 'Phân tích lại toàn bộ chương',
                 icon: <RotateCcw className="w-3.5 h-3.5 text-amber-500" />,
                 disabled: runningMap || totalChapters === 0,
@@ -1089,7 +1078,7 @@ export function ContinuityTab({
       )}
 
       {/* 3 Sub-Tabs */}
-      <div className="flex flex-wrap gap-2 border-b border-slate-200 dark:border-zinc-800 pb-3">
+      <div className="shrink-0 flex flex-wrap gap-2 border-b border-slate-200 dark:border-zinc-800 pb-2.5">
         <button
           type="button"
           onClick={() => setSubTab('roster')}
@@ -1152,8 +1141,8 @@ export function ContinuityTab({
 
       {/* SUB-TAB 1: ROSTER & SUB-ARC */}
       {subTab === 'roster' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(
@@ -1250,8 +1239,8 @@ export function ContinuityTab({
             </div>
           </div>
 
-          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-            <div className="overflow-x-auto max-h-[64vh] overflow-y-auto [scrollbar-gutter:stable]">
+          <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+            <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
               <table className="w-full text-left text-xs border-collapse">
                 <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
                   <tr>
@@ -1583,8 +1572,8 @@ export function ContinuityTab({
 
       {/* SUB-TAB 2: PRONOUN REVIEW QUEUE */}
       {subTab === 'review' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-3">
+          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(
@@ -1675,8 +1664,8 @@ export function ContinuityTab({
                   : 'Không có cặp quan hệ nào khớp bộ lọc hiện tại.'}
             </div>
           ) : (
-            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-              <div className="overflow-x-auto max-h-[64vh] overflow-y-auto [scrollbar-gutter:stable]">
+            <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+              <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
                     <tr>
@@ -2021,9 +2010,9 @@ export function ContinuityTab({
 
       {/* SUB-TAB 3: XML PREVIEW & DOWNLOAD */}
       {subTab === 'xml' && (
-        <div className="space-y-4">
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-3">
           {statusInfo && (
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+            <div className="shrink-0 grid grid-cols-1 lg:grid-cols-3 gap-3">
               <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-2">
                 <div className="text-xs font-semibold uppercase tracking-wider text-slate-400">
                   Tóm tắt tập (VOLUME_SUMMARY)
@@ -2058,8 +2047,8 @@ export function ContinuityTab({
             </div>
           )}
 
-          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-            <div className="px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+            <div className="shrink-0 px-5 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 font-mono">
                   vol{selectedVolume.volume_number}_continuity_pack.xml
@@ -2088,7 +2077,7 @@ export function ContinuityTab({
               </div>
             </div>
 
-            <pre className="p-5 text-xs font-mono text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 overflow-x-auto max-h-[60vh] overflow-y-auto leading-relaxed">
+            <pre className="flex-1 min-h-0 p-5 text-xs font-mono text-slate-800 dark:text-zinc-200 bg-slate-50 dark:bg-zinc-950 overflow-auto leading-relaxed">
               {xmlContent || '<!-- Chưa có dữ liệu XML -->'}
             </pre>
           </div>

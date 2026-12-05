@@ -1073,11 +1073,55 @@ class SaveTranslationResponse(BaseModel):
     updated_at: str
 
 
+SearchScope = Literal["translated", "raw", "both"]
+
+
+class VolumeSearchRequest(BaseModel):
+    query: str = Field(..., min_length=1)
+    scope: SearchScope = "translated"
+    use_regex: bool = False
+    case_sensitive: bool = False
+    whole_word: bool = False
+    max_matches_per_chapter: int = Field(default=150, ge=1, le=500)
+
+
+class VolumeSearchMatchItem(BaseModel):
+    side: Literal["translated", "raw"]
+    line_number: int
+    col_start: int
+    col_end: int
+    match_start: int
+    match_end: int
+    line_text: str
+    matched_text: str
+
+
+class VolumeSearchChapterGroup(BaseModel):
+    chapter_id: int
+    chapter_index: int
+    title: str
+    match_count: int
+    truncated: bool = False
+    matches: list[VolumeSearchMatchItem] = Field(default_factory=list)
+
+
+class VolumeSearchResponse(BaseModel):
+    volume_id: int
+    query: str
+    scope: SearchScope
+    total_matches: int
+    chapters_matched: int
+    chapters: list[VolumeSearchChapterGroup] = Field(default_factory=list)
+
+
 class FindReplaceRequest(BaseModel):
     find_text: str = Field(..., min_length=1)
     replace_text: str = ""
+    scope: SearchScope = "translated"
     use_regex: bool = False
     case_sensitive: bool = True
+    whole_word: bool = False
+    preserve_case: bool = False
     dry_run: bool = False
 
 
@@ -1181,6 +1225,29 @@ class ActiveJobsResponse(BaseModel):
     running: list[BackgroundJobResponse] = Field(default_factory=list)
     recent: list[BackgroundJobResponse] = Field(default_factory=list)
     total_running: int = 0
+
+
+AiLogCategory = Literal["translate", "glossary", "continuity"]
+
+
+class AiLogEntryResponse(BaseModel):
+    id: str
+    ts: str
+    epoch: float
+    category: AiLogCategory
+    level: Literal["info", "success", "warn", "error"] = "info"
+    message: str
+    job_id: str | None = None
+    job_type: str | None = None
+    series_id: int | None = None
+    volume_id: int | None = None
+    chapter_index: int | None = None
+    slot: str | None = None
+
+
+class AiLogsResponse(BaseModel):
+    logs: list[AiLogEntryResponse] = Field(default_factory=list)
+    total: int = 0
 
 
 class FixHanVietRequest(BaseModel):

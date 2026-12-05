@@ -1,6 +1,5 @@
 import {
   AlertTriangle,
-  BookOpen,
   Bug,
   Check,
   ChevronDown,
@@ -22,17 +21,14 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
-  Terminal,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DebugContextModal } from '../components/DebugContextModal'
 import { SensitiveMaskModal } from '../components/SensitiveMaskModal'
 import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
-import { TaskModelSelector } from '../components/TaskModelSelector'
 import {
   buildChapterWebPrompt,
-  clearTranslationLogs,
   createPreset,
   extractErrorMessage,
   fetchPresets,
@@ -48,7 +44,9 @@ import {
   updateSeries,
 } from '../lib/api'
 import type {
+  AppNotification,
   BackgroundJobItem,
+  GlobalSaveState,
   HybridConfig,
   PromptPreset,
   Series,
@@ -73,6 +71,14 @@ interface TranslateTabProps {
   onSeriesUpdated?: (updated: Series) => void
   runningJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
+  modelOverride?: string
+  onSaveStateChange?: (state: GlobalSaveState) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
+  onOpenAiLog?: () => void
 }
 
 type ExecutionChannel = 'api' | 'web'
@@ -223,6 +229,9 @@ export function TranslateTab({
   onSeriesUpdated,
   runningJobs = [],
   onRefreshJobs,
+  modelOverride = '',
+  onSaveStateChange,
+  onNotifySystem,
 }: TranslateTabProps) {
   const [execChannel, setExecChannel] = useState<ExecutionChannel>(
     loadSavedTranslateChannel,
@@ -238,8 +247,6 @@ export function TranslateTab({
   const [statusData, setStatusData] = useState<TranslateStatusResponse | null>(
     null,
   )
-  const [logs, setLogs] = useState<TranslateLogEvent[]>([])
-  const [sseConnected, setSseConnected] = useState(false)
   const [conflictModal, setConflictModal] = useState<{
     onlyFailedOrBlocked: boolean
     conflictingJobs: BackgroundJobItem[]
@@ -257,7 +264,6 @@ export function TranslateTab({
   const [mode, setMode] = useState<TranslationMode>(
     selectedSeries?.translation_mode ?? 'ln_vn',
   )
-  const [modelOverride, setModelOverride] = useState<string>('')
 
   // Collapsible Secondary Options & 3-Part Prompt Drawer
   const [optionsOpen, setOptionsOpen] = useState<boolean>(
@@ -324,10 +330,6 @@ export function TranslateTab({
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
-  // Internal log scroll container refs
-  const logContainerRef = useRef<HTMLDivElement | null>(null)
-  const prevLogCountRef = useRef<number>(0)
-  const isNearBottomRef = useRef<boolean>(true)
   const loadSeqRef = useRef(0)
   const hydratedSeriesIdRef = useRef<number | null>(selectedSeries?.id ?? null)
   const prevJobStateRef = useRef<string>('idle')
@@ -447,7 +449,6 @@ export function TranslateTab({
       const seq = ++loadSeqRef.current
       if (!volumeId) {
         setStatusData(null)
-        setLogs([])
         prevJobStateRef.current = 'idle'
         setStartChapter(1)
         setEndChapter(1)
@@ -507,7 +508,6 @@ export function TranslateTab({
           applyRange(1, 1, false)
           setWebChapterId(null)
         }
-        setLogs(data.recent_logs)
       } catch (err) {
         if (seq !== loadSeqRef.current) return
         setErrorMsg(extractErrorMessage(err))
@@ -518,10 +518,7 @@ export function TranslateTab({
 
   useEffect(() => {
     setStatusData(null)
-    setLogs([])
-    prevLogCountRef.current = 0
     prevJobStateRef.current = 'idle'
-    isNearBottomRef.current = true
     setDebugChapter(null)
     setMaskChapter(null)
     setWebChapterId(null)
@@ -531,28 +528,17 @@ export function TranslateTab({
     void loadStatus('init')
   }, [volumeId, loadStatus])
 
-  // Real-time SSE subscription keyed by volumeId
+  // Real-time SSE subscription keyed by volumeId (updates live chapter progress & state)
   useEffect(() => {
-    if (!volumeId) {
-      setSseConnected(false)
-      return
-    }
+    if (!volumeId) return
     let active = true
     const es = new EventSource(getTranslateEventsUrl(volumeId))
 
-    es.onopen = () => {
-      if (active) setSseConnected(true)
-    }
-    es.onerror = () => {
-      if (active) setSseConnected(false)
-    }
     es.onmessage = (evt) => {
       if (!active) return
       try {
         const payload = JSON.parse(evt.data) as TranslateLogEvent
-        if (payload.type === 'log') {
-          setLogs((prev) => [...prev.slice(-240), payload])
-        } else if (payload.type === 'chapter_update') {
+        if (payload.type === 'chapter_update') {
           setStatusData((prev) => {
             if (!prev || prev.volume_id !== volumeId) return prev
             const updatedChapters = prev.chapters.map((ch) =>
@@ -623,29 +609,8 @@ export function TranslateTab({
     return () => {
       active = false
       es.close()
-      setSseConnected(false)
     }
   }, [volumeId, loadStatus])
-
-  const handleLogContainerScroll = () => {
-    const el = logContainerRef.current
-    if (!el) return
-    isNearBottomRef.current =
-      el.scrollHeight - el.scrollTop - el.clientHeight <= 48
-  }
-
-  useEffect(() => {
-    const prevCount = prevLogCountRef.current
-    prevLogCountRef.current = logs.length
-    if (
-      logs.length > prevCount &&
-      prevCount > 0 &&
-      isNearBottomRef.current &&
-      logContainerRef.current
-    ) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight
-    }
-  }, [logs])
 
   const loadWebPromptPackage = useCallback(
     async (targetChapterId: number | null) => {
@@ -882,17 +847,6 @@ export function TranslateTab({
     const nextStart = Math.min(clampedEnd, Math.max(minIdx, startChapter))
     applyRange(nextStart, clampedEnd, true)
     return { start: nextStart, end: clampedEnd }
-  }
-
-  const handleClearLogs = async () => {
-    prevLogCountRef.current = 0
-    setLogs([])
-    if (!selectedVolume) return
-    try {
-      await clearTranslationLogs(selectedVolume.id)
-    } catch {
-      // ignore if job doesn't exist yet
-    }
   }
 
   const executeStart = async (onlyFailedOrBlocked = false) => {
@@ -1134,87 +1088,56 @@ export function TranslateTab({
 
   const activePresetObj = presets.find((p) => String(p.id) === selectedPresetId)
 
-  const jobStateLabel =
-    jobState === 'running'
-      ? 'Đang dịch'
-      : jobState === 'stopping'
-        ? 'Đang dừng mềm...'
-        : jobState === 'paused'
-          ? 'Tạm dừng'
-          : jobState === 'completed'
-            ? 'Hoàn tất'
-            : jobState === 'stopped'
-              ? 'Đã dừng'
-              : 'Sẵn sàng'
+  // Push ZH/KO Chuẩn xuất bản recommendation to centralized Notification Center (instead of inline banner)
+  useEffect(() => {
+    if (!showNonJaLnVnWarning || !onNotifySystem) return
+    const langLabel =
+      selectedSeries.source_lang === 'zh' ? 'Tiếng Trung' : 'Tiếng Hàn'
+    onNotifySystem({
+      dedupeKey: `ln-vn-non-ja:${selectedSeries.id}`,
+      level: 'warning',
+      title: `Gợi ý chế độ dịch cho truyện ${langLabel}`,
+      message: `Truyện gốc ${langLabel} nên dùng chế độ "Tùy chọn linh hoạt" thay cho "Chuẩn xuất bản" (tối ưu cho Light Novel Nhật).`,
+      actionLabel: 'Chuyển sang Tùy chọn linh hoạt',
+      onAction: () => setMode('hybrid'),
+    })
+  }, [
+    showNonJaLnVnWarning,
+    selectedSeries.id,
+    selectedSeries.source_lang,
+    onNotifySystem,
+  ])
+
+  // Sync Prompt dirty/saving status to Global Save Indicator in TopHeader
+  const savePromptRef = useRef<() => void>(() => {})
+  savePromptRef.current = () => {
+    void handleSavePromptToSeries()
+  }
+  useEffect(() => {
+    if (!onSaveStateChange) return
+    if (savingSeriesPrompt) {
+      onSaveStateChange({ status: 'saving', label: 'Đang lưu prompt...' })
+    } else if (promptDirty) {
+      onSaveStateChange({
+        status: 'dirty',
+        label: 'Prompt chưa lưu · Lưu ngay',
+        onSaveNow: () => savePromptRef.current(),
+      })
+    } else {
+      onSaveStateChange({ status: 'saved', label: 'Đã lưu' })
+    }
+  }, [promptDirty, savingSeriesPrompt, onSaveStateChange])
 
   return (
-    <div className="max-w-[1600px] mx-auto p-4 sm:p-5 space-y-3.5">
-      {/* Compact Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <h2 className="text-xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-            Dịch thuật
-          </h2>
-          <span className="px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-zinc-800 text-xs font-medium text-slate-600 dark:text-zinc-300">
-            {formatVolumeLabel(selectedVolume)}
-          </span>
-
-          {/* Execution Channel Switcher */}
-          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-zinc-800 p-0.5 text-xs font-medium">
-            <button
-              type="button"
-              onClick={() => setExecChannel('api')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                execChannel === 'api'
-                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              Dịch qua API
-            </button>
-            <button
-              type="button"
-              onClick={() => setExecChannel('web')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                execChannel === 'web'
-                  ? 'bg-white dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 shadow-xs font-semibold'
-                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
-              }`}
-            >
-              <Globe className="w-3.5 h-3.5" />
-              Dịch qua Web
-            </button>
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {execChannel === 'api' && (
-            <TaskModelSelector
-              taskKey="translate_main"
-              value={modelOverride}
-              onChange={setModelOverride}
-            />
-          )}
-          <button
-            type="button"
-            onClick={() => void loadStatus('keep')}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            Làm mới
-          </button>
-        </div>
-      </div>
-
+    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
       {/* Banners */}
       {errorMsg && (
-        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">
           <span>{errorMsg}</span>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
-            className="p-1 cursor-pointer"
+            className="!min-h-0 p-1 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -1222,44 +1145,72 @@ export function TranslateTab({
       )}
 
       {toastMsg && (
-        <div className="px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
+        <div className="shrink-0 px-4 py-2 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
           {toastMsg}
         </div>
       )}
 
-      {/* Compact Primary Control Bar (Mode block <= 2 lines) */}
-      <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3 shadow-xs">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          {/* Compact 2-line Mode Block */}
-          <div className="min-w-0 flex-1 space-y-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="translate-mode-select"
-                className="text-xs font-semibold text-slate-600 dark:text-zinc-300 whitespace-nowrap"
+      {/* Compact Primary Control Bar (No inline mode descriptions — tooltip on hover!) */}
+      <div className="shrink-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3.5 space-y-2.5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          {/* Left: Execution Channel Switcher + 3 Mode Pill Buttons (tooltip on hover, zero description line) */}
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="inline-flex rounded-xl bg-slate-100 dark:bg-zinc-800 p-0.5 text-xs font-medium shrink-0">
+              <button
+                type="button"
+                onClick={() => setExecChannel('api')}
+                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  execChannel === 'api'
+                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                }`}
               >
-                Chế độ dịch:
-              </label>
-              <select
-                id="translate-mode-select"
-                aria-label="Chọn chế độ dịch"
-                value={mode}
-                onChange={(e) => setMode(e.target.value as TranslationMode)}
-                className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-semibold text-slate-900 dark:text-zinc-100"
+                <Sparkles className="w-3.5 h-3.5" />
+                Dịch qua API
+              </button>
+              <button
+                type="button"
+                onClick={() => setExecChannel('web')}
+                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                  execChannel === 'web'
+                    ? 'bg-white dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
+                }`}
               >
-                <option value="ln_vn">Chuẩn xuất bản</option>
-                <option value="freeform">Dịch tự do</option>
-                <option value="hybrid">Tùy chọn linh hoạt</option>
-              </select>
-              {mode === 'ln_vn' && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 dark:bg-indigo-500/15 text-[11px] text-indigo-700 dark:text-indigo-300 font-medium truncate">
-                  <BookOpen className="w-3 h-3 shrink-0" />
-                  Hệ thống LN-VN-Translator của thangdam97 (master_prompt_vn.xml)
-                </span>
-              )}
+                <Globe className="w-3.5 h-3.5" />
+                Dịch qua Web
+              </button>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-              {MODE_ONE_LINE_GUIDE[mode]}
-            </p>
+
+            <div
+              role="radiogroup"
+              aria-label="Chọn chế độ dịch"
+              className="inline-flex flex-wrap items-center rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 p-0.5 text-xs"
+            >
+              {(
+                [
+                  { id: 'ln_vn', label: 'Chuẩn xuất bản' },
+                  { id: 'freeform', label: 'Dịch tự do' },
+                  { id: 'hybrid', label: 'Tùy chọn linh hoạt' },
+                ] as Array<{ id: TranslationMode; label: string }>
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === m.id}
+                  title={MODE_ONE_LINE_GUIDE[m.id]}
+                  onClick={() => setMode(m.id)}
+                  className={`!min-h-0 px-2.5 py-1 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    mode === m.id
+                      ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+                      : 'text-slate-600 dark:text-zinc-300 hover:text-slate-900 dark:hover:text-zinc-100'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           {/* Right Controls: Range + Action Buttons (API) OR Quick Web Links (Web) */}
@@ -1347,7 +1298,7 @@ export function TranslateTab({
                 <button
                   type="button"
                   onClick={() => void handlePause()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-amber-500 hover:bg-amber-600 text-white cursor-pointer"
                 >
                   <Pause className="w-3.5 h-3.5" />
                   Tạm dừng
@@ -1358,11 +1309,35 @@ export function TranslateTab({
                 <button
                   type="button"
                   onClick={() => void handleResume()}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
                 >
                   <Play className="w-3.5 h-3.5" />
                   Tiếp tục
                 </button>
+              )}
+
+              {(isRunning || isPaused) && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isStopping}
+                    onClick={() => void handleStop(false)}
+                    title="Hoàn tất và lưu chương đang dịch hiện tại rồi mới dừng hẳn"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Square className="w-3 h-3" />
+                    {isStopping ? 'Đang dừng...' : 'Dừng sau chương này'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleStop(true)}
+                    title="Hủy ngay lập tức chương đang dịch"
+                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                  >
+                    <OctagonX className="w-3 h-3" />
+                    Dừng ngay
+                  </button>
+                </>
               )}
 
               {failedOrBlockedCount > 0 && !isRunning && !isPaused && (
@@ -1399,32 +1374,6 @@ export function TranslateTab({
             </div>
           )}
         </div>
-
-        {/* ZH/KO recommendation banner under Chuẩn xuất bản */}
-        {showNonJaLnVnWarning && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-amber-200 dark:border-amber-500/30 bg-amber-50 dark:bg-amber-500/10 text-xs text-amber-900 dark:text-amber-200">
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span>
-                Truyện gốc{' '}
-                <strong>
-                  {selectedSeries.source_lang === 'zh'
-                    ? 'Tiếng Trung'
-                    : 'Tiếng Hàn'}
-                </strong>{' '}
-                nên dùng chế độ <strong>Tùy chọn linh hoạt</strong> thay cho
-                Chuẩn xuất bản (vốn tối ưu cho Light Novel Nhật).
-              </span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setMode('hybrid')}
-              className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-amber-600 hover:bg-amber-700 text-white shrink-0 cursor-pointer"
-            >
-              Chuyển sang Tùy chọn linh hoạt
-            </button>
-          </div>
-        )}
 
         {/* Collapsible Secondary Bar Toggle */}
         <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
@@ -1810,256 +1759,275 @@ export function TranslateTab({
         )}
       </div>
 
-      {/* Main 2-Pane Workspace: API = 2:3 equal height | Web = 50/50 equal height */}
-      <div
-        className={`grid grid-cols-1 gap-4 items-stretch ${
-          execChannel === 'api' ? 'lg:grid-cols-5' : 'lg:grid-cols-2'
-        }`}
-      >
-        {/* Left: Compact Chapter List (each row <= 2 lines, equal fixed height) */}
-        <section
-          className={`${
-            execChannel === 'api' ? 'lg:col-span-2' : ''
-          } h-[580px] flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs`}
-        >
-          <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs">
-            <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap">
-              Danh sách chương ({chapters.length})
+      {/* Main Viewport-locked Workspace: API = Full-width Chapter Table | Web = 50/50 split */}
+      {execChannel === 'api' ? (
+        <section className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+          <div className="shrink-0 px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap">
+                Danh sách chương ({chapters.length})
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[11px] font-medium text-slate-600 dark:text-zinc-300">
+                {formatVolumeLabel(selectedVolume)}
+              </span>
             </div>
             {statusData && (
-              <div className="flex items-center gap-2 text-[11px] whitespace-nowrap">
-                <span className="text-emerald-600 dark:text-emerald-400 font-medium">
-                  Xong {statusData.counts.completed}
+              <div className="flex items-center gap-3 text-[11px] whitespace-nowrap">
+                <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                  Hoàn thành: {statusData.counts.completed}
+                </span>
+                <span className="text-slate-500 dark:text-zinc-400 font-medium">
+                  Chờ dịch: {statusData.counts.pending}
                 </span>
                 <span className="text-rose-600 dark:text-rose-400 font-medium">
-                  Chặn {statusData.counts.blocked}
+                  Chặn: {statusData.counts.blocked}
                 </span>
                 <span className="text-amber-600 dark:text-amber-400 font-medium">
-                  Lỗi {statusData.counts.failed}
+                  Lỗi: {statusData.counts.failed}
                 </span>
               </div>
             )}
           </div>
 
-          <div className="flex-1 min-h-0 divide-y divide-slate-100 dark:divide-zinc-800 overflow-y-auto">
+          <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
             {chapters.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-400">
                 Tập này chưa có chương nào. Hãy nhập sách EPUB, TXT hoặc Word ở
                 mục Quản lý truyện.
               </div>
             ) : (
-              chapters.map((ch) => {
-                const stMeta =
-                  CHAPTER_STATUS_META[ch.status] ?? CHAPTER_STATUS_META.pending
-                const isRetryingThis = retranslatingId === ch.id
-                const isWebSelected =
-                  execChannel === 'web' && webChapterId === ch.id
-                const displayTitle = formatChapterDisplayTitle(
-                  ch.chapter_index,
-                  ch.title,
-                )
-                return (
-                  <div
-                    key={ch.id}
-                    onClick={
-                      execChannel === 'web'
-                        ? () => {
-                            setWebChapterId(ch.id)
-                            setWebPasteText('')
-                          }
-                        : undefined
-                    }
-                    className={`px-3.5 py-2.5 space-y-1 transition-colors ${
-                      execChannel === 'web' ? 'cursor-pointer' : ''
-                    } ${
-                      isWebSelected
-                        ? 'bg-emerald-50/70 dark:bg-emerald-500/10 border-l-3 border-l-emerald-500'
-                        : ch.status === 'blocked'
-                          ? 'bg-rose-50/40 dark:bg-rose-500/5'
-                          : 'hover:bg-slate-50/60 dark:hover:bg-zinc-800/30'
-                    }`}
-                  >
-                    {/* Row Line 1: Standardized Title + Status + Compact Actions */}
-                    <div className="flex items-center justify-between gap-2 min-w-0">
-                      <div className="flex items-center gap-1.5 min-w-0 flex-1">
-                        <span
-                          className="font-semibold text-xs text-slate-900 dark:text-zinc-100 truncate"
-                          title={displayTitle}
-                        >
-                          {displayTitle}
-                        </span>
-                        <span
-                          className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
-                        >
-                          {stMeta.label}
-                        </span>
-                      </div>
-
-                      <div
-                        className="flex items-center gap-1 shrink-0"
-                        onClick={(e) => e.stopPropagation()}
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
+                  <tr>
+                    <th className="px-4 py-2.5 font-semibold min-w-[260px]">
+                      Chương
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold whitespace-nowrap">
+                      Trạng thái
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      Bản gốc
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      Bản dịch
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold text-right whitespace-nowrap">
+                      Tỷ lệ
+                    </th>
+                    <th className="px-3 py-2.5 font-semibold min-w-[140px]">
+                      Ghi chú
+                    </th>
+                    <th className="px-4 py-2.5 font-semibold text-right whitespace-nowrap">
+                      Thao tác
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  {chapters.map((ch) => {
+                    const stMeta =
+                      CHAPTER_STATUS_META[ch.status] ??
+                      CHAPTER_STATUS_META.pending
+                    const isRetryingThis = retranslatingId === ch.id
+                    const displayTitle = formatChapterDisplayTitle(
+                      ch.chapter_index,
+                      ch.title,
+                    )
+                    return (
+                      <tr
+                        key={ch.id}
+                        className={`transition-colors ${
+                          ch.status === 'blocked'
+                            ? 'bg-rose-50/40 dark:bg-rose-500/5'
+                            : 'hover:bg-slate-50/70 dark:hover:bg-zinc-800/35'
+                        }`}
                       >
-                        {execChannel === 'api' && (
-                          <button
-                            type="button"
-                            title={
-                              ch.status === 'blocked'
-                                ? 'Xử lý từ nhạy cảm cho chương bị chặn'
-                                : 'Quét và che từ nhạy cảm'
-                            }
-                            onClick={() => setMaskChapter(ch)}
-                            className={`p-1 rounded-md cursor-pointer ${
-                              ch.status === 'blocked'
-                                ? 'bg-rose-600 text-white hover:bg-rose-700'
-                                : 'text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                            }`}
+                        <td className="px-4 py-2 font-semibold text-slate-900 dark:text-zinc-100 max-w-[380px]">
+                          <div className="truncate" title={displayTitle}>
+                            {displayTitle}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-semibold ${stMeta.badgeClass}`}
                           >
-                            <ShieldAlert className="w-3.5 h-3.5" />
-                          </button>
-                        )}
-
-                        <button
-                          type="button"
-                          title="Xem ngữ cảnh gửi AI"
-                          onClick={() => setDebugChapter(ch)}
-                          className="p-1 rounded-md border border-slate-200 dark:border-zinc-700 text-indigo-500 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <Bug className="w-3.5 h-3.5" />
-                        </button>
-
-                        {execChannel === 'api' && (
-                          <button
-                            type="button"
-                            title="Dịch lại chương này"
-                            disabled={isRetryingThis || isRunning}
-                            onClick={() => void handleRetranslateOne(ch)}
-                            className="p-1 rounded-md border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer"
-                          >
-                            <RotateCcw
-                              className={`w-3.5 h-3.5 ${isRetryingThis ? 'animate-spin' : ''}`}
-                            />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Row Line 2: Compact Metrics + Optional Mask/Error indicator */}
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400 font-mono truncate">
-                      <span className="truncate">
-                        Gốc {ch.raw_chars.toLocaleString('vi-VN')} · Dịch{' '}
-                        {ch.translated_chars.toLocaleString('vi-VN')} · Tỷ lệ{' '}
-                        {ch.char_ratio.toFixed(2)}
-                        {ch.has_mask ? ' · Đã che' : ''}
-                      </span>
-                      {ch.error_message && (
-                        <span
-                          title={ch.error_message}
-                          className="text-rose-600 dark:text-rose-400 font-sans truncate max-w-[140px]"
-                        >
-                          {ch.error_message}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                )
-              })
+                            {stMeta.label}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+                          {ch.raw_chars.toLocaleString('vi-VN')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+                          {ch.translated_chars.toLocaleString('vi-VN')}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                          {ch.char_ratio.toFixed(2)}x
+                        </td>
+                        <td className="px-3 py-2 max-w-[220px]">
+                          {ch.error_message ? (
+                            <span
+                              title={ch.error_message}
+                              className="text-[11px] text-rose-600 dark:text-rose-400 block truncate"
+                            >
+                              {ch.error_message}
+                            </span>
+                          ) : ch.has_mask ? (
+                            <span className="text-[11px] text-amber-600 dark:text-amber-400 font-medium">
+                              Đã che từ nhạy cảm
+                            </span>
+                          ) : (
+                            <span className="text-slate-300 dark:text-zinc-700">
+                              —
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2 text-right whitespace-nowrap">
+                          <div className="inline-flex items-center gap-1">
+                            <button
+                              type="button"
+                              title={
+                                ch.status === 'blocked'
+                                  ? 'Xử lý từ nhạy cảm cho chương bị chặn'
+                                  : 'Quét và che từ nhạy cảm'
+                              }
+                              onClick={() => setMaskChapter(ch)}
+                              className={`!min-h-0 p-1.5 rounded-md cursor-pointer ${
+                                ch.status === 'blocked'
+                                  ? 'bg-rose-600 text-white hover:bg-rose-700'
+                                  : 'text-slate-400 hover:text-rose-600 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                              }`}
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Xem ngữ cảnh gửi AI"
+                              onClick={() => setDebugChapter(ch)}
+                              className="!min-h-0 p-1.5 rounded-md border border-slate-200 dark:border-zinc-700 text-indigo-500 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                            >
+                              <Bug className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="Dịch lại chương này"
+                              disabled={isRetryingThis || isRunning}
+                              onClick={() => void handleRetranslateOne(ch)}
+                              className="!min-h-0 p-1.5 rounded-md border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer"
+                            >
+                              <RotateCcw
+                                className={`w-3.5 h-3.5 ${isRetryingThis ? 'animate-spin' : ''}`}
+                              />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
             )}
           </div>
         </section>
-
-        {/* Right: API Live Log (3/5 width, equal height) OR Web Workbench (1/2 width, equal height) */}
-        {execChannel === 'api' ? (
-          <section className="lg:col-span-3 h-[580px] flex flex-col rounded-2xl border border-slate-800 bg-zinc-950 text-zinc-100 overflow-hidden shadow-md">
-            <div className="shrink-0 px-4 py-3 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold">
-                <Terminal className="w-4 h-4 text-emerald-400 shrink-0" />
-                <span>Nhật ký dịch trực tiếp</span>
-                <span
-                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] ${
-                    isRunning
-                      ? 'bg-indigo-500/25 text-indigo-300'
-                      : isPaused
-                        ? 'bg-amber-500/25 text-amber-300'
-                        : 'bg-zinc-800 text-zinc-300'
-                  }`}
-                >
-                  <span
-                    className={`w-1.5 h-1.5 rounded-full ${
-                      sseConnected ? 'bg-emerald-400' : 'bg-zinc-500'
-                    }`}
-                  />
-                  {jobStateLabel}
-                </span>
+      ) : (
+        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-2 gap-3 overflow-hidden">
+          {/* Left: Compact Chapter List */}
+          <section className="min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+            <div className="shrink-0 px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs">
+              <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap">
+                Danh sách chương ({chapters.length})
               </div>
-
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(isRunning || isPaused) && (
-                  <>
-                    <button
-                      type="button"
-                      disabled={isStopping}
-                      onClick={() => void handleStop(false)}
-                      title="Hoàn tất và lưu chương đang dịch hiện tại rồi mới dừng hẳn"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 disabled:opacity-50 cursor-pointer"
-                    >
-                      <Square className="w-3 h-3" />
-                      {isStopping ? 'Đang dừng...' : 'Dừng sau chương này'}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleStop(true)}
-                      title="Hủy ngay lập tức chương đang dịch, không chạy thêm bước hay thử lại"
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
-                    >
-                      <OctagonX className="w-3 h-3" />
-                      Dừng ngay
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleClearLogs()}
-                  className="text-[11px] text-zinc-400 hover:text-zinc-200 px-1.5 py-1 cursor-pointer"
-                >
-                  Xóa log
-                </button>
-              </div>
+              {statusData && (
+                <div className="flex items-center gap-2 text-[11px] whitespace-nowrap">
+                  <span className="text-emerald-600 dark:text-emerald-400 font-medium">
+                    Xong {statusData.counts.completed}
+                  </span>
+                  <span className="text-rose-600 dark:text-rose-400 font-medium">
+                    Chặn {statusData.counts.blocked}
+                  </span>
+                  <span className="text-amber-600 dark:text-amber-400 font-medium">
+                    Lỗi {statusData.counts.failed}
+                  </span>
+                </div>
+              )}
             </div>
 
-            <div
-              ref={logContainerRef}
-              onScroll={handleLogContainerScroll}
-              className="flex-1 min-h-0 p-4 overflow-y-auto font-mono text-xs space-y-1.5 leading-relaxed"
-            >
-              {logs.length === 0 ? (
-                <div className="text-zinc-500">
-                  Chờ sự kiện dịch thuật... Bấm “Bắt đầu dịch” để theo dõi nhật
-                  ký từng chương theo thời gian thực.
+            <div className="flex-1 min-h-0 divide-y divide-slate-100 dark:divide-zinc-800 overflow-y-auto [scrollbar-gutter:stable]">
+              {chapters.length === 0 ? (
+                <div className="p-10 text-center text-sm text-slate-400">
+                  Tập này chưa có chương nào. Hãy nhập sách EPUB, TXT hoặc Word ở
+                  mục Quản lý truyện.
                 </div>
               ) : (
-                logs.map((entry, idx) => {
-                  const color =
-                    entry.level === 'success'
-                      ? 'text-emerald-400'
-                      : entry.level === 'warn'
-                        ? 'text-amber-300'
-                        : entry.level === 'error'
-                          ? 'text-rose-400'
-                          : 'text-zinc-300'
+                chapters.map((ch) => {
+                  const stMeta =
+                    CHAPTER_STATUS_META[ch.status] ??
+                    CHAPTER_STATUS_META.pending
+                  const isWebSelected = webChapterId === ch.id
+                  const displayTitle = formatChapterDisplayTitle(
+                    ch.chapter_index,
+                    ch.title,
+                  )
                   return (
-                    <div key={idx} className={color}>
-                      <span className="text-zinc-500 mr-2">
-                        [{entry.ts ?? '--:--:--'}]
-                      </span>
-                      <span>{entry.message}</span>
+                    <div
+                      key={ch.id}
+                      onClick={() => {
+                        setWebChapterId(ch.id)
+                        setWebPasteText('')
+                      }}
+                      className={`px-3.5 py-2.5 space-y-1 transition-colors cursor-pointer ${
+                        isWebSelected
+                          ? 'bg-emerald-50/70 dark:bg-emerald-500/10 border-l-3 border-l-emerald-500'
+                          : ch.status === 'blocked'
+                            ? 'bg-rose-50/40 dark:bg-rose-500/5'
+                            : 'hover:bg-slate-50/60 dark:hover:bg-zinc-800/30'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                          <span
+                            className="font-semibold text-xs text-slate-900 dark:text-zinc-100 truncate"
+                            title={displayTitle}
+                          >
+                            {displayTitle}
+                          </span>
+                          <span
+                            className={`shrink-0 px-1.5 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
+                          >
+                            {stMeta.label}
+                          </span>
+                        </div>
+
+                        <div
+                          className="flex items-center gap-1 shrink-0"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <button
+                            type="button"
+                            title="Xem ngữ cảnh gửi AI"
+                            onClick={() => setDebugChapter(ch)}
+                            className="!min-h-0 p-1 rounded-md border border-slate-200 dark:border-zinc-700 text-indigo-500 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <Bug className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400 font-mono truncate">
+                        <span className="truncate">
+                          Gốc {ch.raw_chars.toLocaleString('vi-VN')} · Dịch{' '}
+                          {ch.translated_chars.toLocaleString('vi-VN')} · Tỷ lệ{' '}
+                          {ch.char_ratio.toFixed(2)}
+                          {ch.has_mask ? ' · Đã che' : ''}
+                        </span>
+                      </div>
                     </div>
                   )
                 })
               )}
             </div>
           </section>
-        ) : (
-          <section className="h-[580px] flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+
+          {/* Right: Web Workbench */}
+          <section className="min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
             <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <div className="flex items-center gap-2">
@@ -2267,8 +2235,8 @@ export function TranslateTab({
               </div>
             )}
           </section>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Debug Context Modal */}
       {debugChapter && (

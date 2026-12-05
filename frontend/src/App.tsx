@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { AiLogDrawer } from './components/AiLogDrawer'
+import { GlobalSearchSidebar } from './components/GlobalSearchSidebar'
 import { HelpDrawer } from './components/HelpDrawer'
 import { Sidebar } from './components/Sidebar'
 import { TopHeader } from './components/TopHeader'
@@ -24,10 +26,14 @@ import { ProofreadTab } from './pages/ProofreadTab'
 import { SettingsPage } from './pages/SettingsPage'
 import { TranslateTab } from './pages/TranslateTab'
 import type {
+  AppNotification,
   BackgroundJobItem,
+  GlobalSaveState,
   NavSection,
+  ProofreadJumpTarget,
   ProofreadReturnContext,
   Series,
+  TaskModelKey,
   Volume,
 } from './types'
 
@@ -182,11 +188,111 @@ export function App() {
   const [recentJobs, setRecentJobs] = useState<BackgroundJobItem[]>([])
 
   const [backendOnline, setBackendOnline] = useState(true)
+  const prevBackendOnlineRef = useRef(true)
   const [helpOpen, setHelpOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
+  const [aiLogOpen, setAiLogOpen] = useState(false)
+  const [modelOverrides, setModelOverrides] = useState<
+    Partial<Record<TaskModelKey, string>>
+  >({})
+  const [globalSaveState, setGlobalSaveState] = useState<GlobalSaveState>({
+    status: 'idle',
+  })
+  const [notifications, setNotifications] = useState<AppNotification[]>([])
+  const notifiedJobIdsRef = useRef<Set<string>>(new Set())
+  const appMountedAtSecRef = useRef<number>(Date.now() / 1000)
+  const [proofreadJumpTarget, setProofreadJumpTarget] =
+    useState<ProofreadJumpTarget | null>(null)
+  const [proofreadSilentReloadToken, setProofreadSilentReloadToken] =
+    useState(0)
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceSettings(),
   )
+
+  const handleChangeModelOverride = useCallback(
+    (taskKey: TaskModelKey, modelId: string) => {
+      setModelOverrides((prev) => ({ ...prev, [taskKey]: modelId }))
+    },
+    [],
+  )
+
+  const pushNotification = useCallback(
+    (
+      item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+        dedupeKey?: string
+      },
+    ) => {
+      setNotifications((prev) => {
+        if (item.dedupeKey) {
+          const existingIdx = prev.findIndex(
+            (n) => n.dedupeKey === item.dedupeKey,
+          )
+          if (existingIdx >= 0) {
+            const existing = prev[existingIdx]
+            if (
+              existing.message === item.message &&
+              existing.title === item.title
+            ) {
+              return prev
+            }
+            const next = [...prev]
+            next.splice(existingIdx, 1)
+            return [
+              {
+                ...item,
+                id: existing.id,
+                createdAt: Date.now(),
+                read: false,
+              },
+              ...next,
+            ].slice(0, 60)
+          }
+        }
+        const entry: AppNotification = {
+          ...item,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          createdAt: Date.now(),
+          read: false,
+        }
+        return [entry, ...prev].slice(0, 60)
+      })
+    },
+    [],
+  )
+
+  const markAllNotificationsRead = useCallback(() => {
+    setNotifications((prev) => prev.map((n) => ({ ...n, read: true })))
+  }, [])
+
+  const markNotificationRead = useCallback((id: string) => {
+    setNotifications((prev) =>
+      prev.map((n) => (n.id === id ? { ...n, read: true } : n)),
+    )
+  }, [])
+
+  const clearNotifications = useCallback(() => {
+    setNotifications([])
+  }, [])
+
+  // Reset global save indicator when switching tabs
+  useEffect(() => {
+    setGlobalSaveState({ status: 'idle' })
+  }, [activeSection])
+
+  // Global shortcut Ctrl+Shift+F -> toggle Tìm trong truyện
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
+        if (selectedVolume) {
+          e.preventDefault()
+          setGlobalSearchOpen((v) => !v)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [selectedVolume])
 
   // Mark this browser tab session alive so F5 reload restores activeTab cleanly
   useEffect(() => {
@@ -367,15 +473,38 @@ export function App() {
     persistWorkspaceSnapshot({ selectedVolumeId: selectedVolume?.id ?? null })
   }, [selectedVolume?.id, persistWorkspaceSnapshot])
 
-  // Health check
+  // Health check + Notification on disconnect/reconnect
   useEffect(() => {
     let active = true
     const check = async () => {
       try {
         await fetchHealth()
-        if (active) setBackendOnline(true)
+        if (active) {
+          if (!prevBackendOnlineRef.current) {
+            pushNotification({
+              dedupeKey: 'backend-health',
+              level: 'success',
+              title: 'Máy chủ xử lý đã kết nối lại',
+              message: 'Kết nối tới backend LN-Studio đã hoạt động bình thường.',
+            })
+          }
+          prevBackendOnlineRef.current = true
+          setBackendOnline(true)
+        }
       } catch {
-        if (active) setBackendOnline(false)
+        if (active) {
+          if (prevBackendOnlineRef.current) {
+            pushNotification({
+              dedupeKey: 'backend-health',
+              level: 'error',
+              title: 'Mất kết nối máy chủ xử lý',
+              message:
+                'Không thể liên lạc tới backend LN-Studio. Hãy kiểm tra tiến trình uvicorn.',
+            })
+          }
+          prevBackendOnlineRef.current = false
+          setBackendOnline(false)
+        }
       }
     }
     void check()
@@ -384,7 +513,7 @@ export function App() {
       active = false
       window.clearInterval(timer)
     }
-  }, [])
+  }, [pushNotification])
 
   // Centralized BackgroundJobManager polling (check once on startup, poll every 2s ONLY while jobs are running)
   const refreshActiveJobs = useCallback(async () => {
@@ -625,6 +754,56 @@ export function App() {
     }
   }, [activeSection, proofreadReturnCtx])
 
+  // Push background job completion/failure events into the centralized Notification Center
+  useEffect(() => {
+    for (const job of recentJobs) {
+      if ((job.finished_at ?? 0) < appMountedAtSecRef.current - 1) continue
+      if (notifiedJobIdsRef.current.has(job.job_id)) continue
+      notifiedJobIdsRef.current.add(job.job_id)
+      if (job.status === 'failed') {
+        pushNotification({
+          dedupeKey: `job:${job.job_id}`,
+          level: 'error',
+          title: `${job.title} gặp lỗi`,
+          message: job.error || job.message || 'Tiến trình nền dừng do lỗi.',
+          actionLabel: 'Mở nhật ký AI',
+          onAction: () => setAiLogOpen(true),
+        })
+      } else if (job.status === 'completed') {
+        pushNotification({
+          dedupeKey: `job:${job.job_id}`,
+          level: 'success',
+          title: `${job.title} hoàn tất`,
+          message: job.message || 'Tiến trình nền đã hoàn thành.',
+          actionLabel: 'Xem tab',
+          onAction: () => handleNavigateToJob(job),
+        })
+      }
+    }
+  }, [recentJobs, pushNotification, handleNavigateToJob])
+
+  const handleJumpFromGlobalSearch = useCallback(
+    (target: ProofreadJumpTarget) => {
+      if (selectedVolume) {
+        handleProofreadChapterChange(selectedVolume.id, target.chapterId)
+      }
+      setProofreadJumpTarget(target)
+      navigateToSection('proofread')
+    },
+    [selectedVolume, handleProofreadChapterChange, navigateToSection],
+  )
+
+  const handleConsumeProofreadJump = useCallback(() => {
+    setProofreadJumpTarget(null)
+  }, [])
+
+  const isViewportLockedTab =
+    activeSection === 'chapters' ||
+    activeSection === 'glossary' ||
+    activeSection === 'characters' ||
+    activeSection === 'translate' ||
+    activeSection === 'proofread'
+
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
       <Sidebar
@@ -632,117 +811,176 @@ export function App() {
         onSelectSection={navigateToSection}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        seriesList={seriesList}
+        volumes={volumes}
+        selectedSeries={selectedSeries}
+        selectedVolume={selectedVolume}
+        onSelectSeries={handleSelectSeries}
+        onSelectVolume={setSelectedVolume}
+        modelOverrides={modelOverrides}
+        onChangeModelOverride={handleChangeModelOverride}
       />
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
         <TopHeader
-          seriesList={seriesList}
-          volumes={volumes}
-          selectedSeries={selectedSeries}
-          selectedVolume={selectedVolume}
-          onSelectSeries={handleSelectSeries}
-          onSelectVolume={setSelectedVolume}
+          activeSection={activeSection}
+          hasActiveVolume={selectedVolume !== null}
+          globalSaveState={globalSaveState}
+          globalSearchOpen={globalSearchOpen}
+          onToggleGlobalSearch={() => setGlobalSearchOpen((v) => !v)}
+          aiLogOpen={aiLogOpen}
+          onToggleAiLog={() => setAiLogOpen((v) => !v)}
+          runningJobs={runningJobs}
+          notifications={notifications}
+          onMarkAllNotificationsRead={markAllNotificationsRead}
+          onMarkNotificationRead={markNotificationRead}
+          onClearNotifications={clearNotifications}
           onOpenHelp={() => setHelpOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
           isDark={isDark}
           onToggleTheme={handleToggleDarkQuick}
           backendOnline={backendOnline}
-          runningJobs={runningJobs}
-          recentJobs={recentJobs}
-          onNavigateToJob={handleNavigateToJob}
         />
 
-        <main
-          ref={mainScrollRef}
-          data-main-scroll="1"
-          className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]"
-        >
-          {activeSection === 'dashboard' && (
-            <DashboardPage
-              seriesList={seriesList}
-              volumes={volumes}
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onSelectSeries={handleSelectSeries}
-              onSelectVolume={setSelectedVolume}
-              onRefreshSeries={refreshSeries}
-              onRefreshVolumes={refreshVolumes}
-              onNavigate={navigateToSection}
-            />
-          )}
+        <div className="flex-1 min-h-0 flex overflow-hidden">
+          <GlobalSearchSidebar
+            open={globalSearchOpen}
+            volume={selectedVolume}
+            onClose={() => setGlobalSearchOpen(false)}
+            onJumpToMatch={handleJumpFromGlobalSearch}
+            onDidReplace={({ totalMatches, chaptersAffected }) => {
+              setProofreadSilentReloadToken((t) => t + 1)
+              pushNotification({
+                level: 'success',
+                title: 'Thay thế toàn tập hoàn tất',
+                message: `Đã thay ${totalMatches} vị trí trên ${chaptersAffected} chương.`,
+              })
+            }}
+          />
 
-          {activeSection === 'chapters' && (
-            <ChaptersPage
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onBackToDashboard={() => navigateToSection('dashboard')}
-              onNavigate={navigateToSection}
-              onRefreshVolumes={refreshVolumes}
-            />
-          )}
+          <main
+            ref={mainScrollRef}
+            data-main-scroll="1"
+            data-viewport-locked={isViewportLockedTab ? '1' : '0'}
+            className={
+              isViewportLockedTab
+                ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                : 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]'
+            }
+          >
+            {activeSection === 'dashboard' && (
+              <DashboardPage
+                seriesList={seriesList}
+                volumes={volumes}
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onSelectSeries={handleSelectSeries}
+                onSelectVolume={setSelectedVolume}
+                onRefreshSeries={refreshSeries}
+                onRefreshVolumes={refreshVolumes}
+                onNavigate={navigateToSection}
+              />
+            )}
 
-          {activeSection === 'glossary' && (
-            <GlossaryTab
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onBackToDashboard={() => navigateToSection('dashboard')}
-              runningJobs={runningJobs}
-              recentJobs={recentJobs}
-              onRefreshJobs={refreshActiveJobs}
-              initialSearchTerm={proofreadReturnCtx?.searchTerm ?? null}
-              hasReturnToProofread={proofreadReturnCtx !== null}
-              onReturnToProofread={handleReturnToProofread}
-            />
-          )}
+            {activeSection === 'chapters' && (
+              <ChaptersPage
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onBackToDashboard={() => navigateToSection('dashboard')}
+                onRefreshVolumes={refreshVolumes}
+              />
+            )}
 
-          {activeSection === 'characters' && (
-            <ContinuityTab
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onBackToDashboard={() => navigateToSection('dashboard')}
-              runningJobs={runningJobs}
-              recentJobs={recentJobs}
-              onRefreshJobs={refreshActiveJobs}
-            />
-          )}
+            {activeSection === 'glossary' && (
+              <GlossaryTab
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onBackToDashboard={() => navigateToSection('dashboard')}
+                runningJobs={runningJobs}
+                recentJobs={recentJobs}
+                onRefreshJobs={refreshActiveJobs}
+                initialSearchTerm={proofreadReturnCtx?.searchTerm ?? null}
+                hasReturnToProofread={proofreadReturnCtx !== null}
+                onReturnToProofread={handleReturnToProofread}
+                modelOverride={modelOverrides.glossary_translate ?? ''}
+                onSaveStateChange={setGlobalSaveState}
+                onNotifySystem={pushNotification}
+              />
+            )}
 
-          {activeSection === 'translate' && (
-            <TranslateTab
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onBackToDashboard={() => navigateToSection('dashboard')}
-              onSeriesUpdated={handleSeriesUpdated}
-              runningJobs={runningJobs}
-              onRefreshJobs={refreshActiveJobs}
-            />
-          )}
+            {activeSection === 'characters' && (
+              <ContinuityTab
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onBackToDashboard={() => navigateToSection('dashboard')}
+                runningJobs={runningJobs}
+                recentJobs={recentJobs}
+                onRefreshJobs={refreshActiveJobs}
+                modelOverride={modelOverrides.continuity_map ?? ''}
+                onSaveStateChange={setGlobalSaveState}
+                onNotifySystem={pushNotification}
+              />
+            )}
 
-          {activeSection === 'proofread' && (
-            <ProofreadTab
-              selectedSeries={selectedSeries}
-              selectedVolume={selectedVolume}
-              onBackToDashboard={() => navigateToSection('dashboard')}
-              initialChapterId={activeProofreadChapterId}
-              onActiveChapterChange={handleProofreadChapterChange}
-              onOpenTermInGlossary={handleOpenTermInGlossary}
-              restoreContext={pendingProofreadRestore}
-              onRestoreConsumed={handleConsumeProofreadRestore}
-            />
-          )}
+            {activeSection === 'translate' && (
+              <TranslateTab
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onBackToDashboard={() => navigateToSection('dashboard')}
+                onSeriesUpdated={handleSeriesUpdated}
+                runningJobs={runningJobs}
+                onRefreshJobs={refreshActiveJobs}
+                modelOverride={modelOverrides.translate_main ?? ''}
+                onSaveStateChange={setGlobalSaveState}
+                onNotifySystem={pushNotification}
+                onOpenAiLog={() => setAiLogOpen(true)}
+              />
+            )}
 
-          {activeSection === 'settings' && (
-            <SettingsPage
-              selectedSeries={selectedSeries}
-              appearance={appearance}
-              onChangeAppearance={setAppearance}
-            />
-          )}
+            {activeSection === 'proofread' && (
+              <ProofreadTab
+                selectedSeries={selectedSeries}
+                selectedVolume={selectedVolume}
+                onBackToDashboard={() => navigateToSection('dashboard')}
+                initialChapterId={activeProofreadChapterId}
+                onActiveChapterChange={handleProofreadChapterChange}
+                onOpenTermInGlossary={handleOpenTermInGlossary}
+                restoreContext={pendingProofreadRestore}
+                onRestoreConsumed={handleConsumeProofreadRestore}
+                modelOverride={modelOverrides.proofread_retranslate ?? ''}
+                onSaveStateChange={setGlobalSaveState}
+                onNotifySystem={pushNotification}
+                jumpTarget={proofreadJumpTarget}
+                onJumpConsumed={handleConsumeProofreadJump}
+                silentReloadToken={proofreadSilentReloadToken}
+              />
+            )}
 
-          {activeSection === 'guide' && (
-            <GuidePage onNavigate={navigateToSection} />
-          )}
-        </main>
+            {activeSection === 'settings' && (
+              <SettingsPage
+                selectedSeries={selectedSeries}
+                appearance={appearance}
+                onChangeAppearance={setAppearance}
+                onSaveStateChange={setGlobalSaveState}
+              />
+            )}
+
+            {activeSection === 'guide' && (
+              <GuidePage onNavigate={navigateToSection} />
+            )}
+          </main>
+        </div>
       </div>
+
+      <AiLogDrawer
+        open={aiLogOpen}
+        onClose={() => setAiLogOpen(false)}
+        selectedSeries={selectedSeries}
+        selectedVolume={selectedVolume}
+        runningJobs={runningJobs}
+        onRefreshJobs={refreshActiveJobs}
+        onNavigateToJob={handleNavigateToJob}
+      />
 
       <HelpDrawer
         open={helpOpen}

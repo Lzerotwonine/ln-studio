@@ -35,7 +35,6 @@ import {
 import { ActionMenu } from '../components/ActionMenu'
 import { GlossaryImportModal } from '../components/GlossaryImportModal'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
-import { TaskModelSelector } from '../components/TaskModelSelector'
 import {
   bulkDeleteGlossaryTerms,
   bulkUpdateGlossaryStatus,
@@ -52,7 +51,9 @@ import {
   updateGlossaryTerm,
 } from '../lib/api'
 import type {
+  AppNotification,
   BackgroundJobItem,
+  GlobalSaveState,
   GlossaryBulkSelectionPayload,
   GlossaryFilterCriteria,
   GlossarySortBy,
@@ -79,6 +80,13 @@ interface GlossaryTabProps {
   initialSearchTerm?: string | null
   hasReturnToProofread?: boolean
   onReturnToProofread?: () => void
+  modelOverride?: string
+  onSaveStateChange?: (state: GlobalSaveState) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
 }
 
 type ScopeMode = 'volume' | 'series'
@@ -98,6 +106,8 @@ export function GlossaryTab({
   initialSearchTerm = null,
   hasReturnToProofread = false,
   onReturnToProofread,
+  modelOverride = '',
+  onSaveStateChange,
 }: GlossaryTabProps) {
   // Scope & Filters
   const [scope, setScope] = useState<ScopeMode>(
@@ -157,7 +167,6 @@ export function GlossaryTab({
   const [viewportHeight, setViewportHeight] = useState(520)
 
   // Operations & Modals (job status derived from centralized BackgroundJobManager)
-  const [modelOverride, setModelOverride] = useState('')
   const [extracting, setExtracting] = useState(false)
   const [submittingTranslate, setSubmittingTranslate] = useState(false)
   const [submittingSelected, setSubmittingSelected] = useState(false)
@@ -937,6 +946,7 @@ export function GlossaryTab({
     }
 
     setSavingTermId(term.id)
+    onSaveStateChange?.({ status: 'saving', label: 'Đang lưu...' })
     setErrorMsg(null)
     setTerms((prev) =>
       prev.map((item) => (item.id === term.id ? { ...item, ...patch } : item)),
@@ -960,7 +970,9 @@ export function GlossaryTab({
           [patch.status!]: (prev[patch.status!] ?? 0) + 1,
         }))
       }
+      onSaveStateChange?.({ status: 'saved', label: 'Đã lưu' })
     } catch (err) {
+      onSaveStateChange?.({ status: 'error', label: 'Lỗi lưu' })
       setErrorMsg(extractErrorMessage(err))
       await loadGlossary()
     } finally {
@@ -1153,9 +1165,9 @@ export function GlossaryTab({
     : 0
 
   return (
-    <div className="max-w-[1640px] mx-auto p-5 pb-20 space-y-4">
+    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
       {hasReturnToProofread && onReturnToProofread && (
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 text-xs">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 text-xs">
           <span className="text-indigo-800 dark:text-indigo-200 font-medium">
             Đang tra nhanh thuật ngữ từ Hiệu đính
             {initialSearchTerm ? (
@@ -1175,38 +1187,22 @@ export function GlossaryTab({
         </div>
       )}
 
-      {/* Header + 2 Primary Actions + Compact Dropdown */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-              Kho thuật ngữ
-            </h2>
-            <span
-              className={`px-2.5 py-0.5 rounded-full text-[11px] font-semibold ${
-                effectiveVolumeId
-                  ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
-                  : 'bg-slate-200/80 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
-              }`}
-            >
-              {effectiveVolumeId && selectedVolume
-                ? `Riêng ${formatVolumeLabel(selectedVolume)}`
-                : 'Toàn bộ truyện'}
-            </span>
-          </div>
-          <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Đếm từ theo từng tập, dịch hàng loạt bằng AI, chọn nhiều dòng nhanh
-            và nhập kho thuật ngữ từ bảng tính.
-          </p>
-        </div>
+      {/* Compact Action Bar */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+        <span
+          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
+            effectiveVolumeId
+              ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+              : 'bg-slate-200/80 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
+          }`}
+        >
+          {effectiveVolumeId && selectedVolume
+            ? `Phạm vi: Riêng ${formatVolumeLabel(selectedVolume)}`
+            : 'Phạm vi: Toàn bộ truyện'}
+        </span>
 
-        {/* 2 Primary Actions + Quick Model Override + Secondary Dropdown */}
+        {/* Primary Actions + Secondary Dropdown */}
         <div className="flex flex-wrap items-center gap-2">
-          <TaskModelSelector
-            taskKey="glossary_translate"
-            value={modelOverride}
-            onChange={setModelOverride}
-          />
           <button
             type="button"
             disabled={!selectedVolume || extracting}
@@ -1570,8 +1566,8 @@ export function GlossaryTab({
         </div>
       )}
 
-      {/* Spreadsheet Table (with Virtual List when >200 rows) */}
-      <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+      {/* Spreadsheet Table (Viewport-locked, Virtual List when >200 rows) */}
+      <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
         <div
           ref={tableContainerRef}
           onScroll={(e) => {
@@ -1582,7 +1578,7 @@ export function GlossaryTab({
               setScrollTop(top)
             }
           }}
-          className="overflow-x-auto min-h-[460px] max-h-[62vh] overflow-y-auto [scrollbar-gutter:stable]"
+          className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]"
         >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800 select-none">
@@ -1907,7 +1903,7 @@ export function GlossaryTab({
         </div>
 
         {/* Pagination Footer */}
-        <div className="px-4 py-2.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-zinc-400">
+        <div className="shrink-0 px-4 py-2 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-zinc-400">
           <div className="flex flex-wrap items-center gap-3">
             <span>
               Hiển thị{' '}

@@ -11,7 +11,6 @@ import {
   Palette,
   Plus,
   Radar,
-  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -56,6 +55,7 @@ import {
 import type {
   ApiKeyItem,
   DiscoveredModelItem,
+  GlobalSaveState,
   ModelLimitItem,
   ModelTestResponse,
   PresetSourceLang,
@@ -117,6 +117,7 @@ interface SettingsPageProps {
   selectedSeries?: Series | null
   appearance: AppearanceSettings
   onChangeAppearance: (next: AppearanceSettings) => void
+  onSaveStateChange?: (state: GlobalSaveState) => void
 }
 
 export function SettingsPage({
@@ -204,7 +205,6 @@ export function SettingsPage({
     session_disabled: 0,
   })
   const [autoRefresh, setAutoRefresh] = useState(true)
-  const [loadingQuota, setLoadingQuota] = useState(false)
 
   // Presets state
   const [presets, setPresets] = useState<PromptPreset[]>([])
@@ -230,15 +230,12 @@ export function SettingsPage({
   }
 
   const refreshQuota = useCallback(async () => {
-    setLoadingQuota(true)
     try {
       const data = await fetchQuotaStatus()
       setQuotaSlots(data.slots)
       setQuotaSummary(data.summary)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
-    } finally {
-      setLoadingQuota(false)
     }
   }, [])
 
@@ -1764,16 +1761,6 @@ export function SettingsPage({
                 </label>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void refreshQuota()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`w-3.5 h-3.5 ${loadingQuota ? 'animate-spin' : ''}`}
-                  />
-                  Làm mới
-                </button>
                 <button
                   type="button"
                   onClick={() => void handleResetQuota()}

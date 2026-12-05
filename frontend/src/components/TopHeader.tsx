@@ -1,73 +1,66 @@
 import {
-  Activity,
   AlertCircle,
-  ArrowUpRight,
-  BookOpen,
-  CheckCircle2,
+  Check,
   HelpCircle,
-  Layers,
   Loader2,
   Menu,
   Moon,
+  Save,
+  Search,
   Sun,
+  Terminal,
   Wifi,
   WifiOff,
-  X,
 } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
-import type { BackgroundJobItem, Series, Volume } from '../types'
-import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
+import type {
+  AppNotification,
+  BackgroundJobItem,
+  GlobalSaveState,
+  NavSection,
+} from '../types'
+import { TAB_HEADER_META } from '../types'
+import { NotificationPopover } from './NotificationPopover'
 
 interface TopHeaderProps {
-  seriesList: Series[]
-  volumes: Volume[]
-  selectedSeries: Series | null
-  selectedVolume: Volume | null
-  onSelectSeries: (series: Series | null) => void
-  onSelectVolume: (volume: Volume | null) => void
+  activeSection: NavSection
+  hasActiveVolume: boolean
+  globalSaveState: GlobalSaveState
+  globalSearchOpen: boolean
+  onToggleGlobalSearch: () => void
+  aiLogOpen: boolean
+  onToggleAiLog: () => void
+  runningJobs: BackgroundJobItem[]
+  notifications: AppNotification[]
+  onMarkAllNotificationsRead: () => void
+  onMarkNotificationRead: (id: string) => void
+  onClearNotifications: () => void
   onOpenHelp: () => void
   onOpenMobileMenu: () => void
   isDark: boolean
   onToggleTheme: () => void
   backendOnline: boolean
-  runningJobs: BackgroundJobItem[]
-  recentJobs: BackgroundJobItem[]
-  onNavigateToJob: (job: BackgroundJobItem) => void
 }
 
 export function TopHeader({
-  seriesList,
-  volumes,
-  selectedSeries,
-  selectedVolume,
-  onSelectSeries,
-  onSelectVolume,
+  activeSection,
+  hasActiveVolume,
+  globalSaveState,
+  globalSearchOpen,
+  onToggleGlobalSearch,
+  aiLogOpen,
+  onToggleAiLog,
+  runningJobs,
+  notifications,
+  onMarkAllNotificationsRead,
+  onMarkNotificationRead,
+  onClearNotifications,
   onOpenHelp,
   onOpenMobileMenu,
   isDark,
   onToggleTheme,
   backendOnline,
-  runningJobs,
-  recentJobs,
-  onNavigateToJob,
 }: TopHeaderProps) {
-  const [jobsOpen, setJobsOpen] = useState(false)
-  const jobsPopoverRef = useRef<HTMLDivElement | null>(null)
-
-  useEffect(() => {
-    if (!jobsOpen) return
-    const onDocClick = (e: MouseEvent) => {
-      if (
-        jobsPopoverRef.current &&
-        !jobsPopoverRef.current.contains(e.target as Node)
-      ) {
-        setJobsOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
-  }, [jobsOpen])
-
+  const headerMeta = TAB_HEADER_META[activeSection] ?? TAB_HEADER_META.dashboard
   const themeTooltip = isDark
     ? 'Chuyển sang nền Sáng'
     : 'Chuyển sang nền Tối'
@@ -75,367 +68,197 @@ export function TopHeader({
     ? 'Máy chủ xử lý: Sẵn sàng'
     : 'Máy chủ xử lý: Mất kết nối'
 
-  const renderJobIndicator = () => {
-    if (runningJobs.length === 0 && !jobsOpen) return null
-    const firstJob = runningJobs[0]
-    const label =
-      runningJobs.length === 1 && firstJob.progress_total > 0
-        ? `${firstJob.progress_current}/${firstJob.progress_total}`
-        : `${runningJobs.length} tác vụ`
+  const renderSaveIndicator = () => {
+    const { status, label, onSaveNow } = globalSaveState
+    if (status === 'idle') return null
 
-    return (
-      <div ref={jobsPopoverRef} className="relative">
+    if (status === 'saving') {
+      return (
+        <span
+          data-global-save-indicator="saving"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300 whitespace-nowrap shrink-0"
+        >
+          <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+          <span>{label || 'Đang lưu...'}</span>
+        </span>
+      )
+    }
+
+    if (status === 'dirty') {
+      return (
         <button
           type="button"
-          onClick={() => setJobsOpen((o) => !o)}
-          aria-label="Xem tiến trình đang chạy nền"
-          title="Tiến trình AI đang chạy nền — bấm để xem chi tiết"
-          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold border border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100 dark:hover:bg-indigo-500/25 transition-colors shrink-0 cursor-pointer"
+          data-global-save-indicator="dirty"
+          onClick={() => onSaveNow?.()}
+          disabled={!onSaveNow}
+          title="Có thay đổi chưa lưu — bấm để lưu ngay"
+          className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-amber-100 hover:bg-amber-200 text-amber-800 dark:bg-amber-500/20 dark:hover:bg-amber-500/30 dark:text-amber-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:cursor-default"
         >
-          {runningJobs.length > 0 ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-          ) : (
-            <Activity className="w-3.5 h-3.5 shrink-0" />
-          )}
-          <span className="whitespace-nowrap">{label}</span>
+          <Save className="w-3 h-3 shrink-0" />
+          <span>{label || 'Chưa lưu · Lưu ngay'}</span>
         </button>
+      )
+    }
 
-        {jobsOpen && (
-          <div className="absolute right-0 mt-2 w-80 sm:w-96 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl z-50 overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-xs font-bold text-slate-900 dark:text-zinc-100">
-                <Activity className="w-4 h-4 text-indigo-500" />
-                <span>Tiến trình nền ({runningJobs.length} đang chạy)</span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setJobsOpen(false)}
-                className="p-1 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+    if (status === 'error') {
+      return (
+        <button
+          type="button"
+          data-global-save-indicator="error"
+          onClick={() => onSaveNow?.()}
+          title="Lưu thất bại — bấm để thử lại"
+          className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-rose-100 hover:bg-rose-200 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          <AlertCircle className="w-3 h-3 shrink-0" />
+          <span>{label || 'Lỗi lưu'}</span>
+        </button>
+      )
+    }
 
-            <div className="max-h-96 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800">
-              {runningJobs.length === 0 ? (
-                <div className="px-4 py-5 text-center text-xs text-slate-500 dark:text-zinc-400">
-                  Hiện không có tiến trình nào đang chạy.
-                </div>
-              ) : (
-                runningJobs.map((job) => {
-                  const pct =
-                    job.progress_total > 0
-                      ? Math.min(
-                          100,
-                          Math.round(
-                            (job.progress_current / job.progress_total) * 100,
-                          ),
-                        )
-                      : null
-                  return (
-                    <div key={job.job_id} className="p-3.5 space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-zinc-100">
-                            <Loader2 className="w-3.5 h-3.5 text-indigo-500 animate-spin shrink-0" />
-                            <span className="truncate">{job.title}</span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 leading-snug">
-                            {job.message || 'Đang xử lý...'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setJobsOpen(false)
-                            onNavigateToJob(job)
-                          }}
-                          className="inline-flex items-center gap-0.5 px-2 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-zinc-700 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-indigo-600 dark:text-indigo-300 shrink-0 cursor-pointer"
-                        >
-                          Mở
-                          <ArrowUpRight className="w-3 h-3" />
-                        </button>
-                      </div>
-                      <div className="space-y-1">
-                        <div className="h-1.5 rounded-full bg-slate-100 dark:bg-zinc-800 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full bg-indigo-600 transition-all duration-300 ${
-                              pct === null ? 'w-1/2 animate-pulse' : ''
-                            }`}
-                            style={
-                              pct !== null ? { width: `${pct}%` } : undefined
-                            }
-                          />
-                        </div>
-                        {job.progress_total > 0 && (
-                          <div className="flex items-center justify-between text-[10px] font-mono text-slate-400">
-                            <span>
-                              {job.progress_current}/{job.progress_total}
-                            </span>
-                            <span>{pct}%</span>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  )
-                })
-              )}
-
-              {recentJobs.length > 0 && (
-                <div className="p-3 bg-slate-50/70 dark:bg-zinc-950/60 space-y-2">
-                  <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Vừa hoàn tất gần đây
-                  </div>
-                  {recentJobs.slice(0, 4).map((job) => (
-                    <div
-                      key={job.job_id}
-                      className="flex items-start justify-between gap-2 text-xs"
-                    >
-                      <div className="flex items-start gap-1.5 min-w-0">
-                        {job.status === 'failed' ? (
-                          <AlertCircle className="w-3.5 h-3.5 text-rose-500 shrink-0 mt-0.5" />
-                        ) : (
-                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0 mt-0.5" />
-                        )}
-                        <div className="min-w-0">
-                          <div className="font-medium text-slate-800 dark:text-zinc-200 truncate">
-                            {job.title}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 truncate">
-                            {job.error || job.message || 'Hoàn tất'}
-                          </div>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setJobsOpen(false)
-                          onNavigateToJob(job)
-                        }}
-                        className="text-[11px] text-indigo-600 dark:text-indigo-400 hover:underline shrink-0 cursor-pointer"
-                      >
-                        Xem
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
+    return (
+      <span
+        data-global-save-indicator="saved"
+        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-medium bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300 whitespace-nowrap shrink-0"
+      >
+        <Check className="w-3 h-3 shrink-0" />
+        <span>{label || 'Đã lưu'}</span>
+      </span>
     )
   }
 
-  const compactUtilityIcons = (
-    <>
-      <button
-        type="button"
-        onClick={onToggleTheme}
-        title={themeTooltip}
-        aria-label={themeTooltip}
-        className="inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
-      >
-        {isDark ? (
-          <Sun className="w-4 h-4 text-amber-400" />
-        ) : (
-          <Moon className="w-4 h-4 text-slate-600" />
-        )}
-      </button>
+  return (
+    <header
+      data-app-top-header="1"
+      className="h-14 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs px-3 sm:px-5 flex items-center justify-between gap-3 z-20"
+    >
+      {/* Left: Mobile Drawer Button + Current Tab Title & 1-line Subtitle */}
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <button
+          type="button"
+          onClick={onOpenMobileMenu}
+          aria-label="Mở trình đơn điều hướng"
+          className="lg:hidden !min-h-0 inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
+        >
+          <Menu className="w-4 h-4" />
+        </button>
 
-      <button
-        type="button"
-        title={serverTooltip}
-        aria-label={serverTooltip}
-        className="relative inline-flex items-center justify-center w-8 h-8 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-600 dark:text-zinc-300 shrink-0 cursor-default"
-      >
-        {backendOnline ? (
-          <Wifi className="w-4 h-4 text-emerald-500" />
-        ) : (
-          <WifiOff className="w-4 h-4 text-rose-500" />
-        )}
+        <div className="min-w-0 flex-1">
+          <h2 className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-zinc-100 leading-tight truncate">
+            {headerMeta.title}
+          </h2>
+          <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight truncate mt-0.5 hidden sm:block">
+            {headerMeta.subtitle}
+          </p>
+        </div>
+      </div>
+
+      {/* Right: Global Save Indicator + Tìm trong truyện + Nhật ký AI + Thông báo + 3 Frameless Icons */}
+      <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
+        {renderSaveIndicator()}
+
+        {/* Tìm trong truyện (VS Code-style Search Sidebar toggle) */}
+        <button
+          type="button"
+          onClick={onToggleGlobalSearch}
+          disabled={!hasActiveVolume && !globalSearchOpen}
+          aria-pressed={globalSearchOpen}
+          title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
+          className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+            globalSearchOpen
+              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+              : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <Search className="w-4 h-4 shrink-0" />
+          <span className="hidden md:inline">Tìm trong truyện</span>
+        </button>
+
+        {/* Nhật ký AI (Right Overlay Side Drawer toggle) */}
+        <button
+          type="button"
+          onClick={onToggleAiLog}
+          aria-pressed={aiLogOpen}
+          title="Mở ngăn Nhật ký AI theo thời gian thực"
+          className={`relative !min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            aiLogOpen
+              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+              : runningJobs.length > 0
+                ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25'
+                : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+          }`}
+        >
+          {runningJobs.length > 0 ? (
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          ) : (
+            <Terminal className="w-4 h-4 shrink-0" />
+          )}
+          <span className="hidden md:inline">Nhật ký AI</span>
+          {runningJobs.length > 0 && (
+            <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold leading-none">
+              {runningJobs.length}
+            </span>
+          )}
+        </button>
+
+        {/* Trung tâm Thông báo */}
+        <NotificationPopover
+          notifications={notifications}
+          onMarkAllRead={onMarkAllNotificationsRead}
+          onMarkRead={onMarkNotificationRead}
+          onClearAll={onClearNotifications}
+        />
+
         <span
           aria-hidden="true"
-          className={`absolute top-1 right-1 w-2 h-2 rounded-full ring-2 ring-white dark:ring-zinc-950 ${
-            backendOnline ? 'bg-emerald-500' : 'bg-rose-500 animate-pulse'
-          }`}
+          className="hidden sm:inline-block h-4 w-px bg-slate-200 dark:bg-zinc-800 mx-0.5 shrink-0"
         />
-      </button>
-    </>
-  )
 
-  return (
-    <header className="min-h-14 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs px-3 sm:px-5 py-2 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2 z-20">
-      {/* Row 1 (Mobile) / Left group (Desktop) */}
-      <div className="flex items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
-          {/* Mobile Drawer Menu button (< 1024px) */}
-          <button
-            type="button"
-            onClick={onOpenMobileMenu}
-            aria-label="Mở trình đơn điều hướng"
-            className="lg:hidden inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
-          >
-            <Menu className="w-4 h-4" />
-          </button>
-
-          {/* Global Series Selector */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1 sm:flex-initial">
-            <BookOpen className="w-4 h-4 text-indigo-500 shrink-0 hidden sm:block" />
-            <label
-              htmlFor="global-series-select"
-              className="text-xs font-medium text-slate-500 dark:text-zinc-400 hidden md:inline shrink-0"
-            >
-              Truyện:
-            </label>
-            <select
-              id="global-series-select"
-              aria-label="Truyện đang làm việc"
-              value={selectedSeries?.id ?? ''}
-              onChange={(e) => {
-                const found = seriesList.find(
-                  (s) => s.id === Number(e.target.value),
-                )
-                onSelectSeries(found ?? null)
-              }}
-              disabled={seriesList.length === 0}
-              className="w-full sm:w-auto px-2.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 sm:max-w-[230px] truncate focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            >
-              {seriesList.length === 0 ? (
-                <option value="">Chưa có truyện</option>
-              ) : (
-                seriesList.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-
-          <span className="text-slate-300 dark:text-zinc-700 hidden lg:inline">
-            /
-          </span>
-
-          {/* Desktop Volume Selector inline */}
-          <div className="hidden lg:flex items-center gap-1.5 min-w-0">
-            <Layers className="w-4 h-4 text-slate-400 shrink-0" />
-            <label
-              htmlFor="global-volume-select-desktop"
-              className="text-xs font-medium text-slate-500 dark:text-zinc-400 shrink-0"
-            >
-              Tập:
-            </label>
-            <select
-              id="global-volume-select-desktop"
-              aria-label="Tập đang làm việc"
-              value={selectedVolume?.id ?? ''}
-              onChange={(e) => {
-                const found = volumes.find(
-                  (v) => v.id === Number(e.target.value),
-                )
-                onSelectVolume(found ?? null)
-              }}
-              disabled={volumes.length === 0}
-              className="px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-800 dark:text-zinc-100 max-w-[240px] truncate focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-            >
-              {volumes.length === 0 ? (
-                <option value="">Chưa có tập</option>
-              ) : (
-                volumes.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    #{v.volume_number} · {formatVolumeLabel(v)}
-                  </option>
-                ))
-              )}
-            </select>
-          </div>
-        </div>
-
-        {/* Mobile Right controls: Job indicator + Help + 2 compact icon buttons */}
-        <div className="flex lg:hidden items-center gap-1.5 shrink-0">
-          {renderJobIndicator()}
-          <button
-            type="button"
-            onClick={onOpenHelp}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 shrink-0 cursor-pointer"
-            title="Mở hướng dẫn thao tác cho màn hình hiện tại"
-          >
-            <HelpCircle className="w-3.5 h-3.5 text-indigo-500" />
-            <span className="hidden sm:inline">Hướng dẫn</span>
-          </button>
-          {compactUtilityIcons}
-        </div>
-      </div>
-
-      {/* Row 2 on Mobile/Tablet (< 1024px): Volume Selector + Badges */}
-      <div className="flex lg:hidden items-center justify-between gap-2 min-w-0">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <Layers className="w-4 h-4 text-slate-400 shrink-0" />
-          <select
-            id="global-volume-select-mobile"
-            aria-label="Tập đang làm việc"
-            value={selectedVolume?.id ?? ''}
-            onChange={(e) => {
-              const found = volumes.find((v) => v.id === Number(e.target.value))
-              onSelectVolume(found ?? null)
-            }}
-            disabled={volumes.length === 0}
-            className="w-full px-2.5 py-1.5 text-xs font-medium rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-800 dark:text-zinc-100 truncate focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-          >
-            {volumes.length === 0 ? (
-              <option value="">Chưa có tập</option>
-            ) : (
-              volumes.map((v) => (
-                <option key={v.id} value={v.id}>
-                  #{v.volume_number} · {formatVolumeLabel(v)}
-                </option>
-              ))
-            )}
-          </select>
-        </div>
-
-        {selectedSeries && (
-          <div className="flex items-center gap-1 shrink-0">
-            <span
-              className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border ${LANG_META[selectedSeries.source_lang].badgeClass}`}
-            >
-              {LANG_META[selectedSeries.source_lang].short}
-            </span>
-          </div>
-        )}
-      </div>
-
-      {/* Desktop Right metadata pills + Job indicator + Contextual Help + 2 compact icon buttons */}
-      <div className="hidden lg:flex items-center gap-2 shrink-0">
-        {selectedSeries && (
-          <div className="flex items-center gap-1.5">
-            <span
-              className={`inline-flex items-center px-2 py-0.5 text-[11px] font-semibold rounded-md border ${LANG_META[selectedSeries.source_lang].badgeClass}`}
-            >
-              {LANG_META[selectedSeries.source_lang].label}
-            </span>
-            <span
-              className={`inline-flex items-center px-2 py-0.5 text-[11px] font-medium rounded-md border ${MODE_META[selectedSeries.translation_mode].badgeClass}`}
-            >
-              {MODE_META[selectedSeries.translation_mode].label}
-            </span>
-          </div>
-        )}
-
-        {renderJobIndicator()}
+        {/* 3 Frameless Icon Buttons (no border, no square box, soft round hover only) */}
+        <button
+          type="button"
+          data-header-frameless-icon="help"
+          onClick={onOpenHelp}
+          title="Hướng dẫn nhanh theo màn hình hiện tại"
+          aria-label="Hướng dẫn nhanh"
+          className="!min-h-0 inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors shrink-0 cursor-pointer"
+        >
+          <HelpCircle className="w-[18px] h-[18px]" />
+        </button>
 
         <button
           type="button"
-          onClick={onOpenHelp}
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 transition-colors cursor-pointer"
-          title="Mở hướng dẫn thao tác cho màn hình hiện tại"
+          data-header-frameless-icon="theme"
+          onClick={onToggleTheme}
+          title={themeTooltip}
+          aria-label={themeTooltip}
+          className="!min-h-0 inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
         >
-          <HelpCircle className="w-3.5 h-3.5 text-indigo-500" />
-          <span>Hướng dẫn</span>
+          {isDark ? (
+            <Sun className="w-[18px] h-[18px] text-amber-400" />
+          ) : (
+            <Moon className="w-[18px] h-[18px] text-slate-600" />
+          )}
         </button>
 
-        {compactUtilityIcons}
+        <button
+          type="button"
+          data-header-frameless-icon="server"
+          title={serverTooltip}
+          aria-label={serverTooltip}
+          className="relative !min-h-0 inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 transition-colors shrink-0 cursor-default"
+        >
+          {backendOnline ? (
+            <Wifi className="w-[18px] h-[18px] text-emerald-500" />
+          ) : (
+            <WifiOff className="w-[18px] h-[18px] text-rose-500" />
+          )}
+          <span
+            aria-hidden="true"
+            className={`absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full ${
+              backendOnline ? 'bg-emerald-500' : 'bg-rose-500 animate-pulse'
+            }`}
+          />
+        </button>
       </div>
     </header>
   )

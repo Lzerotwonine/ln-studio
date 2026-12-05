@@ -650,6 +650,37 @@ export async function fetchActiveJobs(): Promise<
   return data
 }
 
+export async function fetchAiLogs(params?: {
+  category?: 'all' | import('../types').AiLogCategory
+  series_id?: number | null
+  volume_id?: number | null
+}): Promise<import('../types').AiLogsResponse> {
+  const query: Record<string, unknown> = {}
+  if (params?.category) query.category = params.category
+  if (params?.series_id) query.series_id = params.series_id
+  if (params?.volume_id) query.volume_id = params.volume_id
+  const { data } = await http.get<import('../types').AiLogsResponse>(
+    '/api/jobs/logs',
+    { params: query },
+  )
+  return data
+}
+
+export async function clearAiLogsApi(params?: {
+  category?: 'all' | import('../types').AiLogCategory
+  volume_id?: number | null
+}): Promise<{ ok: boolean; cleared: number }> {
+  const query: Record<string, unknown> = {}
+  if (params?.category) query.category = params.category
+  if (params?.volume_id) query.volume_id = params.volume_id
+  const { data } = await http.post<{ ok: boolean; cleared: number }>(
+    '/api/jobs/clear-logs',
+    undefined,
+    { params: query },
+  )
+  return data
+}
+
 export async function fetchJobDetail(
   jobId: string,
 ): Promise<import('../types').BackgroundJobItem> {
@@ -1035,13 +1066,34 @@ export async function saveChapterTranslation(
   return data
 }
 
+export async function searchVolumeChapters(
+  volumeId: number,
+  payload: {
+    query: string
+    scope: import('../types').SearchScope
+    use_regex: boolean
+    case_sensitive: boolean
+    whole_word: boolean
+    max_matches_per_chapter?: number
+  },
+): Promise<import('../types').VolumeSearchResponse> {
+  const { data } = await http.post<import('../types').VolumeSearchResponse>(
+    `/api/volumes/${volumeId}/search`,
+    payload,
+  )
+  return data
+}
+
 export async function findReplaceVolume(
   volumeId: number,
   payload: {
     find_text: string
     replace_text: string
+    scope?: import('../types').SearchScope
     use_regex: boolean
     case_sensitive: boolean
+    whole_word?: boolean
+    preserve_case?: boolean
     dry_run: boolean
   },
 ): Promise<FindReplaceResponse> {

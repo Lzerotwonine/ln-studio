@@ -415,25 +415,207 @@ def export_volume_epub(
 
 # ---------- 3. Volume-Wide Find & Replace (Literal + Regex) ----------
 
+def _compile_search_pattern(
+    query: str,
+    *,
+    use_regex: bool = False,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+) -> re.Pattern[str]:
+    if not query:
+        raise ValueError("Chuỗi cần tìm không được để trống.")
+    pattern_str = query if use_regex else re.escape(query)
+    if whole_word:
+        pattern_str = rf"(?<![\w])(?:{pattern_str})(?![\w])"
+    flags = 0 if case_sensitive else re.IGNORECASE
+    try:
+        return re.compile(pattern_str, flags | re.UNICODE)
+    except re.error as exc:
+        raise ValueError(f"Biểu thức Regex không hợp lệ: {exc}")
+
+
+def _apply_preserve_case_py(matched: str, replacement: str) -> str:
+    """Mirror frontend Vietnamese Preserve Case (anh -> hắn, Anh -> Hắn, ANH -> HẮN, Title Case)."""
+    if not matched or not replacement:
+        return replacement
+    upper_m = matched.upper()
+    lower_m = matched.lower()
+    if upper_m == lower_m:
+        return replacement
+    if matched == upper_m:
+        return replacement.upper()
+    if matched == lower_m:
+        return replacement.lower()
+    if len(matched) >= 1 and matched[0] == matched[0].upper() and matched[0] != matched[0].lower() and matched[1:] == matched[1:].lower():
+        return replacement[0].upper() + replacement[1:].lower()
+    words = [w for w in matched.split() if w]
+    if len(words) > 1 and all(w[0] == w[0].upper() for w in words):
+        parts = re.split(r"(\s+)", replacement)
+        return "".join(
+            (p[0].upper() + p[1:].lower()) if p.strip() else p for p in parts
+        )
+    return replacement
+
+
+def _build_line_starts(text: str) -> list[int]:
+    starts = [0]
+    idx = 0
+    while True:
+        pos = text.find("\n", idx)
+        if pos == -1:
+            break
+        starts.append(pos + 1)
+        idx = pos + 1
+    return starts
+
+
+def _find_line_index(line_starts: list[int], offset: int) -> int:
+    lo = 0
+    hi = len(line_starts) - 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if line_starts[mid] <= offset:
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return max(0, hi)
+
+
+def search_volume_chapters(
+    volume_id: int,
+    query: str,
+    *,
+    scope: str = "translated",
+    use_regex: bool = False,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    max_matches_per_chapter: int = 150,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Instant VS Code-style search across all chapters in a Volume (translated, raw, or both)."""
+    pattern = _compile_search_pattern(
+        query,
+        use_regex=use_regex,
+        case_sensitive=case_sensitive,
+        whole_word=whole_word,
+    )
+    sides: list[str] = (
+        ["translated", "raw"]
+        if scope == "both"
+        else ["raw"] if scope == "raw" else ["translated"]
+    )
+
+    chapters_out: list[dict[str, Any]] = []
+    total_matches = 0
+
+    with db_session(db_path) as conn:
+        if conn.execute("SELECT id FROM volumes WHERE id = ?", (volume_id,)).fetchone() is None:
+            raise LookupError("Không tìm thấy tập truyện.")
+
+        rows = conn.execute(
+            """
+            SELECT id, chapter_index, title, raw_text, translated_text
+            FROM chapters
+            WHERE volume_id = ?
+            ORDER BY chapter_index ASC
+            """,
+            (volume_id,),
+        ).fetchall()
+
+    for r in rows:
+        ch_matches: list[dict[str, Any]] = []
+        ch_total = 0
+        truncated = False
+
+        for side in sides:
+            raw_str = str(r["raw_text"] if side == "raw" else r["translated_text"] or "")
+            text = raw_str.replace("\r\n", "\n").replace("\r", "\n")
+            if not text:
+                continue
+            line_starts = _build_line_starts(text)
+            lines = text.split("\n")
+
+            for m in pattern.finditer(text):
+                if m.end() == m.start():
+                    continue
+                ch_total += 1
+                total_matches += 1
+                if len(ch_matches) >= max_matches_per_chapter:
+                    truncated = True
+                    continue
+                line_idx = _find_line_index(line_starts, m.start())
+                line_start = line_starts[line_idx]
+                line_text = lines[line_idx] if line_idx < len(lines) else ""
+                col_start = m.start() - line_start
+                col_end = min(len(line_text), m.end() - line_start)
+                ch_matches.append(
+                    {
+                        "side": side,
+                        "line_number": line_idx + 1,
+                        "col_start": col_start,
+                        "col_end": col_end,
+                        "match_start": m.start(),
+                        "match_end": m.end(),
+                        "line_text": line_text,
+                        "matched_text": m.group(0),
+                    }
+                )
+
+        if ch_total > 0:
+            chapters_out.append(
+                {
+                    "chapter_id": int(r["id"]),
+                    "chapter_index": int(r["chapter_index"]),
+                    "title": str(r["title"] or ""),
+                    "match_count": ch_total,
+                    "truncated": truncated,
+                    "matches": ch_matches,
+                }
+            )
+
+    return {
+        "volume_id": volume_id,
+        "query": query,
+        "scope": scope,
+        "total_matches": total_matches,
+        "chapters_matched": len(chapters_out),
+        "chapters": chapters_out,
+    }
+
+
 def find_replace_volume(
     volume_id: int,
     find_text: str,
     replace_text: str,
     *,
+    scope: str = "translated",
     use_regex: bool = False,
     case_sensitive: bool = True,
+    whole_word: bool = False,
+    preserve_case: bool = False,
     dry_run: bool = False,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Batch Find & Replace across all chapters' translated_text in a Volume (supports Regex & dry_run preview)."""
-    if not find_text:
-        raise ValueError("Chuỗi cần tìm không được để trống.")
+    """Batch Find & Replace across chapters in a Volume (supports scope, whole_word, preserve_case, Regex & dry_run)."""
+    pattern = _compile_search_pattern(
+        find_text,
+        use_regex=use_regex,
+        case_sensitive=case_sensitive,
+        whole_word=whole_word,
+    )
+    replace_translated = scope in ("translated", "both")
+    replace_raw = scope in ("raw", "both")
 
-    flags = 0 if case_sensitive else re.IGNORECASE
-    try:
-        pattern = re.compile(find_text if use_regex else re.escape(find_text), flags)
-    except re.error as exc:
-        raise ValueError(f"Biểu thức Regex không hợp lệ: {exc}")
+    def _replace_match(m: re.Match[str]) -> str:
+        matched = m.group(0)
+        if use_regex:
+            try:
+                resolved = m.expand(replace_text)
+            except re.error as exc:
+                raise ValueError(f"Chuỗi thay thế Regex không hợp lệ: {exc}")
+        else:
+            resolved = replace_text
+        return _apply_preserve_case_py(matched, resolved) if preserve_case else resolved
 
     affected_chapters: list[dict[str, Any]] = []
     total_matches = 0
@@ -454,48 +636,55 @@ def find_replace_volume(
 
         for r in rows:
             translated = str(r["translated_text"] or "")
-            if not translated:
-                continue
+            raw = str(r["raw_text"] or "")
+            new_translated = translated
+            new_raw = raw
+            count_tr = 0
+            count_raw = 0
+            snippet = ""
 
-            if use_regex:
-                try:
-                    new_text, count = pattern.subn(replace_text, translated)
-                except re.error as exc:
-                    raise ValueError(f"Chuỗi thay thế Regex không hợp lệ: {exc}")
-            else:
-                new_text, count = pattern.subn(lambda _m: replace_text, translated)
-
-            if count > 0:
-                total_matches += count
-                first_match = pattern.search(translated)
-                snippet = ""
-                if first_match:
-                    s_idx = max(0, first_match.start() - 35)
-                    e_idx = min(len(translated), first_match.end() + 35)
+            if replace_translated and translated:
+                first_m = pattern.search(translated)
+                new_translated, count_tr = pattern.subn(_replace_match, translated)
+                if count_tr > 0 and first_m:
+                    s_idx = max(0, first_m.start() - 35)
+                    e_idx = min(len(translated), first_m.end() + 35)
                     snippet = translated[s_idx:e_idx].replace("\n", " ")
 
+            if replace_raw and raw:
+                first_m = pattern.search(raw)
+                new_raw, count_raw = pattern.subn(_replace_match, raw)
+                if count_raw > 0 and first_m and not snippet:
+                    s_idx = max(0, first_m.start() - 35)
+                    e_idx = min(len(raw), first_m.end() + 35)
+                    snippet = raw[s_idx:e_idx].replace("\n", " ")
+
+            ch_count = count_tr + count_raw
+            if ch_count > 0:
+                total_matches += ch_count
                 affected_chapters.append(
                     {
                         "chapter_id": int(r["id"]),
                         "chapter_index": int(r["chapter_index"]),
                         "title": str(r["title"] or ""),
-                        "matches": count,
+                        "matches": ch_count,
                         "sample_snippet": snippet,
                     }
                 )
 
                 if not dry_run:
-                    src_ref = str(r["masked_raw_text"] or r["raw_text"] or "")
-                    ratio = round(len(new_text.strip()) / max(1, len(src_ref.strip())), 4)
+                    src_ref = str(r["masked_raw_text"] or new_raw or "")
+                    ratio = round(len(new_translated.strip()) / max(1, len(src_ref.strip())), 4)
                     conn.execute(
                         """
                         UPDATE chapters
-                        SET translated_text = ?,
+                        SET raw_text = ?,
+                            translated_text = ?,
                             char_ratio = ?,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE id = ?
                         """,
-                        (new_text, ratio, int(r["id"])),
+                        (new_raw, new_translated, ratio, int(r["id"])),
                     )
 
     return {

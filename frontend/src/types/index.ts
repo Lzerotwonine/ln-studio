@@ -1079,3 +1079,123 @@ export interface FixHanVietResponse {
   cjk_cleared_count: number
   used_slots: string[]
 }
+
+// ---------- Batch O: Unified Shell, Global Search, AI Logs & Notification Center ----------
+
+export type SearchScope = 'translated' | 'raw' | 'both'
+
+export interface VolumeSearchMatch {
+  side: 'translated' | 'raw'
+  line_number: number
+  col_start: number
+  col_end: number
+  match_start: number
+  match_end: number
+  line_text: string
+  matched_text: string
+}
+
+export interface VolumeSearchChapterGroup {
+  chapter_id: number
+  chapter_index: number
+  title: string
+  match_count: number
+  truncated: boolean
+  matches: VolumeSearchMatch[]
+}
+
+export interface VolumeSearchResponse {
+  volume_id: number
+  query: string
+  scope: SearchScope
+  total_matches: number
+  chapters_matched: number
+  chapters: VolumeSearchChapterGroup[]
+}
+
+export interface ProofreadJumpTarget {
+  chapterId: number
+  side: 'translated' | 'raw'
+  lineNumber: number
+  matchStart: number
+  matchEnd: number
+  token: number
+}
+
+export type AiLogCategory = 'translate' | 'glossary' | 'continuity'
+
+export interface AiLogEntry {
+  id: string
+  ts: string
+  epoch: number
+  category: AiLogCategory
+  level: 'info' | 'success' | 'warn' | 'error'
+  message: string
+  job_id: string | null
+  job_type: string | null
+  series_id: number | null
+  volume_id: number | null
+  chapter_index: number | null
+  slot: string | null
+}
+
+export interface AiLogsResponse {
+  logs: AiLogEntry[]
+  total: number
+}
+
+export interface GlobalSaveState {
+  status: 'idle' | 'saved' | 'saving' | 'dirty' | 'error'
+  label?: string
+  onSaveNow?: () => void
+}
+
+export interface AppNotification {
+  id: string
+  dedupeKey?: string
+  level: 'info' | 'success' | 'warning' | 'error'
+  title: string
+  message: string
+  createdAt: number
+  read: boolean
+  actionLabel?: string
+  onAction?: () => void
+}
+
+export const TAB_HEADER_META: Record<
+  NavSection,
+  { title: string; subtitle: string }
+> = {
+  dashboard: {
+    title: 'Quản lý truyện',
+    subtitle: 'Tổ chức bộ truyện, tập/quyển, nhập tệp sách gốc và theo dõi tiến độ dịch.',
+  },
+  chapters: {
+    title: 'Kho chương',
+    subtitle: 'Dán thêm chương mới, xem trước bản gốc, đổi tên, tách hoặc gộp chương.',
+  },
+  glossary: {
+    title: 'Thuật ngữ',
+    subtitle: 'Đếm từ theo từng tập, dịch AI hàng loạt, duyệt thuật ngữ và nhập/xuất TSV/CSV.',
+  },
+  characters: {
+    title: 'Nhân vật và Xưng hô',
+    subtitle: 'Phân tích từng chương, tổng hợp tập, theo dõi nhân vật mới và biến động quan hệ.',
+  },
+  translate: {
+    title: 'Dịch thuật',
+    subtitle: 'Chạy dịch hàng loạt qua API hoặc lấy gói Prompt dịch qua Web theo đúng ngữ cảnh.',
+  },
+  proofread: {
+    title: 'Hiệu đính',
+    subtitle: 'Đối chiếu song song Bản gốc và Bản dịch, biên tập chi tiết và xuất DOCX / EPUB.',
+  },
+  guide: {
+    title: 'Hướng dẫn',
+    subtitle: 'Tài liệu quy trình dịch, phím tắt biên tập và giải thích các chế độ trong LN-Studio.',
+  },
+  settings: {
+    title: 'Cài đặt',
+    subtitle: 'Quản lý khóa API, gán Model AI theo tác vụ, giao diện, Prompt mẫu và tài liệu tham chiếu.',
+  },
+}

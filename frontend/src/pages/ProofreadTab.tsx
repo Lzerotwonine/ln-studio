@@ -17,8 +17,6 @@ import {
   Italic,
   Link2,
   Quote,
-  Replace,
-  Save,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -37,7 +35,6 @@ import { createPortal } from 'react-dom'
 import { ActionMenu } from '../components/ActionMenu'
 import { MarkdownPreview } from '../components/MarkdownPreview'
 import { SafeReaderView } from '../components/SafeReaderView'
-import { TaskModelSelector } from '../components/TaskModelSelector'
 import {
   type AlignmentWidgetSpec,
   type EditorSelectionRange,
@@ -48,7 +45,6 @@ import {
   extractErrorMessage,
   fetchChapterProofread,
   fetchVolumeChapters,
-  findReplaceVolume,
   getVolumeDocxExportUrl,
   getVolumeEpubExportUrl,
   retranslateChapterSelection,
@@ -65,15 +61,17 @@ import {
   type ChangeCaseMode,
 } from '../lib/vietnameseCase'
 import type {
+  AppNotification,
   ChapterProofreadData,
   ChapterSummary,
-  FindReplaceResponse,
+  GlobalSaveState,
   GlossaryHighlightItem,
+  ProofreadJumpTarget,
   ProofreadReturnContext,
   Series,
   Volume,
 } from '../types'
-import { formatChapterDisplayTitle, formatVolumeLabel } from '../types'
+import { formatChapterDisplayTitle } from '../types'
 
 interface ProofreadTabProps {
   selectedSeries: Series | null
@@ -84,6 +82,16 @@ interface ProofreadTabProps {
   onOpenTermInGlossary?: (ctx: ProofreadReturnContext) => void
   restoreContext?: ProofreadReturnContext | null
   onRestoreConsumed?: () => void
+  modelOverride?: string
+  onSaveStateChange?: (state: GlobalSaveState) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
+  jumpTarget?: ProofreadJumpTarget | null
+  onJumpConsumed?: () => void
+  silentReloadToken?: number
 }
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
@@ -413,6 +421,11 @@ export function ProofreadTab({
   onOpenTermInGlossary,
   restoreContext = null,
   onRestoreConsumed,
+  modelOverride = '',
+  onSaveStateChange,
+  jumpTarget = null,
+  onJumpConsumed,
+  silentReloadToken = 0,
 }: ProofreadTabProps) {
   const [chapters, setChapters] = useState<ChapterSummary[]>([])
   const [activeChapterId, setActiveChapterId] = useState<number | null>(null)
@@ -512,7 +525,8 @@ export function ProofreadTab({
   const [draftText, setDraftText] = useState('')
   const [savedText, setSavedText] = useState('')
   const [saveState, setSaveState] = useState<SaveState>('saved')
-  const [retransModelOverride, setRetransModelOverride] = useState<string>('')
+  const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
+  const prevSilentReloadRef = useRef<number>(silentReloadToken)
 
   // In-chapter Search (Left: Bản gốc) — Aa / ab / .*
   const [rawSearchOpen, setRawSearchOpen] = useState(false)
@@ -575,15 +589,6 @@ export function ProofreadTab({
   const [retransLoading, setRetransLoading] = useState(false)
   const [retransResult, setRetransResult] = useState<string | null>(null)
   const [retransSlot, setRetransSlot] = useState<string | null>(null)
-
-  // Find & Replace Volume Modal state
-  const [frModalOpen, setFrModalOpen] = useState(false)
-  const [frFind, setFrFind] = useState('')
-  const [frReplace, setFrReplace] = useState('')
-  const [frRegex, setFrRegex] = useState(false)
-  const [frCaseSensitive, setFrCaseSensitive] = useState(true)
-  const [frBusy, setFrBusy] = useState(false)
-  const [frPreview, setFrPreview] = useState<FindReplaceResponse | null>(null)
 
   // Feedback
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -734,7 +739,6 @@ export function ProofreadTab({
     setTrAlignmentWidgets([])
     setRawTopPadPx(0)
     setTrTopPadPx(0)
-    setFrPreview(null)
     setErrorMsg(null)
 
     if (!volumeId) return
@@ -867,6 +871,34 @@ export function ProofreadTab({
 
     return () => window.clearTimeout(timer)
   }, [draftText, savedText, activeChapterId, commitSave])
+
+  // Sync save state to Global Save Indicator in TopHeader
+  const manualSaveNowRef = useRef<() => void>(() => {})
+  manualSaveNowRef.current = () => {
+    if (activeChapterId !== null && draftText !== savedText) {
+      void commitSave(activeChapterId, draftText)
+    }
+  }
+  useEffect(() => {
+    if (!onSaveStateChange) return
+    if (saveState === 'saving') {
+      onSaveStateChange({ status: 'saving', label: 'Đang lưu...' })
+    } else if (saveState === 'dirty') {
+      onSaveStateChange({
+        status: 'dirty',
+        label: 'Chưa lưu · Lưu ngay',
+        onSaveNow: () => manualSaveNowRef.current(),
+      })
+    } else if (saveState === 'error') {
+      onSaveStateChange({
+        status: 'error',
+        label: 'Lỗi lưu',
+        onSaveNow: () => manualSaveNowRef.current(),
+      })
+    } else {
+      onSaveStateChange({ status: 'saved', label: 'Đã lưu' })
+    }
+  }, [saveState, onSaveStateChange])
 
   // Keyboard Ctrl+S instant save
   useEffect(() => {
@@ -1675,6 +1707,101 @@ export function ProofreadTab({
     scheduleDomAlignmentVerify()
   }, [scheduleScrollPersist, scheduleDomAlignmentVerify])
 
+  // Silent reload when Global Search executes a volume-wide Replace
+  useEffect(() => {
+    if (silentReloadToken === prevSilentReloadRef.current) return
+    prevSilentReloadRef.current = silentReloadToken
+    if (activeChapterId !== null) {
+      pendingAnchorRef.current = captureViewportAnchor()
+      void loadChapterData(activeChapterId, { silent: true })
+    }
+  }, [silentReloadToken, activeChapterId, captureViewportAnchor, loadChapterData])
+
+  // Accept incoming jump target from GlobalSearchSidebar
+  useEffect(() => {
+    if (!jumpTarget) return
+    pendingJumpRef.current = jumpTarget
+    if (jumpTarget.side === 'raw') {
+      if (rawViewMode !== 'markdown') setRawViewMode('markdown')
+      if (layoutMode === 'translated') setLayoutMode('split')
+    } else {
+      if (viewMode !== 'edit') setViewMode('edit')
+      if (layoutMode === 'raw') setLayoutMode('split')
+    }
+    if (jumpTarget.chapterId !== activeChapterId) {
+      explicitChapterSwitchRef.current = true
+      setActiveChapterId(jumpTarget.chapterId)
+      if (volumeId !== null) {
+        onActiveChapterChange?.(volumeId, jumpTarget.chapterId)
+      }
+    }
+  }, [
+    jumpTarget,
+    activeChapterId,
+    layoutMode,
+    rawViewMode,
+    viewMode,
+    volumeId,
+    onActiveChapterChange,
+  ])
+
+  // Execute pending jump once target chapter is loaded
+  useEffect(() => {
+    const target = pendingJumpRef.current
+    if (!target || loadingChapter || !chapterData) return
+    if (chapterData.id !== target.chapterId) return
+
+    pendingJumpRef.current = null
+    onJumpConsumed?.()
+
+    const timer = window.setTimeout(() => {
+      if (target.side === 'raw') {
+        const scroller = unifiedScrollActive
+          ? sharedScrollRef.current
+          : rawScrollRef.current
+        const lineEl = (
+          rawContentRef.current ?? scroller
+        )?.querySelector<HTMLElement>(`[data-raw-line="${target.lineNumber}"]`)
+        if (scroller && lineEl) {
+          lockScrollDriver('programmatic', 80)
+          scrollChildIntoLocalContainer(scroller, lineEl)
+          scheduleDomAlignmentVerify()
+        }
+      } else {
+        const textLen = draftText.length
+        const from = Math.max(0, Math.min(target.matchStart, textLen))
+        const to = Math.max(from, Math.min(target.matchEnd, textLen))
+        if (viewMode === 'edit' && editorRef.current) {
+          editorRef.current.selectRange(from, to, { focus: true })
+          if (unifiedScrollActive && sharedScrollRef.current) {
+            window.requestAnimationFrame(() => {
+              const scroller = sharedScrollRef.current
+              const trLineEl = scroller?.querySelector<HTMLElement>(
+                `[data-tr-line="${target.lineNumber}"]`,
+              )
+              if (scroller && trLineEl) {
+                lockScrollDriver('programmatic', 80)
+                scrollChildIntoLocalContainer(scroller, trLineEl)
+              }
+              scheduleDomAlignmentVerify()
+            })
+          }
+        }
+      }
+    }, 90)
+
+    return () => window.clearTimeout(timer)
+  }, [
+    chapterData,
+    loadingChapter,
+    draftText,
+    unifiedScrollActive,
+    viewMode,
+    lockScrollDriver,
+    scheduleDomAlignmentVerify,
+    onJumpConsumed,
+  ])
+
   const handleRawPaneScroll = useCallback(() => {
     if (scrollSyncDriverRef.current === 'programmatic') return
     if (
@@ -1856,7 +1983,7 @@ export function ProofreadTab({
         source_side: selectionInfo.side,
         instruction: retransInstruction,
         temperature: 0.5,
-        model_override: retransModelOverride || null,
+        model_override: modelOverride || null,
       })
       setRetransResult(res.retranslated_text)
       setRetransSlot(res.used_slot)
@@ -1901,39 +2028,6 @@ export function ProofreadTab({
       notify('Đã chèn đoạn dịch mới vào vị trí con trỏ.')
     }
     setRetransModalOpen(false)
-  }
-
-  // Find & Replace across Volume
-  const handleFindReplace = async (dryRun: boolean) => {
-    if (!selectedVolume || !frFind) return
-    setFrBusy(true)
-    setErrorMsg(null)
-    try {
-      if (!dryRun && activeChapterId !== null && draftText !== savedText) {
-        await commitSave(activeChapterId, draftText)
-      }
-      const res = await findReplaceVolume(selectedVolume.id, {
-        find_text: frFind,
-        replace_text: frReplace,
-        use_regex: frRegex,
-        case_sensitive: frCaseSensitive,
-        dry_run: dryRun,
-      })
-      setFrPreview(res)
-      if (!dryRun) {
-        notify(
-          `Đã thay thế ${res.total_matches} vị trí trên ${res.chapters_affected} chương của ${formatVolumeLabel(selectedVolume)}.`,
-        )
-        if (activeChapterId !== null) {
-          pendingAnchorRef.current = captureViewportAnchor()
-          await loadChapterData(activeChapterId, { silent: true })
-        }
-      }
-    } catch (err) {
-      setErrorMsg(extractErrorMessage(err))
-    } finally {
-      setFrBusy(false)
-    }
   }
 
   const cancelHoverClose = useCallback(() => {
@@ -2012,24 +2106,30 @@ export function ProofreadTab({
         <div
           key={`raw-sp-${afterLine}-${idx}`}
           aria-hidden="true"
-          style={{
-            height: `${sp.height}px`,
-            margin: 0,
-            boxSizing: 'border-box',
-            backgroundImage:
-              'repeating-linear-gradient(-45deg, rgba(245, 158, 11, 0.05), rgba(245, 158, 11, 0.05) 6px, rgba(245, 158, 11, 0.12) 6px, rgba(245, 158, 11, 0.12) 12px)',
-          }}
-          className="ml-9 rounded-md border border-dashed border-amber-400/60 dark:border-amber-500/40 flex items-center justify-center text-[11px] italic font-sans text-amber-800/75 dark:text-amber-300/75 select-none pointer-events-none"
+          style={{ height: `${sp.height}px`, margin: 0, boxSizing: 'border-box' }}
+          className="flex items-stretch select-none pointer-events-none"
         >
-          {sp.label || 'Bản dịch tách thêm đoạn'}
+          <span className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800" />
+          <div
+            style={{
+              backgroundImage:
+                'repeating-linear-gradient(-45deg, rgba(245, 158, 11, 0.05), rgba(245, 158, 11, 0.05) 6px, rgba(245, 158, 11, 0.12) 6px, rgba(245, 158, 11, 0.12) 12px)',
+            }}
+            className="flex-1 min-w-0 rounded-md border border-dashed border-amber-400/60 dark:border-amber-500/40 flex items-center justify-center text-[11px] italic font-sans text-amber-800/75 dark:text-amber-300/75"
+          >
+            {sp.label || 'Bản dịch tách thêm đoạn'}
+          </div>
         </div>
       ) : (
         <div
           key={`raw-sp-${afterLine}-${idx}`}
           aria-hidden="true"
           style={{ height: `${sp.height}px`, margin: 0, padding: 0 }}
-          className="select-none pointer-events-none"
-        />
+          className="flex items-stretch select-none pointer-events-none"
+        >
+          <span className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800" />
+          <div className="flex-1 min-w-0" />
+        </div>
       ),
     )
   }
@@ -2108,8 +2208,14 @@ export function ProofreadTab({
               <React.Fragment key={lineObj.lineNumber}>
                 <div
                   data-raw-line={lineObj.lineNumber}
-                  className="h-[1.75em]"
-                />
+                  className="flex items-stretch h-[1.75em]"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 select-none"
+                  />
+                  <div className="flex-1 min-w-0" />
+                </div>
                 {renderRawSpacerNodes(lineObj.lineNumber)}
               </React.Fragment>
             )
@@ -2121,11 +2227,11 @@ export function ProofreadTab({
                 data-raw-line={lineObj.lineNumber}
                 data-raw-para-idx={lineObj.paraIdx ?? undefined}
                 title={diffInfo?.reason}
-                className="flex items-start"
+                className="flex items-stretch"
               >
                 <span
                   aria-hidden="true"
-                  className="w-9 shrink-0 pr-2 text-right font-mono text-[11px] leading-[1.75] text-slate-400/85 dark:text-zinc-500/85 select-none"
+                  className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 text-right font-mono text-[12px] leading-[1.75] text-slate-400 dark:text-zinc-500 select-none"
                 >
                   {lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : ''}
                 </span>
@@ -2817,259 +2923,213 @@ export function ProofreadTab({
   ) : null
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
-      {/* Top Toolbar: Row 1 (Title & Chapter Nav) + Row 2 (Single left-aligned row with both control groups) */}
-      <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 space-y-1.5">
-        {/* Row 1: Title + Volume badge + Chapter Switcher */}
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
-            Hiệu đính
-          </span>
-          <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium whitespace-nowrap shrink-0">
-            {formatVolumeLabel(selectedVolume)}
-          </span>
-
-          {chapters.length > 0 && (
-            <div className="inline-flex items-center gap-1 ml-0.5 shrink-0">
-              <button
-                type="button"
-                disabled={activeIndexInList <= 0}
-                onClick={() =>
-                  void handleSwitchChapter(chapters[activeIndexInList - 1].id)
-                }
-                title="Chương trước"
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <ChevronLeft className="w-3.5 h-3.5" />
-              </button>
-
-              <select
-                aria-label="Chọn chương"
-                value={activeChapterId ?? ''}
-                onChange={(e) =>
-                  void handleSwitchChapter(Number(e.target.value))
-                }
-                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[260px] sm:max-w-[340px]"
-              >
-                {chapters.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
-                  </option>
-                ))}
-              </select>
-
-              <button
-                type="button"
-                disabled={
-                  activeIndexInList < 0 ||
-                  activeIndexInList >= chapters.length - 1
-                }
-                onClick={() =>
-                  void handleSwitchChapter(chapters[activeIndexInList + 1].id)
-                }
-                title="Chương sau"
-                className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <ChevronRight className="w-3.5 h-3.5" />
-              </button>
-            </div>
-          )}
-        </div>
-
-        {/* Row 2: Single left-aligned toolbar row containing both View/Diff group and Actions/Export group */}
+    <div className="h-full min-h-0 flex flex-col overflow-hidden">
+      {/* Compact 1-Row Toolbar: Left (Chapter Nav + Layout + Sync + Diff) | Right (Retranslate + Export) */}
+      <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 space-y-1.5">
         <div
           data-proofread-toolbar-row="1"
-          className="flex flex-wrap lg:flex-nowrap items-center justify-start gap-1.5 text-xs"
+          className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 text-xs"
         >
-          {/* Group 1: Layout Switcher + Independent Đồng bộ cuộn toggle + Diff Counter */}
-          <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => setLayoutMode('split')}
-              title="Chế độ xem song song Bản gốc và Bản dịch"
-              className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                layoutMode === 'split'
-                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                  : 'text-slate-600 dark:text-zinc-400'
-              }`}
-            >
-              <Columns2 className="w-3.5 h-3.5" />
-              Song song
-            </button>
-            <button
-              type="button"
-              onClick={() => setLayoutMode('raw')}
-              className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                layoutMode === 'raw'
-                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                  : 'text-slate-600 dark:text-zinc-400'
-              }`}
-            >
-              Bản gốc
-            </button>
-            <button
-              type="button"
-              onClick={() => setLayoutMode('translated')}
-              className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                layoutMode === 'translated'
-                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                  : 'text-slate-600 dark:text-zinc-400'
-              }`}
-            >
-              Bản dịch
-            </button>
-          </div>
-
-          {layoutMode === 'split' && (
-            <button
-              type="button"
-              onClick={handleToggleSyncScroll}
-              aria-pressed={syncScroll}
-              title={
-                syncScroll
-                  ? 'Đang bật Đồng bộ cuộn và Đối chiếu thẳng hàng từng đoạn (bấm để tắt và cuộn 2 khung độc lập)'
-                  : 'Đang tắt Đồng bộ cuộn — hai khung cuộn độc lập (bấm để bật đối chiếu thẳng hàng và cuộn cứng)'
-              }
-              className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
-                syncScroll
-                  ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
-                  : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
-              }`}
-            >
-              {syncScroll ? (
-                <Link2 className="w-3.5 h-3.5" />
-              ) : (
-                <Unlink2 className="w-3.5 h-3.5" />
-              )}
-              <span>Đồng bộ cuộn</span>
-            </button>
-          )}
-
-          {layoutMode === 'split' && chapterData && (
-            <div className="hidden md:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px] shrink-0">
-              <button
-                type="button"
-                onClick={() => setShowDiffMarkers((v) => !v)}
-                aria-pressed={showDiffMarkers}
-                title={
-                  showDiffMarkers
-                    ? 'Đang hiện vạch màu đối chiếu lệch đoạn (bấm để ẩn)'
-                    : 'Đang ẩn vạch màu đối chiếu lệch đoạn (bấm để hiện)'
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  showDiffMarkers
-                    ? diffAnalysis.warningCount > 0
-                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                      : 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                    : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                }`}
-              >
-                {diffAnalysis.warningCount > 0 && (
-                  <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                )}
-                <span>
-                  Gốc: <strong>{diffAnalysis.rawCount}</strong> · Dịch:{' '}
-                  <strong>{diffAnalysis.trCount}</strong>
-                  {diffAnalysis.warningCount > 0 && (
-                    <>
-                      {' '}
-                      ·{' '}
-                      <strong className="text-amber-700 dark:text-amber-300">
-                        {diffAnalysis.warningCount} cảnh báo
-                      </strong>
-                    </>
-                  )}
-                </span>
-              </button>
-              {diffAnalysis.warningCount > 0 && (
+          {/* Left Group */}
+          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 min-w-0">
+            {chapters.length > 0 && (
+              <div className="inline-flex items-center gap-1 shrink-0">
                 <button
                   type="button"
-                  onClick={handleJumpToNextDiffIssue}
-                  title="Nhảy tới điểm lệch tiếp theo"
-                  aria-label="Nhảy tới điểm lệch tiếp theo"
-                  className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
+                  disabled={activeIndexInList <= 0}
+                  onClick={() =>
+                    void handleSwitchChapter(chapters[activeIndexInList - 1].id)
+                  }
+                  title="Chương trước"
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                 >
-                  <ChevronDown className="w-3.5 h-3.5" />
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-              )}
+
+                <select
+                  aria-label="Chọn chương"
+                  value={activeChapterId ?? ''}
+                  onChange={(e) =>
+                    void handleSwitchChapter(Number(e.target.value))
+                  }
+                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[180px] xl:max-w-[230px] truncate"
+                >
+                  {chapters.map((ch) => (
+                    <option key={ch.id} value={ch.id}>
+                      {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  disabled={
+                    activeIndexInList < 0 ||
+                    activeIndexInList >= chapters.length - 1
+                  }
+                  onClick={() =>
+                    void handleSwitchChapter(chapters[activeIndexInList + 1].id)
+                  }
+                  title="Chương sau"
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLayoutMode('split')}
+                title="Chế độ xem song song Bản gốc và Bản dịch"
+                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'split'
+                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                <Columns2 className="w-3.5 h-3.5" />
+                Song song
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('raw')}
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'raw'
+                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                Bản gốc
+              </button>
+              <button
+                type="button"
+                onClick={() => setLayoutMode('translated')}
+                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'translated'
+                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                Bản dịch
+              </button>
             </div>
-          )}
 
-          <span
-            aria-hidden="true"
-            className="hidden lg:inline-block h-4 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5 shrink-0"
-          />
+            {layoutMode === 'split' && (
+              <button
+                type="button"
+                onClick={handleToggleSyncScroll}
+                aria-pressed={syncScroll}
+                title={
+                  syncScroll
+                    ? 'Đang bật Đồng bộ cuộn và Đối chiếu thẳng hàng từng đoạn (bấm để tắt và cuộn 2 khung độc lập)'
+                    : 'Đang tắt Đồng bộ cuộn — hai khung cuộn độc lập (bấm để bật đối chiếu thẳng hàng và cuộn cứng)'
+                }
+                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                  syncScroll
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
+                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {syncScroll ? (
+                  <Link2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Unlink2 className="w-3.5 h-3.5" />
+                )}
+                <span>Đồng bộ cuộn</span>
+              </button>
+            )}
 
-          {/* Group 2: Save Badge + Retranslate Selection + Volume Find & Replace + Export */}
-          <span
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 ${
-              saveState === 'saved'
-                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                : saveState === 'saving'
-                  ? 'bg-sky-100 text-sky-700 dark:bg-sky-500/15 dark:text-sky-300'
-                  : saveState === 'dirty'
-                    ? 'bg-amber-100 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
-                    : 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
-            }`}
-          >
-            <Save className="w-3 h-3" />
-            {saveState === 'saved'
-              ? 'Đã lưu'
-              : saveState === 'saving'
-                ? 'Đang lưu...'
-                : saveState === 'dirty'
-                  ? 'Tự lưu sau 1,5s...'
-                  : 'Lỗi lưu'}
-          </span>
+            {layoutMode === 'split' && chapterData && (
+              <div className="hidden md:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px] shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowDiffMarkers((v) => !v)}
+                  aria-pressed={showDiffMarkers}
+                  title={
+                    showDiffMarkers
+                      ? 'Đang hiện vạch màu đối chiếu lệch đoạn (bấm để ẩn)'
+                      : 'Đang ẩn vạch màu đối chiếu lệch đoạn (bấm để hiện)'
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    showDiffMarkers
+                      ? diffAnalysis.warningCount > 0
+                        ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                        : 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  {diffAnalysis.warningCount > 0 && (
+                    <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                  )}
+                  <span>
+                    Gốc: <strong>{diffAnalysis.rawCount}</strong> · Dịch:{' '}
+                    <strong>{diffAnalysis.trCount}</strong>
+                    {diffAnalysis.warningCount > 0 && (
+                      <>
+                        {' '}
+                        ·{' '}
+                        <strong className="text-amber-700 dark:text-amber-300">
+                          {diffAnalysis.warningCount} cảnh báo
+                        </strong>
+                      </>
+                    )}
+                  </span>
+                </button>
+                {diffAnalysis.warningCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleJumpToNextDiffIssue}
+                    title="Nhảy tới điểm lệch tiếp theo"
+                    aria-label="Nhảy tới điểm lệch tiếp theo"
+                    className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
+                  >
+                    <ChevronDown className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
 
-          <button
-            type="button"
-            disabled={!activeChapterId}
-            onClick={openRetranslateModal}
-            title="Dịch lại đoạn đang bôi đen"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0 ${
-              selectionInfo
-                ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
-                : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5" />
-            Dịch lại đoạn chọn
-          </button>
+          {/* Right Group: Retranslate Selection + Export */}
+          <div className="flex items-center gap-1.5 ml-auto shrink-0">
+            <button
+              type="button"
+              disabled={!activeChapterId}
+              onClick={openRetranslateModal}
+              title="Dịch lại đoạn đang bôi đen"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0 ${
+                selectionInfo
+                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                  : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              Dịch lại đoạn chọn
+            </button>
 
-          <button
-            type="button"
-            disabled={chapters.length === 0}
-            onClick={() => {
-              setFrPreview(null)
-              setFrModalOpen(true)
-            }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
-          >
-            <Replace className="w-3.5 h-3.5 text-indigo-500" />
-            Tìm và thay thế toàn tập
-          </button>
-
-          <div className="shrink-0">
-            <ActionMenu
-              label="Xuất bản"
-              icon={<Download className="w-3.5 h-3.5" />}
-              items={[
-                {
-                  label: 'Xuất Docx',
-                  icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
-                  href: getVolumeDocxExportUrl(
-                    selectedVolume.id,
-                    'Times New Roman',
-                  ),
-                },
-                {
-                  label: 'Xuất Epub',
-                  icon: <Download className="w-3.5 h-3.5 text-emerald-600" />,
-                  href: getVolumeEpubExportUrl(selectedVolume.id),
-                },
-              ]}
-            />
+            <div className="shrink-0">
+              <ActionMenu
+                label="Xuất bản"
+                icon={<Download className="w-3.5 h-3.5" />}
+                items={[
+                  {
+                    label: 'Xuất Docx',
+                    icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
+                    href: getVolumeDocxExportUrl(
+                      selectedVolume.id,
+                      'Times New Roman',
+                    ),
+                  },
+                  {
+                    label: 'Xuất Epub',
+                    icon: <Download className="w-3.5 h-3.5 text-emerald-600" />,
+                    href: getVolumeEpubExportUrl(selectedVolume.id),
+                  },
+                ]}
+              />
+            </div>
           </div>
         </div>
 
@@ -3101,17 +3161,21 @@ export function ProofreadTab({
         </div>
       ) : unifiedScrollActive ? (
         /* UNIFIED SINGLE-SCROLL DIFF ARCHITECTURE (Split + Đồng bộ cuộn ON + Markdown + Edit) */
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-          {/* Fixed 2-column sub-headers */}
-          <div className="shrink-0 grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-zinc-800">
-            {rawHeaderBar}
-            {trHeaderBar}
+        <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30">
+          {/* Fixed 2-column rounded card headers */}
+          <div className="shrink-0 grid grid-cols-1 lg:grid-cols-2 gap-3 lg:pr-[10px]">
+            <div className="rounded-t-2xl border border-b-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+              {rawHeaderBar}
+            </div>
+            <div className="rounded-t-2xl border border-b-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+              {trHeaderBar}
+            </div>
           </div>
 
           {/* Relative wrapper keeps floating Find/Replace boxes pinned while sharedScrollRef scrolls */}
           <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
             {(rawSearchOpen || trSearchOpen) && (
-              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 grid grid-cols-1 lg:grid-cols-2">
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 grid grid-cols-1 lg:grid-cols-2 gap-3 lg:pr-[10px]">
                 <div className="relative">{rawSearchOverlay}</div>
                 <div className="relative">{trSearchOverlay}</div>
               </div>
@@ -3123,9 +3187,9 @@ export function ProofreadTab({
               onScroll={handleSharedPaneScroll}
               className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
             >
-              <div className="grid grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-zinc-800 items-start min-h-full">
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch min-h-full">
                 {/* LEFT COLUMN: BẢN GỐC */}
-                <section className="min-w-0 min-h-full bg-slate-50/70 dark:bg-zinc-950/70">
+                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 shadow-xs overflow-hidden">
                   {rawTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -3143,7 +3207,7 @@ export function ProofreadTab({
                       style={{
                         fontSize: `${fontSize}px`,
                         lineHeight: 1.75,
-                        padding: '20px 20px 20px 4px',
+                        padding: '16px 18px 16px 4px',
                         fontFamily: 'var(--app-font-family)',
                       }}
                       className="text-slate-800 dark:text-zinc-200 select-text"
@@ -3154,7 +3218,7 @@ export function ProofreadTab({
                 </section>
 
                 {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT */}
-                <section className="min-w-0 min-h-full bg-white dark:bg-zinc-900">
+                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-hidden">
                   {trTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -3192,15 +3256,15 @@ export function ProofreadTab({
       ) : (
         /* INDEPENDENT-PANE ARCHITECTURE (Sync OFF, Single-pane, Reader or Preview mode) */
         <div
-          className={`flex-1 min-h-0 grid ${
+          className={`flex-1 min-h-0 p-3 grid gap-3 overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30 ${
             layoutMode === 'split'
-              ? 'grid-cols-1 lg:grid-cols-2 divide-y lg:divide-y-0 lg:divide-x'
+              ? 'grid-cols-1 lg:grid-cols-2'
               : 'grid-cols-1'
-          } divide-slate-200 dark:divide-zinc-800`}
+          }`}
         >
           {/* LEFT COLUMN: BẢN GỐC */}
           {showRawPane && (
-            <section className="flex flex-col min-h-0 bg-slate-50/70 dark:bg-zinc-950/70">
+            <section className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 overflow-hidden shadow-xs">
               {rawHeaderBar}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -3248,7 +3312,7 @@ export function ProofreadTab({
                       style={{
                         fontSize: `${fontSize}px`,
                         lineHeight: 1.75,
-                        padding: '20px 20px 20px 4px',
+                        padding: '16px 18px 16px 4px',
                         fontFamily: 'var(--app-font-family)',
                       }}
                       className="text-slate-800 dark:text-zinc-200 select-text"
@@ -3263,7 +3327,7 @@ export function ProofreadTab({
 
           {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT */}
           {showTranslatedPane && (
-            <section className="flex flex-col min-h-0 bg-white dark:bg-zinc-900">
+            <section className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
               {trHeaderBar}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -3393,138 +3457,6 @@ export function ProofreadTab({
           document.body,
         )}
 
-      {/* Find & Replace Volume Modal */}
-      {frModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Replace className="w-5 h-5 text-indigo-500" />
-                <div>
-                  <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
-                    Tìm & Thay thế — {formatVolumeLabel(selectedVolume)}
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Áp dụng trên toàn bộ bản dịch của tập, hỗ trợ biểu thức
-                    chính quy (Regex).
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFrModalOpen(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="p-6 overflow-y-auto space-y-4 text-sm">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Tìm chuỗi / Regex *
-                  </label>
-                  <input
-                    type="text"
-                    value={frFind}
-                    onChange={(e) => setFrFind(e.target.value)}
-                    placeholder="Nhập từ hoặc mẫu cần tìm..."
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Thay thế bằng
-                  </label>
-                  <input
-                    type="text"
-                    value={frReplace}
-                    onChange={(e) => setFrReplace(e.target.value)}
-                    placeholder="Nhập nội dung thay thế..."
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-4 text-xs">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={frRegex}
-                    onChange={(e) => setFrRegex(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Dùng Regex (biểu thức chính quy)</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={frCaseSensitive}
-                    onChange={(e) => setFrCaseSensitive(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Phân biệt chữ HOA / thường</span>
-                </label>
-              </div>
-
-              {frPreview && (
-                <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50 dark:bg-zinc-950/60 p-4 space-y-2 text-xs">
-                  <div className="font-semibold text-slate-800 dark:text-zinc-200">
-                    {frPreview.dry_run ? 'Kết quả xem trước:' : 'Đã áp dụng:'}{' '}
-                    <span className="text-indigo-600 dark:text-indigo-400">
-                      {frPreview.total_matches} vị trí
-                    </span>{' '}
-                    trên {frPreview.chapters_affected} chương.
-                  </div>
-                  {frPreview.affected_chapters.length > 0 && (
-                    <div className="max-h-40 overflow-y-auto divide-y divide-slate-200 dark:divide-zinc-800">
-                      {frPreview.affected_chapters.map((item) => (
-                        <div key={item.chapter_id} className="py-1.5 space-y-0.5">
-                          <div className="font-medium text-slate-700 dark:text-zinc-300">
-                            Chương {item.chapter_index}: {item.title} (
-                            <strong>{item.matches}</strong> khớp)
-                          </div>
-                          <div className="text-slate-500 dark:text-zinc-400 truncate">
-                            ...{item.sample_snippet}...
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setFrModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-              >
-                Đóng
-              </button>
-              <button
-                type="button"
-                disabled={frBusy || !frFind}
-                onClick={() => void handleFindReplace(true)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
-              >
-                Xem trước
-              </button>
-              <button
-                type="button"
-                disabled={frBusy || !frFind}
-                onClick={() => void handleFindReplace(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
-              >
-                {frBusy ? 'Đang xử lý...' : 'Thay thế toàn tập'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Retranslate Selection Modal */}
       {retransModalOpen && selectionInfo && (
         <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
@@ -3560,17 +3492,9 @@ export function ProofreadTab({
               </div>
 
               <div>
-                <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                  <label className="block font-medium text-slate-600 dark:text-zinc-400">
-                    Ghi chú cho AI (tùy chọn)
-                  </label>
-                  <TaskModelSelector
-                    taskKey="proofread_retranslate"
-                    value={retransModelOverride}
-                    onChange={setRetransModelOverride}
-                    compact
-                  />
-                </div>
+                <label className="block font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  Ghi chú cho AI (tùy chọn)
+                </label>
                 <input
                   type="text"
                   value={retransInstruction}

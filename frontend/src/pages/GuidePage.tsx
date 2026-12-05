@@ -89,7 +89,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
     summary:
-      'Biên tập Song song cuộn đồng bộ có vạch màu đối chiếu trực tiếp, đổi kiểu chữ, tìm và thay thế toàn tập và xuất Docx / Epub.',
+      'Biên tập 2 khung bo tròn với Đồng bộ cuộn thẳng hàng cứng, Tìm trong truyện kiểu VS Code (Ctrl+Shift+F), đổi kiểu chữ và xuất Docx / Epub.',
   },
 ]
 

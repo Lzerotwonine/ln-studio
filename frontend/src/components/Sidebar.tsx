@@ -5,17 +5,28 @@ import {
   FileStack,
   HelpCircle,
   Languages,
+  Layers,
   Settings,
   Users,
   X,
 } from 'lucide-react'
-import type { NavSection } from '../types'
+import type { NavSection, Series, TaskModelKey, Volume } from '../types'
+import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
+import { TaskModelSelector } from './TaskModelSelector'
 
 interface SidebarProps {
   activeSection: NavSection
   onSelectSection: (section: NavSection) => void
   mobileOpen: boolean
   onCloseMobile: () => void
+  seriesList: Series[]
+  volumes: Volume[]
+  selectedSeries: Series | null
+  selectedVolume: Volume | null
+  onSelectSeries: (series: Series | null) => void
+  onSelectVolume: (volume: Volume | null) => void
+  modelOverrides: Partial<Record<TaskModelKey, string>>
+  onChangeModelOverride: (taskKey: TaskModelKey, modelId: string) => void
 }
 
 const PRIMARY_NAV_ITEMS: Array<{
@@ -40,16 +51,33 @@ const BOTTOM_NAV_ITEMS: Array<{
   { id: 'settings', label: 'Cài đặt', icon: Settings },
 ]
 
+const SECTION_AI_TASK_KEY: Partial<Record<NavSection, TaskModelKey>> = {
+  glossary: 'glossary_translate',
+  characters: 'continuity_map',
+  translate: 'translate_main',
+  proofread: 'proofread_retranslate',
+}
+
 export function Sidebar({
   activeSection,
   onSelectSection,
   mobileOpen,
   onCloseMobile,
+  seriesList,
+  volumes,
+  selectedSeries,
+  selectedVolume,
+  onSelectSeries,
+  onSelectVolume,
+  modelOverrides,
+  onChangeModelOverride,
 }: SidebarProps) {
   const handleSelect = (id: NavSection) => {
     onSelectSection(id)
     onCloseMobile()
   }
+
+  const activeTaskKey = SECTION_AI_TASK_KEY[activeSection] ?? null
 
   const renderNavButton = (item: {
     id: NavSection
@@ -63,7 +91,7 @@ export function Sidebar({
         key={item.id}
         type="button"
         onClick={() => handleSelect(item.id)}
-        className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
+        className={`w-full flex items-center gap-3 px-3.5 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
           active
             ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-semibold'
             : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-100'
@@ -82,11 +110,14 @@ export function Sidebar({
   }
 
   const content = (
-    <aside className="w-64 shrink-0 h-full border-r border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 flex flex-col justify-between select-none">
-      <div>
+    <aside
+      data-app-sidebar="1"
+      className="w-64 shrink-0 h-full border-r border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 flex flex-col justify-between overflow-hidden select-none"
+    >
+      <div className="min-h-0 flex-1 flex flex-col overflow-hidden">
         {/* Brand */}
-        <div className="h-14 px-5 flex items-center justify-between gap-3 border-b border-slate-200 dark:border-zinc-800">
-          <div className="flex items-center gap-3 min-w-0">
+        <div className="h-14 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
               LN
             </div>
@@ -104,25 +135,135 @@ export function Sidebar({
             type="button"
             onClick={onCloseMobile}
             aria-label="Đóng thanh điều hướng"
-            className="lg:hidden p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+            className="lg:hidden !min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Series & Volume Context Switcher + Language/Mode badges (above Quản lý truyện) */}
+        <div
+          data-sidebar-context="1"
+          className="shrink-0 px-3 py-3 border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/40 space-y-2"
+        >
+          {/* Series Select */}
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 min-w-0"
+            title={selectedSeries?.title || 'Chưa có truyện'}
+          >
+            <BookOpen className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+            <select
+              id="global-series-select"
+              aria-label="Truyện đang làm việc"
+              value={selectedSeries?.id ?? ''}
+              onChange={(e) => {
+                const found = seriesList.find(
+                  (s) => s.id === Number(e.target.value),
+                )
+                onSelectSeries(found ?? null)
+              }}
+              disabled={seriesList.length === 0}
+              className="flex-1 min-w-0 w-full !min-h-0 bg-transparent text-xs font-semibold text-slate-900 dark:text-zinc-100 truncate focus:outline-none cursor-pointer"
+            >
+              {seriesList.length === 0 ? (
+                <option value="">Chưa có truyện</option>
+              ) : (
+                seriesList.map((s) => (
+                  <option
+                    key={s.id}
+                    value={s.id}
+                    className="bg-white dark:bg-zinc-900"
+                  >
+                    {s.title}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          {/* Volume Select */}
+          <div
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 min-w-0"
+            title={
+              selectedVolume
+                ? `#${selectedVolume.volume_number} · ${formatVolumeLabel(selectedVolume)}`
+                : 'Chưa có tập'
+            }
+          >
+            <Layers className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+            <select
+              id="global-volume-select"
+              aria-label="Tập đang làm việc"
+              value={selectedVolume?.id ?? ''}
+              onChange={(e) => {
+                const found = volumes.find(
+                  (v) => v.id === Number(e.target.value),
+                )
+                onSelectVolume(found ?? null)
+              }}
+              disabled={volumes.length === 0}
+              className="flex-1 min-w-0 w-full !min-h-0 bg-transparent text-xs font-medium text-slate-800 dark:text-zinc-200 truncate focus:outline-none cursor-pointer"
+            >
+              {volumes.length === 0 ? (
+                <option value="">Chưa có tập</option>
+              ) : (
+                volumes.map((v) => (
+                  <option
+                    key={v.id}
+                    value={v.id}
+                    className="bg-white dark:bg-zinc-900"
+                  >
+                    #{v.volume_number} · {formatVolumeLabel(v)}
+                  </option>
+                ))
+              )}
+            </select>
+          </div>
+
+          {/* Compact Language + Translation Mode badges */}
+          {selectedSeries && (
+            <div className="flex items-center gap-1.5 min-w-0 pt-0.5">
+              <span
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold shrink-0 ${LANG_META[selectedSeries.source_lang].badgeClass}`}
+                title={`Ngôn ngữ gốc: ${LANG_META[selectedSeries.source_lang].label}`}
+              >
+                {LANG_META[selectedSeries.source_lang].label}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold truncate min-w-0 ${MODE_META[selectedSeries.translation_mode].badgeClass}`}
+                title={`Chế độ dịch: ${MODE_META[selectedSeries.translation_mode].label}`}
+              >
+                {MODE_META[selectedSeries.translation_mode].label}
+              </span>
+            </div>
+          )}
+        </div>
+
         {/* Top Working Group: 6 items */}
-        <nav className="px-3 py-4 space-y-1" aria-label="Điều hướng chính">
+        <nav
+          className="flex-1 min-h-0 overflow-y-auto px-3 py-3 space-y-1"
+          aria-label="Điều hướng chính"
+        >
           {PRIMARY_NAV_ITEMS.map(renderNavButton)}
         </nav>
       </div>
 
-      {/* Bottom Pinned Group: Hướng dẫn immediately above Cài đặt */}
-      <nav
-        className="px-3 py-3 border-t border-slate-200 dark:border-zinc-800 space-y-1"
-        aria-label="Hỗ trợ và cài đặt"
-      >
-        {BOTTOM_NAV_ITEMS.map(renderNavButton)}
-      </nav>
+      {/* Bottom Pinned Group: Quick Model Selector (AI tabs only) -> Hướng dẫn -> Cài đặt */}
+      <div className="shrink-0 px-3 py-3 border-t border-slate-200 dark:border-zinc-800 space-y-1.5">
+        {activeTaskKey && (
+          <div data-sidebar-model-selector="1" className="pb-1">
+            <TaskModelSelector
+              taskKey={activeTaskKey}
+              variant="sidebar"
+              value={modelOverrides[activeTaskKey] ?? ''}
+              onChange={(val) => onChangeModelOverride(activeTaskKey, val)}
+            />
+          </div>
+        )}
+        <nav className="space-y-1" aria-label="Hỗ trợ và cài đặt">
+          {BOTTOM_NAV_ITEMS.map(renderNavButton)}
+        </nav>
+      </div>
     </aside>
   )
 
