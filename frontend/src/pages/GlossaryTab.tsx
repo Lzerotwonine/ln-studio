@@ -36,6 +36,10 @@ import { ActionMenu } from '../components/ActionMenu'
 import { GlossaryImportModal } from '../components/GlossaryImportModal'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
 import {
+  TableLoadingBar,
+  TableSkeletonRows,
+} from '../components/TableLoadingBar'
+import {
   bulkDeleteGlossaryTerms,
   bulkUpdateGlossaryStatus,
   bulkUpdateGlossaryType,
@@ -46,16 +50,24 @@ import {
   fetchGlossary,
   fixSeriesHanVietApi,
   getGlossaryExportUrl,
+  isRequestCanceled,
   translateNewGlossaryTerms,
   translateSelectedGlossaryTerms,
   updateGlossaryTerm,
 } from '../lib/api'
+import {
+  getCached,
+  invalidateCachePrefix,
+  isDataEqual,
+  setCached,
+} from '../lib/viewCache'
 import type {
   AppNotification,
   BackgroundJobItem,
   GlobalSaveState,
   GlossaryBulkSelectionPayload,
   GlossaryFilterCriteria,
+  GlossaryListResponse,
   GlossarySortBy,
   GlossaryStatus,
   GlossaryTerm,
@@ -136,23 +148,62 @@ export function GlossaryTab({
   const [pageSize, setPageSize] = useState<PageSizeOption>(100)
   const [page, setPage] = useState<number>(1)
 
-  // Data
-  const [terms, setTerms] = useState<GlossaryTerm[]>([])
-  const [totalCount, setTotalCount] = useState(0)
-  const [totalInScope, setTotalInScope] = useState(0)
+  // Data (SWR cache hydrated immediately on mount to prevent empty flash)
+  const initialScopeVol =
+    (initialSearchTerm ? 'series' : selectedVolume ? 'volume' : 'series') ===
+      'volume' && selectedVolume
+      ? selectedVolume.id
+      : null
+  const initialCacheKey = selectedSeries
+    ? `glossary:${selectedSeries.id}:${JSON.stringify({
+        v: initialScopeVol,
+        st: 'all',
+        tp: 'all',
+        mn: null,
+        mx: null,
+        mv: false,
+        mh: false,
+        fv: null,
+        q: (initialSearchTerm ?? '').trim(),
+        sb: 'freq',
+        sd: 'desc',
+        ps: 100,
+        pg: 1,
+      })}`
+    : null
+  const initialCached = initialCacheKey
+    ? getCached<GlossaryListResponse>(initialCacheKey)
+    : undefined
+
+  const [terms, setTerms] = useState<GlossaryTerm[]>(
+    () => initialCached?.items ?? [],
+  )
+  const [totalCount, setTotalCount] = useState(
+    () => initialCached?.total_count ?? initialCached?.total_filtered ?? 0,
+  )
+  const [totalInScope, setTotalInScope] = useState(
+    () => initialCached?.total_in_scope ?? 0,
+  )
   const [distinctFirstSeenVols, setDistinctFirstSeenVols] = useState<number[]>(
-    [],
+    () => initialCached?.distinct_first_seen_vols ?? [],
   )
   const [statusCounts, setStatusCounts] = useState<
     Record<GlossaryStatus, number>
-  >({
-    new: 0,
-    translated: 0,
-    approved: 0,
-    ignored: 0,
-  })
+  >(
+    () =>
+      initialCached?.status_counts ?? {
+        new: 0,
+        translated: 0,
+        approved: 0,
+        ignored: 0,
+      },
+  )
+  const [hasLoaded, setHasLoaded] = useState<boolean>(
+    () => initialCached !== undefined,
+  )
   const [loading, setLoading] = useState(false)
   const loadSeqRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
 
   // Excel / Explorer Multi-select state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set())
@@ -442,48 +493,23 @@ export function GlossaryTab({
     clearSelection,
   ])
 
-  const loadGlossary = useCallback(async () => {
-    const seq = ++loadSeqRef.current
-    if (!seriesId) {
-      setTerms([])
-      setTotalCount(0)
-      setTotalInScope(0)
-      setDistinctFirstSeenVols([])
-      return
-    }
-    setLoading(true)
-    setErrorMsg(null)
-    try {
-      const offset = pageSize > 0 ? (page - 1) * pageSize : 0
-      const res = await fetchGlossary(seriesId, {
-        volume_id: effectiveVolumeId,
-        status: statusFilter === 'all' ? null : statusFilter,
-        term_type: typeFilter === 'all' ? null : typeFilter,
-        min_freq: parsedMinFreq,
-        max_freq: parsedMaxFreq,
-        missing_vi: missingVi,
-        missing_han_viet: missingHanViet,
-        first_seen_vol: parsedFirstSeenVol,
-        search: debouncedSearch,
-        sort_by: sortBy,
-        sort_dir: sortDir,
-        limit: pageSize,
-        offset,
-      })
-      if (seq !== loadSeqRef.current) return
-      setTerms(res.items)
-      setTotalCount(res.total_count ?? res.total_filtered)
-      setTotalInScope(res.total_in_scope)
-      setStatusCounts(res.status_counts)
-      setDistinctFirstSeenVols(res.distinct_first_seen_vols ?? [])
-    } catch (err) {
-      if (seq !== loadSeqRef.current) return
-      setErrorMsg(extractErrorMessage(err))
-    } finally {
-      if (seq === loadSeqRef.current) {
-        setLoading(false)
-      }
-    }
+  const glossaryCacheKey = useMemo(() => {
+    if (!seriesId) return null
+    return `glossary:${seriesId}:${JSON.stringify({
+      v: effectiveVolumeId,
+      st: statusFilter,
+      tp: typeFilter,
+      mn: parsedMinFreq,
+      mx: parsedMaxFreq,
+      mv: missingVi,
+      mh: missingHanViet,
+      fv: parsedFirstSeenVol,
+      q: debouncedSearch.trim(),
+      sb: sortBy,
+      sd: sortDir,
+      ps: pageSize,
+      pg: page,
+    })}`
   }, [
     seriesId,
     effectiveVolumeId,
@@ -501,12 +527,100 @@ export function GlossaryTab({
     page,
   ])
 
+  const loadGlossary = useCallback(
+    async (opts?: { forceFresh?: boolean }) => {
+      abortRef.current?.abort()
+      const seq = ++loadSeqRef.current
+      if (!seriesId) {
+        setTerms([])
+        setTotalCount(0)
+        setTotalInScope(0)
+        setDistinctFirstSeenVols([])
+        setHasLoaded(true)
+        return
+      }
+      if (opts?.forceFresh) {
+        invalidateCachePrefix(`glossary:${seriesId}:`)
+      } else if (glossaryCacheKey) {
+        const cached = getCached<GlossaryListResponse>(glossaryCacheKey)
+        if (cached) {
+          setTerms((prev) => (isDataEqual(prev, cached.items) ? prev : cached.items))
+          setTotalCount(cached.total_count ?? cached.total_filtered)
+          setTotalInScope(cached.total_in_scope)
+          setStatusCounts(cached.status_counts)
+          setDistinctFirstSeenVols(cached.distinct_first_seen_vols ?? [])
+          setHasLoaded(true)
+        }
+      }
+      const ctrl = new AbortController()
+      abortRef.current = ctrl
+      setLoading(true)
+      setErrorMsg(null)
+      try {
+        const offset = pageSize > 0 ? (page - 1) * pageSize : 0
+        const res = await fetchGlossary(seriesId, {
+          volume_id: effectiveVolumeId,
+          status: statusFilter === 'all' ? null : statusFilter,
+          term_type: typeFilter === 'all' ? null : typeFilter,
+          min_freq: parsedMinFreq,
+          max_freq: parsedMaxFreq,
+          missing_vi: missingVi,
+          missing_han_viet: missingHanViet,
+          first_seen_vol: parsedFirstSeenVol,
+          search: debouncedSearch,
+          sort_by: sortBy,
+          sort_dir: sortDir,
+          limit: pageSize,
+          offset,
+          signal: ctrl.signal,
+        })
+        if (seq !== loadSeqRef.current || ctrl.signal.aborted) return
+        if (glossaryCacheKey) {
+          setCached(glossaryCacheKey, res)
+        }
+        setTerms((prev) => (isDataEqual(prev, res.items) ? prev : res.items))
+        setTotalCount(res.total_count ?? res.total_filtered)
+        setTotalInScope(res.total_in_scope)
+        setStatusCounts(res.status_counts)
+        setDistinctFirstSeenVols(res.distinct_first_seen_vols ?? [])
+        setHasLoaded(true)
+      } catch (err) {
+        if (isRequestCanceled(err) || seq !== loadSeqRef.current) return
+        setErrorMsg(extractErrorMessage(err))
+      } finally {
+        if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
+          setLoading(false)
+        }
+      }
+    },
+    [
+      seriesId,
+      glossaryCacheKey,
+      effectiveVolumeId,
+      statusFilter,
+      typeFilter,
+      parsedMinFreq,
+      parsedMaxFreq,
+      missingVi,
+      missingHanViet,
+      parsedFirstSeenVol,
+      debouncedSearch,
+      sortBy,
+      sortDir,
+      pageSize,
+      page,
+    ],
+  )
+
   useEffect(() => {
     setPageInput(String(page))
   }, [page])
 
   useEffect(() => {
     void loadGlossary()
+    return () => {
+      abortRef.current?.abort()
+    }
   }, [loadGlossary])
 
   // Split table scroll behavior:
@@ -970,11 +1084,14 @@ export function GlossaryTab({
           [patch.status!]: (prev[patch.status!] ?? 0) + 1,
         }))
       }
+      if (seriesId) {
+        invalidateCachePrefix(`glossary:${seriesId}:`)
+      }
       onSaveStateChange?.({ status: 'saved', label: 'Đã lưu' })
     } catch (err) {
       onSaveStateChange?.({ status: 'error', label: 'Lỗi lưu' })
       setErrorMsg(extractErrorMessage(err))
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } finally {
       setSavingTermId((curr) => (curr === term.id ? null : curr))
     }
@@ -993,7 +1110,7 @@ export function GlossaryTab({
         `Đã chuyển ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang "${GLOSSARY_STATUS_META[nextStatus].label}".`,
       )
       clearSelection()
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -1014,7 +1131,7 @@ export function GlossaryTab({
         `Đã đổi loại ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang "${nextType}".`,
       )
       clearSelection()
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -1036,7 +1153,7 @@ export function GlossaryTab({
       const res = await bulkDeleteGlossaryTerms(buildBulkSelectionPayload())
       notify(`Đã xóa ${res.deleted.toLocaleString('vi-VN')} thuật ngữ.`)
       clearSelection()
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -1056,7 +1173,7 @@ export function GlossaryTab({
         return next
       })
       notify(`Đã xóa "${term.source_term}".`)
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -1080,7 +1197,7 @@ export function GlossaryTab({
         first_seen_vol: selectedVolume ? selectedVolume.volume_number : 0,
       })
       notify('Đã thêm thuật ngữ mới vào Kho thuật ngữ.')
-      await loadGlossary()
+      await loadGlossary({ forceFresh: true })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
@@ -1187,116 +1304,6 @@ export function GlossaryTab({
         </div>
       )}
 
-      {/* Compact Action Bar */}
-      <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
-        <span
-          className={`px-2.5 py-1 rounded-full text-[11px] font-semibold ${
-            effectiveVolumeId
-              ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
-              : 'bg-slate-200/80 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300'
-          }`}
-        >
-          {effectiveVolumeId && selectedVolume
-            ? `Phạm vi: Riêng ${formatVolumeLabel(selectedVolume)}`
-            : 'Phạm vi: Toàn bộ truyện'}
-        </span>
-
-        {/* Primary Actions + Secondary Dropdown */}
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={!selectedVolume || extracting}
-            onClick={() => void handleExtractForVolume()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white disabled:opacity-45 cursor-pointer"
-          >
-            <ScanSearch className="w-3.5 h-3.5" />
-            {extracting ? 'Đang đếm từ...' : 'Đếm từ cho Tập này'}
-          </button>
-
-          <button
-            type="button"
-            disabled={anyGlossaryJobRunning || statusCounts.new === 0}
-            onClick={() => void handleTranslateNew()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer"
-          >
-            {translating ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Sparkles className="w-3.5 h-3.5" />
-            )}
-            {activeGlossaryJob?.job_type === 'glossary_translate'
-              ? activeGlossaryJob.progress_total > 0
-                ? `Đang dịch ${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total} từ...`
-                : 'Đang dịch từ mới...'
-              : translating
-                ? 'Đang khởi chạy...'
-                : `Dịch từ mới (${statusCounts.new.toLocaleString('vi-VN')})`}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setNewTermForm((prev) => ({
-                ...prev,
-                first_seen_vol: selectedVolume
-                  ? selectedVolume.volume_number
-                  : 0,
-              }))
-              setAddModalOpen(true)
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
-          >
-            <Plus className="w-3.5 h-3.5 text-indigo-500" />
-            Thêm thuật ngữ
-          </button>
-
-          <ActionMenu
-            label="Nhập / Xuất"
-            icon={<MoreHorizontal className="w-3.5 h-3.5" />}
-            items={[
-              {
-                label: fixingHanViet
-                  ? 'Đang chuẩn hóa Hán-Việt...'
-                  : 'Chuẩn hóa cột Hán-Việt',
-                icon: <Wand2 className="w-3.5 h-3.5 text-amber-500" />,
-                disabled: anyGlossaryJobRunning,
-                onClick: () => void handleFixHanViet(),
-              },
-              {
-                label: 'Nhập tệp truyện',
-                icon: <Upload className="w-3.5 h-3.5 text-indigo-500" />,
-                disabled: !selectedVolume,
-                onClick: () => setImportBookModalOpen(true),
-              },
-              {
-                label: 'Nhập tệp TSV / CSV',
-                icon: <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />,
-                dividerBefore: true,
-                onClick: () => setImportTsvModalOpen(true),
-              },
-              {
-                label: 'Xuất tệp TSV',
-                icon: <Download className="w-3.5 h-3.5" />,
-                href: getGlossaryExportUrl(
-                  selectedSeries.id,
-                  'tsv',
-                  activeFilterCriteria,
-                ),
-              },
-              {
-                label: 'Xuất tệp CSV',
-                icon: <Download className="w-3.5 h-3.5" />,
-                href: getGlossaryExportUrl(
-                  selectedSeries.id,
-                  'csv',
-                  activeFilterCriteria,
-                ),
-              },
-            ]}
-          />
-        </div>
-      </div>
-
       {/* Live Background Job Progress Banner (persists across tab switches!) */}
       {activeGlossaryJob && (
         <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1350,68 +1357,177 @@ export function GlossaryTab({
         </div>
       )}
 
-      {/* Filter Toolbar */}
-      <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3 shadow-xs">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          {/* Scope switch */}
-          <div className="inline-flex rounded-xl bg-slate-100 dark:bg-zinc-950 p-1 text-xs font-medium">
-            <button
-              type="button"
-              disabled={!selectedVolume}
-              onClick={() => setScope('volume')}
-              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer disabled:opacity-40 ${
-                scope === 'volume'
-                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
-                  : 'text-slate-500 dark:text-zinc-400'
-              }`}
-            >
-              {selectedVolume
-                ? `Chỉ ${formatVolumeLabel(selectedVolume)}`
-                : 'Theo tập'}
-            </button>
-            <button
-              type="button"
-              onClick={() => setScope('series')}
-              className={`px-3 py-1.5 rounded-lg transition-colors cursor-pointer ${
-                scope === 'series'
-                  ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
-                  : 'text-slate-500 dark:text-zinc-400'
-              }`}
-            >
-              Toàn Series
-            </button>
+      {/* Filter & Actions Toolbar (Unified 1-row Scope + Status + 4 compact actions) */}
+      <div className="shrink-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2.5 shadow-xs">
+        <div
+          data-glossary-unified-row="1"
+          className="flex flex-wrap items-center justify-between gap-2"
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Scope switch */}
+            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium">
+              <button
+                type="button"
+                disabled={!selectedVolume}
+                onClick={() => setScope('volume')}
+                className={`!min-h-0 px-2.5 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                  scope === 'volume'
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
+                    : 'text-slate-500 dark:text-zinc-400'
+                }`}
+              >
+                {selectedVolume
+                  ? `Chỉ ${formatVolumeLabel(selectedVolume)}`
+                  : 'Theo tập'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setScope('series')}
+                className={`!min-h-0 px-2.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                  scope === 'series'
+                    ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
+                    : 'text-slate-500 dark:text-zinc-400'
+                }`}
+              >
+                Toàn Series
+              </button>
+            </div>
+
+            {/* Status filter pills */}
+            <div className="flex flex-wrap items-center gap-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setStatusFilter('all')}
+                className={`!min-h-0 px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  statusFilter === 'all'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                }`}
+              >
+                Tất cả ({totalInScope.toLocaleString('vi-VN')})
+              </button>
+              {(['new', 'translated', 'approved', 'ignored'] as GlossaryStatus[]).map(
+                (st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`!min-h-0 px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                      statusFilter === st
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
+                    }`}
+                  >
+                    {GLOSSARY_STATUS_META[st].label} (
+                    {(statusCounts[st] ?? 0).toLocaleString('vi-VN')})
+                  </button>
+                ),
+              )}
+            </div>
           </div>
 
-          {/* Status filter pills */}
+          {/* 4 Compact Actions (same compact height as status pills, separated cleanly) */}
           <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            <span
+              aria-hidden="true"
+              className="hidden xl:inline-block h-5 w-px bg-slate-200 dark:bg-zinc-700 mr-0.5"
+            />
             <button
               type="button"
-              onClick={() => setStatusFilter('all')}
-              className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                statusFilter === 'all'
-                  ? 'bg-indigo-600 text-white'
-                  : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-              }`}
+              disabled={!selectedVolume || extracting}
+              onClick={() => void handleExtractForVolume()}
+              title="Trích xuất và đếm tần suất thuật ngữ cho Tập hiện tại"
+              className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
-              Tất cả ({totalInScope.toLocaleString('vi-VN')})
+              <ScanSearch className="w-3.5 h-3.5" />
+              {extracting ? 'Đang đếm...' : 'Đếm từ'}
             </button>
-            {(['new', 'translated', 'approved', 'ignored'] as GlossaryStatus[]).map(
-              (st) => (
-                <button
-                  key={st}
-                  type="button"
-                  onClick={() => setStatusFilter(st)}
-                  className={`px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer ${
-                    statusFilter === st
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
-                  }`}
-                >
-                  {GLOSSARY_STATUS_META[st].label} (
-                  {(statusCounts[st] ?? 0).toLocaleString('vi-VN')})
-                </button>
-              ),
-            )}
+
+            <button
+              type="button"
+              disabled={anyGlossaryJobRunning || statusCounts.new === 0}
+              onClick={() => void handleTranslateNew()}
+              title="Dịch AI hàng loạt các thuật ngữ Chưa dịch"
+              className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            >
+              {translating ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              {activeGlossaryJob?.job_type === 'glossary_translate'
+                ? activeGlossaryJob.progress_total > 0
+                  ? `${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
+                  : 'Đang dịch...'
+                : translating
+                  ? 'Khởi chạy...'
+                  : `Dịch từ (${statusCounts.new.toLocaleString('vi-VN')})`}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setNewTermForm((prev) => ({
+                  ...prev,
+                  first_seen_vol: selectedVolume
+                    ? selectedVolume.volume_number
+                    : 0,
+                }))
+                setAddModalOpen(true)
+              }}
+              className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5 text-indigo-500" />
+              Thêm thuật ngữ
+            </button>
+
+            <ActionMenu
+              compact
+              label="Nhập / Xuất"
+              icon={<MoreHorizontal className="w-3.5 h-3.5" />}
+              items={[
+                {
+                  label: fixingHanViet
+                    ? 'Đang chuẩn hóa Hán-Việt...'
+                    : 'Chuẩn hóa cột Hán-Việt',
+                  icon: <Wand2 className="w-3.5 h-3.5 text-amber-500" />,
+                  disabled: anyGlossaryJobRunning,
+                  onClick: () => void handleFixHanViet(),
+                },
+                {
+                  label: 'Nhập tệp truyện',
+                  icon: <Upload className="w-3.5 h-3.5 text-indigo-500" />,
+                  disabled: !selectedVolume,
+                  onClick: () => setImportBookModalOpen(true),
+                },
+                {
+                  label: 'Nhập tệp TSV / CSV',
+                  icon: (
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                  ),
+                  dividerBefore: true,
+                  onClick: () => setImportTsvModalOpen(true),
+                },
+                {
+                  label: 'Xuất tệp TSV',
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  href: getGlossaryExportUrl(
+                    selectedSeries.id,
+                    'tsv',
+                    activeFilterCriteria,
+                  ),
+                },
+                {
+                  label: 'Xuất tệp CSV',
+                  icon: <Download className="w-3.5 h-3.5" />,
+                  href: getGlossaryExportUrl(
+                    selectedSeries.id,
+                    'csv',
+                    activeFilterCriteria,
+                  ),
+                },
+              ]}
+            />
           </div>
         </div>
 
@@ -1527,47 +1643,9 @@ export function GlossaryTab({
         </div>
       </div>
 
-      {/* Gmail/Excel-style Select All Matching Banner */}
-      {allOnPageSelected && totalCount > terms.length && (
-        <div className="flex flex-wrap items-center justify-center gap-2 px-4 py-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 text-xs text-indigo-900 dark:text-indigo-200">
-          {selectAllMatching ? (
-            <>
-              <span>
-                Đang chọn{' '}
-                <strong>
-                  tất cả {effectiveSelectedCount.toLocaleString('vi-VN')} từ
-                </strong>{' '}
-                khớp bộ lọc hiện tại.
-              </span>
-              <button
-                type="button"
-                onClick={clearSelection}
-                className="font-semibold underline hover:text-indigo-600 cursor-pointer"
-              >
-                Bỏ chọn tất cả
-              </button>
-            </>
-          ) : (
-            <>
-              <span>
-                Đã chọn <strong>{terms.length.toLocaleString('vi-VN')}</strong>{' '}
-                từ trên trang này.
-              </span>
-              <button
-                type="button"
-                onClick={handleSelectAllMatchingFilter}
-                className="font-bold text-indigo-700 dark:text-indigo-300 underline hover:text-indigo-900 cursor-pointer"
-              >
-                Chọn tất cả {totalCount.toLocaleString('vi-VN')} từ khớp bộ lọc
-                hiện tại
-              </button>
-            </>
-          )}
-        </div>
-      )}
-
       {/* Spreadsheet Table (Viewport-locked, Virtual List when >200 rows) */}
       <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+        <TableLoadingBar active={loading} />
         <div
           ref={tableContainerRef}
           onScroll={(e) => {
@@ -1661,20 +1739,9 @@ export function GlossaryTab({
                 <th className="w-9 px-2 py-2.5 text-center" />
               </tr>
             </thead>
-            <tbody
-              className={`divide-y divide-slate-100 dark:divide-zinc-800/80 transition-opacity ${
-                loading && terms.length > 0 ? 'opacity-65' : ''
-              }`}
-            >
-              {loading && terms.length === 0 ? (
-                <tr>
-                  <td
-                    colSpan={12}
-                    className="p-10 text-center text-sm text-slate-400"
-                  >
-                    Đang tải bảng thuật ngữ...
-                  </td>
-                </tr>
+            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
+              {!hasLoaded && loading && terms.length === 0 ? (
+                <TableSkeletonRows rows={10} cols={12} rowHeightClass="h-[46px]" />
               ) : terms.length === 0 ? (
                 <tr>
                   <td
@@ -1682,8 +1749,8 @@ export function GlossaryTab({
                     className="p-12 text-center text-sm text-slate-500 dark:text-zinc-400"
                   >
                     {effectiveVolumeId
-                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ cho Tập này” hoặc chuyển sang “Toàn Series”.'
-                      : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ cho Tập này” hoặc “Nhập tệp TSV / CSV”.'}
+                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn Series”.'
+                      : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ” hoặc “Nhập / Xuất → Nhập tệp TSV / CSV”.'}
                   </td>
                 </tr>
               ) : (
@@ -1902,37 +1969,161 @@ export function GlossaryTab({
           </table>
         </div>
 
-        {/* Pagination Footer */}
-        <div className="shrink-0 px-4 py-2 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600 dark:text-zinc-400">
-          <div className="flex flex-wrap items-center gap-3">
-            <span>
-              Hiển thị{' '}
-              <strong>
-                {showingFrom.toLocaleString('vi-VN')}–
-                {showingTo.toLocaleString('vi-VN')}
-              </strong>{' '}
-              / <strong>{totalCount.toLocaleString('vi-VN')}</strong> kết quả
-              {isVirtualized && (
-                <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
-                  Virtual List
+        {/* Unified Footer Bar: Left swaps smoothly between Selection Bulk Actions (themed, no black floating bar) & Showing info; Right holds Pagination */}
+        <div
+          data-glossary-footer="1"
+          className={`shrink-0 px-3.5 py-2 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs transition-colors ${
+            effectiveSelectedCount > 0
+              ? 'bg-indigo-50/75 dark:bg-indigo-500/10 text-slate-700 dark:text-zinc-200'
+              : 'bg-slate-50/70 dark:bg-zinc-950/60 text-slate-600 dark:text-zinc-400'
+          }`}
+        >
+          {effectiveSelectedCount > 0 ? (
+            <div
+              data-glossary-inline-bulk="1"
+              className="flex flex-wrap items-center gap-1.5 min-w-0"
+            >
+              <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 text-white font-semibold text-[11px] whitespace-nowrap">
+                <span className="font-mono">
+                  {effectiveSelectedCount.toLocaleString('vi-VN')}
                 </span>
-              )}
-            </span>
+                <span>đã chọn</span>
+              </span>
 
-            {totalCount > 0 && !selectAllMatching && (
+              {allOnPageSelected &&
+                totalCount > terms.length &&
+                !selectAllMatching && (
+                  <button
+                    type="button"
+                    onClick={handleSelectAllMatchingFilter}
+                    className="!min-h-0 px-2 py-1 rounded-md text-[11px] font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/20 underline cursor-pointer whitespace-nowrap"
+                  >
+                    Chọn tất cả {totalCount.toLocaleString('vi-VN')}
+                  </button>
+                )}
+
               <button
                 type="button"
-                onClick={handleSelectAllMatchingFilter}
-                className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold cursor-pointer"
+                disabled={bulkBusy || translatingSelected}
+                onClick={() => void handleBulkStatus('approved')}
+                className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap"
               >
-                Chọn tất cả {totalCount.toLocaleString('vi-VN')} từ khớp bộ lọc
+                <CheckCheck className="w-3 h-3" />
+                Duyệt
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                disabled={bulkBusy || translatingSelected}
+                onClick={() => void handleBulkStatus('translated')}
+                className="!min-h-0 px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-[11px] font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                Đã dịch
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy || translatingSelected}
+                onClick={() => void handleBulkStatus('ignored')}
+                className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-[11px] font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <Ban className="w-3 h-3" />
+                Bỏ qua
+              </button>
+              <button
+                type="button"
+                disabled={bulkBusy || translatingSelected}
+                onClick={() => void handleBulkStatus('new')}
+                className="!min-h-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 text-slate-700 dark:text-zinc-200 text-[11px] font-medium disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                Chưa dịch
+              </button>
 
-          <div className="flex flex-wrap items-center gap-3">
+              <select
+                aria-label="Đổi loại hàng loạt"
+                disabled={bulkBusy || translatingSelected}
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) void handleBulkType(e.target.value)
+                }}
+                className="!min-h-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 text-[11px] font-medium cursor-pointer disabled:opacity-45"
+              >
+                <option value="">Đổi loại...</option>
+                {TERM_TYPES.map((t) => (
+                  <option key={t} value={t}>
+                    → {t}
+                  </option>
+                ))}
+              </select>
+
+              <button
+                type="button"
+                disabled={bulkBusy || anyGlossaryJobRunning}
+                onClick={() => void handleTranslateSelected()}
+                className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                {translatingSelected ? (
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                ) : (
+                  <Sparkles className="w-3 h-3" />
+                )}
+                {activeGlossaryJob?.job_type === 'glossary_translate_selected' &&
+                activeGlossaryJob.progress_total > 0
+                  ? `${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
+                  : translatingSelected
+                    ? 'Đang dịch...'
+                    : 'Dịch lại AI'}
+              </button>
+
+              <button
+                type="button"
+                disabled={bulkBusy || translatingSelected}
+                onClick={() => void handleBulkDelete()}
+                className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3" />
+                Xóa
+              </button>
+
+              <button
+                type="button"
+                onClick={clearSelection}
+                className="!min-h-0 px-2 py-1 rounded-lg text-[11px] font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
+              >
+                Bỏ chọn
+              </button>
+            </div>
+          ) : (
+            <div
+              data-glossary-showing-info="1"
+              className="flex flex-wrap items-center gap-3"
+            >
+              <span>
+                Hiển thị{' '}
+                <strong>
+                  {showingFrom.toLocaleString('vi-VN')}–
+                  {showingTo.toLocaleString('vi-VN')}
+                </strong>{' '}
+                / <strong>{totalCount.toLocaleString('vi-VN')}</strong> kết quả
+                {isVirtualized && (
+                  <span className="ml-2 px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-semibold">
+                    Virtual List
+                  </span>
+                )}
+              </span>
+
+              {totalCount > 0 && !selectAllMatching && (
+                <button
+                  type="button"
+                  onClick={handleSelectAllMatchingFilter}
+                  className="text-indigo-600 dark:text-indigo-400 hover:underline font-semibold cursor-pointer"
+                >
+                  Chọn tất cả {totalCount.toLocaleString('vi-VN')} từ khớp bộ lọc
+                </button>
+              )}
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 ml-auto shrink-0">
             <div className="inline-flex items-center gap-1.5">
-              <span>Hiển thị:</span>
               <select
                 aria-label="Số dòng mỗi trang"
                 value={pageSize}
@@ -2007,117 +2198,6 @@ export function GlossaryTab({
           </div>
         </div>
       </div>
-
-      {/* Floating Bottom Bulk Action Bar (position: fixed so toggling 0 <-> N selection causes zero layout shift/jitter) */}
-      {effectiveSelectedCount > 0 && (
-        <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-40 w-[min(94vw,980px)] flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-slate-900/95 dark:bg-zinc-900/95 text-white border border-slate-700/80 shadow-2xl backdrop-blur-sm text-xs">
-          <div className="flex items-center gap-2 font-semibold">
-            <span className="px-2.5 py-1 rounded-lg bg-indigo-600 text-white font-mono">
-              {effectiveSelectedCount.toLocaleString('vi-VN')}
-            </span>
-            <span>
-              {selectAllMatching
-                ? 'từ khớp bộ lọc hiện tại đang chọn'
-                : 'thuật ngữ đang chọn'}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {/* Bulk Status */}
-            <button
-              type="button"
-              disabled={bulkBusy || translatingSelected}
-              onClick={() => void handleBulkStatus('approved')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold disabled:opacity-45 cursor-pointer"
-            >
-              <CheckCheck className="w-3.5 h-3.5" />
-              Duyệt
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy || translatingSelected}
-              onClick={() => void handleBulkStatus('translated')}
-              className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold disabled:opacity-45 cursor-pointer"
-            >
-              Đã dịch
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy || translatingSelected}
-              onClick={() => void handleBulkStatus('ignored')}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white font-semibold disabled:opacity-45 cursor-pointer"
-            >
-              <Ban className="w-3.5 h-3.5" />
-              Bỏ qua
-            </button>
-            <button
-              type="button"
-              disabled={bulkBusy || translatingSelected}
-              onClick={() => void handleBulkStatus('new')}
-              className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white disabled:opacity-45 cursor-pointer"
-            >
-              Chưa dịch
-            </button>
-
-            {/* Bulk Type */}
-            <select
-              aria-label="Đổi loại hàng loạt"
-              disabled={bulkBusy || translatingSelected}
-              value=""
-              onChange={(e) => {
-                if (e.target.value) void handleBulkType(e.target.value)
-              }}
-              className="px-2.5 py-1.5 rounded-lg bg-slate-800 border border-slate-600 text-white text-xs font-medium cursor-pointer disabled:opacity-45"
-            >
-              <option value="">Đổi loại...</option>
-              {TERM_TYPES.map((t) => (
-                <option key={t} value={t}>
-                  → {t}
-                </option>
-              ))}
-            </select>
-
-            {/* Re-translate selected with AI */}
-            <button
-              type="button"
-              disabled={bulkBusy || anyGlossaryJobRunning}
-              onClick={() => void handleTranslateSelected()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-semibold disabled:opacity-45 cursor-pointer"
-            >
-              {translatingSelected ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Sparkles className="w-3.5 h-3.5" />
-              )}
-              {activeGlossaryJob?.job_type === 'glossary_translate_selected' &&
-              activeGlossaryJob.progress_total > 0
-                ? `Đang dịch ${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
-                : translatingSelected
-                  ? 'Đang dịch AI...'
-                  : 'Dịch lại AI'}
-            </button>
-
-            {/* Bulk Delete */}
-            <button
-              type="button"
-              disabled={bulkBusy || translatingSelected}
-              onClick={() => void handleBulkDelete()}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold disabled:opacity-45 cursor-pointer"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              Xóa
-            </button>
-
-            <button
-              type="button"
-              onClick={clearSelection}
-              className="px-2 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 cursor-pointer"
-            >
-              Bỏ chọn
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Import Volume Book Modal */}
       {importBookModalOpen && selectedVolume && (

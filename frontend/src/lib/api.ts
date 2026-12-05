@@ -44,6 +44,17 @@ export const http = axios.create({
   },
 })
 
+export function isRequestCanceled(err: unknown): boolean {
+  if (axios.isCancel(err)) return true
+  if (err && typeof err === 'object') {
+    const e = err as { name?: string; code?: string }
+    if (e.name === 'CanceledError' || e.name === 'AbortError' || e.code === 'ERR_CANCELED') {
+      return true
+    }
+  }
+  return false
+}
+
 export function extractErrorMessage(err: unknown): string {
   if (axios.isAxiosError(err)) {
     const detail = err.response?.data?.detail
@@ -250,9 +261,11 @@ export async function importVolumeBook(
 
 export async function fetchVolumeChapters(
   volumeId: number,
+  options?: { signal?: AbortSignal },
 ): Promise<ChapterSummary[]> {
   const { data } = await http.get<ChapterSummary[]>(
     `/api/volumes/${volumeId}/chapters`,
+    { signal: options?.signal },
   )
   return data
 }
@@ -387,6 +400,7 @@ export async function fetchGlossary(
     sort_dir?: import('../types').SortDir
     limit?: number
     offset?: number
+    signal?: AbortSignal
   },
 ): Promise<GlossaryListResponse> {
   const query: Record<string, string | number | boolean> = {}
@@ -411,7 +425,7 @@ export async function fetchGlossary(
 
   const { data } = await http.get<GlossaryListResponse>(
     `/api/series/${seriesId}/glossary`,
-    { params: query },
+    { params: query, signal: params?.signal },
   )
   return data
 }
@@ -608,9 +622,11 @@ export function getGlossaryExportUrl(
 
 export async function fetchContinuityStatus(
   volumeId: number,
+  options?: { signal?: AbortSignal },
 ): Promise<ContinuityStatus> {
   const { data } = await http.get<ContinuityStatus>(
     `/api/volumes/${volumeId}/continuity/status`,
+    { signal: options?.signal },
   )
   return data
 }
@@ -692,9 +708,11 @@ export async function fetchJobDetail(
 
 export async function fetchVolumeCharacters(
   volumeId: number,
+  options?: { signal?: AbortSignal },
 ): Promise<CharacterWithState[]> {
   const { data } = await http.get<CharacterWithState[]>(
     `/api/volumes/${volumeId}/characters`,
+    { signal: options?.signal },
   )
   return data
 }
@@ -736,6 +754,7 @@ export async function updateCharacter(
   canonical_name: string
   display_name: string
   ai_display_name: string
+  ai_canonical_name: string
   aliases: string[]
   archetype: string
   default_pair: string
@@ -778,7 +797,7 @@ export async function upsertVolumeCharacterState(
 
 export async function fetchRelationships(
   seriesId: number,
-  options?: { volumeNumber?: number },
+  options?: { volumeNumber?: number; signal?: AbortSignal },
 ): Promise<RelationshipItem[]> {
   const params: Record<string, unknown> = {}
   if (options?.volumeNumber !== undefined) {
@@ -786,7 +805,7 @@ export async function fetchRelationships(
   }
   const { data } = await http.get<RelationshipItem[]>(
     `/api/series/${seriesId}/relationships`,
-    { params },
+    { params, signal: options?.signal },
   )
   return data
 }
@@ -867,10 +886,13 @@ export async function deleteRelationship(relId: number): Promise<void> {
   await http.delete(`/api/relationships/${relId}`)
 }
 
-export async function fetchContinuityXml(volumeId: number): Promise<string> {
+export async function fetchContinuityXml(
+  volumeId: number,
+  options?: { signal?: AbortSignal },
+): Promise<string> {
   const { data } = await http.get<string>(
     `/api/volumes/${volumeId}/continuity/xml`,
-    { responseType: 'text' },
+    { responseType: 'text', signal: options?.signal },
   )
   return data
 }
@@ -883,9 +905,11 @@ export function getContinuityXmlDownloadUrl(volumeId: number): string {
 
 export async function fetchTranslateStatus(
   volumeId: number,
+  options?: { signal?: AbortSignal },
 ): Promise<TranslateStatusResponse> {
   const { data } = await http.get<TranslateStatusResponse>(
     `/api/volumes/${volumeId}/translate/status`,
+    { signal: options?.signal },
   )
   return data
 }
@@ -1043,9 +1067,11 @@ export async function applyChapterMasks(
 
 export async function fetchChapterProofread(
   chapterId: number,
+  options?: { signal?: AbortSignal },
 ): Promise<ChapterProofreadData> {
   const { data } = await http.get<ChapterProofreadData>(
     `/api/chapters/${chapterId}/proofread`,
+    { signal: options?.signal },
   )
   return data
 }
@@ -1076,10 +1102,12 @@ export async function searchVolumeChapters(
     whole_word: boolean
     max_matches_per_chapter?: number
   },
+  options?: { signal?: AbortSignal },
 ): Promise<import('../types').VolumeSearchResponse> {
   const { data } = await http.post<import('../types').VolumeSearchResponse>(
     `/api/volumes/${volumeId}/search`,
     payload,
+    { signal: options?.signal },
   )
   return data
 }

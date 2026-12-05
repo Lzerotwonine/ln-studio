@@ -28,6 +28,10 @@ import { DebugContextModal } from '../components/DebugContextModal'
 import { SensitiveMaskModal } from '../components/SensitiveMaskModal'
 import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
 import {
+  TableLoadingBar,
+  TableSkeletonRows,
+} from '../components/TableLoadingBar'
+import {
   buildChapterWebPrompt,
   createPreset,
   extractErrorMessage,
@@ -35,6 +39,7 @@ import {
   fetchTranslateStatus,
   getTranslateEventsUrl,
   importChapterWebTranslation,
+  isRequestCanceled,
   pauseTranslationJob,
   resumeTranslationJob,
   retranslateSingleChapter,
@@ -43,6 +48,7 @@ import {
   updatePreset,
   updateSeries,
 } from '../lib/api'
+import { getCached, isDataEqual, setCached } from '../lib/viewCache'
 import type {
   AppNotification,
   BackgroundJobItem,
@@ -61,7 +67,6 @@ import {
   CHAPTER_STATUS_META,
   MODE_META,
   formatChapterDisplayTitle,
-  formatVolumeLabel,
 } from '../types'
 
 interface TranslateTabProps {
@@ -244,9 +249,14 @@ export function TranslateTab({
       // ignore
     }
   }, [execChannel])
+  const initialStatusCached = selectedVolume
+    ? getCached<TranslateStatusResponse>(`translate:${selectedVolume.id}`)
+    : undefined
   const [statusData, setStatusData] = useState<TranslateStatusResponse | null>(
-    null,
+    () => initialStatusCached ?? null,
   )
+  const [statusLoading, setStatusLoading] = useState(false)
+  const statusAbortRef = useRef<AbortController | null>(null)
   const [conflictModal, setConflictModal] = useState<{
     onlyFailedOrBlocked: boolean
     conflictingJobs: BackgroundJobItem[]
@@ -270,7 +280,9 @@ export function TranslateTab({
     initialOpts.optionsOpen,
   )
   const [promptEditorOpen, setPromptEditorOpen] = useState<boolean>(false)
-  const [presets, setPresets] = useState<PromptPreset[]>([])
+  const [presets, setPresets] = useState<PromptPreset[]>(
+    () => getCached<PromptPreset[]>('presets:all') ?? [],
+  )
   const [selectedPresetId, setSelectedPresetId] = useState<string>(
     initialOpts.selectedPresetId,
   )
@@ -342,8 +354,15 @@ export function TranslateTab({
   }
 
   useEffect(() => {
+    const cached = getCached<PromptPreset[]>('presets:all')
+    if (cached) {
+      setPresets(cached)
+    }
     fetchPresets()
-      .then(setPresets)
+      .then((list) => {
+        setCached('presets:all', list)
+        setPresets((prev) => (isDataEqual(prev, list) ? prev : list))
+      })
       .catch(() => {})
   }, [])
 
@@ -446,6 +465,7 @@ export function TranslateTab({
 
   const loadStatus = useCallback(
     async (rangeMode: 'init' | 'keep' | 'after_run' = 'keep') => {
+      statusAbortRef.current?.abort()
       const seq = ++loadSeqRef.current
       if (!volumeId) {
         setStatusData(null)
@@ -457,10 +477,22 @@ export function TranslateTab({
         setWebChapterId(null)
         return
       }
+      const cacheKey = `translate:${volumeId}`
+      const cached = getCached<TranslateStatusResponse>(cacheKey)
+      if (cached && rangeMode === 'init') {
+        setStatusData((prev) => (isDataEqual(prev, cached) ? prev : cached))
+        prevJobStateRef.current = cached.job_state
+      }
+      const ctrl = new AbortController()
+      statusAbortRef.current = ctrl
+      setStatusLoading(true)
       try {
-        const data = await fetchTranslateStatus(volumeId)
-        if (seq !== loadSeqRef.current) return
-        setStatusData(data)
+        const data = await fetchTranslateStatus(volumeId, {
+          signal: ctrl.signal,
+        })
+        if (seq !== loadSeqRef.current || ctrl.signal.aborted) return
+        setCached(cacheKey, data)
+        setStatusData((prev) => (isDataEqual(prev, data) ? prev : data))
         prevJobStateRef.current = data.job_state
         if (data.chapters.length > 0) {
           const minIdx = data.chapters[0].chapter_index
@@ -509,16 +541,28 @@ export function TranslateTab({
           setWebChapterId(null)
         }
       } catch (err) {
-        if (seq !== loadSeqRef.current) return
+        if (isRequestCanceled(err) || seq !== loadSeqRef.current) return
         setErrorMsg(extractErrorMessage(err))
+      } finally {
+        if (seq === loadSeqRef.current && !ctrl.signal.aborted) {
+          setStatusLoading(false)
+        }
       }
     },
     [volumeId, applyRange],
   )
 
   useEffect(() => {
-    setStatusData(null)
-    prevJobStateRef.current = 'idle'
+    const cached = volumeId
+      ? getCached<TranslateStatusResponse>(`translate:${volumeId}`)
+      : undefined
+    if (cached) {
+      setStatusData(cached)
+      prevJobStateRef.current = cached.job_state
+    } else if (!volumeId) {
+      setStatusData(null)
+      prevJobStateRef.current = 'idle'
+    }
     setDebugChapter(null)
     setMaskChapter(null)
     setWebChapterId(null)
@@ -1583,9 +1627,12 @@ export function TranslateTab({
           </div>
         )}
 
-        {/* Collapsible Panel 2: Tùy chọn mở rộng */}
+        {/* Collapsible Panel 2: Tùy chọn mở rộng (tighter vertical rhythm) */}
         {optionsOpen && (
-          <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-4 space-y-3.5 text-xs">
+          <div
+            data-translate-options-panel="1"
+            className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5 space-y-2 text-xs"
+          >
             <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="flex flex-wrap items-center gap-4">
                 {execChannel === 'api' && (
@@ -1660,7 +1707,7 @@ export function TranslateTab({
             </div>
 
             {(mode === 'freeform' || mode === 'hybrid') && (
-              <div className="flex flex-wrap items-center gap-4 pt-3 border-t border-slate-200/70 dark:border-zinc-800">
+              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-200/70 dark:border-zinc-800">
                 <span className="font-semibold text-slate-600 dark:text-zinc-300">
                   Khối ngữ cảnh gửi kèm:
                 </span>
@@ -1763,14 +1810,12 @@ export function TranslateTab({
       {execChannel === 'api' ? (
         <section className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
           <div className="shrink-0 px-4 py-2.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap">
-                Danh sách chương ({chapters.length})
-              </span>
-              <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-[11px] font-medium text-slate-600 dark:text-zinc-300">
-                {formatVolumeLabel(selectedVolume)}
-              </span>
-            </div>
+            <span
+              data-translate-chapter-heading="1"
+              className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap"
+            >
+              Danh sách chương ({chapters.length})
+            </span>
             {statusData && (
               <div className="flex items-center gap-3 text-[11px] whitespace-nowrap">
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
@@ -1788,9 +1833,16 @@ export function TranslateTab({
               </div>
             )}
           </div>
+          <TableLoadingBar active={statusLoading} />
 
           <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
-            {chapters.length === 0 ? (
+            {statusLoading && !statusData ? (
+              <table className="w-full text-left text-xs border-collapse">
+                <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                  <TableSkeletonRows rows={8} cols={7} />
+                </tbody>
+              </table>
+            ) : chapters.length === 0 ? (
               <div className="p-10 text-center text-sm text-slate-400">
                 Tập này chưa có chương nào. Hãy nhập sách EPUB, TXT hoặc Word ở
                 mục Quản lý truyện.

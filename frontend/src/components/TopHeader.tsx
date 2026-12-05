@@ -25,6 +25,7 @@ interface TopHeaderProps {
   activeSection: NavSection
   hasActiveVolume: boolean
   globalSaveState: GlobalSaveState
+  continuityProgress?: { summarized: number; total: number } | null
   globalSearchOpen: boolean
   onToggleGlobalSearch: () => void
   aiLogOpen: boolean
@@ -45,6 +46,7 @@ export function TopHeader({
   activeSection,
   hasActiveVolume,
   globalSaveState,
+  continuityProgress = null,
   globalSearchOpen,
   onToggleGlobalSearch,
   aiLogOpen,
@@ -152,9 +154,19 @@ export function TopHeader({
         </div>
       </div>
 
-      {/* Right: Global Save Indicator + Tìm trong truyện + Nhật ký AI + Thông báo + 3 Frameless Icons */}
+      {/* Right: Global Save Indicator + Continuity Progress + Tìm trong truyện + Nhật ký AI + Thông báo + 3 Frameless Icons */}
       <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
         {renderSaveIndicator()}
+
+        {activeSection === 'characters' && continuityProgress && (
+          <span
+            data-continuity-progress-pill="1"
+            title={`Tiến độ phân tích từng chương của tập hiện tại: ${continuityProgress.summarized}/${continuityProgress.total}`}
+            className="inline-flex items-center px-2.5 py-1 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-semibold whitespace-nowrap shrink-0"
+          >
+            Đã phân tích: {continuityProgress.summarized}/{continuityProgress.total}
+          </span>
+        )}
 
         {/* Tìm trong truyện (VS Code-style Search Sidebar toggle) */}
         <button

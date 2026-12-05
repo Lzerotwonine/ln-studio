@@ -1,10 +1,12 @@
 import { Cpu } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { fetchTaskModels } from '../lib/api'
+import { getCached, setCached } from '../lib/viewCache'
 import {
   formatModelOptionLabel,
   RECOMMENDED_MODEL_IDS,
   type TaskModelKey,
+  type TaskModelsResponse,
 } from '../types'
 
 interface TaskModelSelectorProps {
@@ -24,15 +26,40 @@ export function TaskModelSelector({
   compact = false,
   variant = 'default',
 }: TaskModelSelectorProps) {
-  const [defaultModel, setDefaultModel] = useState<string>('')
-  const [options, setOptions] = useState<string[]>(RECOMMENDED_MODEL_IDS)
+  const cachedTaskModels = getCached<TaskModelsResponse>('task-models:all')
+  const [defaultModel, setDefaultModel] = useState<string>(
+    () => cachedTaskModels?.tasks?.[taskKey]?.primary ?? '',
+  )
+  const [options, setOptions] = useState<string[]>(() =>
+    cachedTaskModels
+      ? Array.from(
+          new Set([
+            ...(cachedTaskModels.available_models ?? []),
+            ...RECOMMENDED_MODEL_IDS,
+          ]),
+        )
+      : RECOMMENDED_MODEL_IDS,
+  )
   const [customMode, setCustomMode] = useState(false)
   const [customInput, setCustomInput] = useState('')
 
   useEffect(() => {
+    const cached = getCached<TaskModelsResponse>('task-models:all')
+    if (cached) {
+      const assigned = cached.tasks?.[taskKey]
+      if (assigned?.primary) {
+        setDefaultModel(assigned.primary)
+      }
+      const merged = Array.from(
+        new Set([...(cached.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
+      )
+      setOptions(merged)
+      return
+    }
     let active = true
     fetchTaskModels()
       .then((res) => {
+        setCached('task-models:all', res)
         if (!active) return
         const assigned = res.tasks?.[taskKey]
         if (assigned?.primary) {

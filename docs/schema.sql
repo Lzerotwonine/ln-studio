@@ -80,7 +80,8 @@ CREATE TABLE IF NOT EXISTS characters (
     series_id INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
     canonical_name TEXT NOT NULL,           -- Tên gốc (JP/ZH/KO)
     display_name TEXT NOT NULL,             -- Romaji / Tên tiếng Việt
-    ai_display_name TEXT DEFAULT '',        -- Tên gốc AI đề xuất để khôi phục
+    ai_display_name TEXT DEFAULT '',        -- Tên hiển thị AI đề xuất để khôi phục
+    ai_canonical_name TEXT DEFAULT '',      -- Tên gốc AI đề xuất để khôi phục
     aliases_json TEXT DEFAULT '[]',         -- JSON array các biệt danh ["ルディ", "泥沼のルーデウス"]
     archetype TEXT DEFAULT 'NORMAL',
     default_pair TEXT DEFAULT 'Tôi-Cậu',
@@ -177,3 +178,12 @@ CREATE TABLE IF NOT EXISTS reference_files (
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(pack_name, filename)
 );
+
+-- 11. Composite Indexes tối ưu truy vấn lọc/sắp xếp nặng (Đợt P)
+-- Lưu ý: idx_relationships_series_valid_vol được tạo trong init_db() sau bước migration valid_from_vol để tương thích DB cũ.
+CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status
+    ON glossary_terms(series_id, status);
+CREATE INDEX IF NOT EXISTS idx_volume_glossary_freq_vol_term
+    ON volume_glossary_freq(volume_id, term_id);
+CREATE INDEX IF NOT EXISTS idx_chapters_volume_index
+    ON chapters(volume_id, chapter_index);

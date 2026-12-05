@@ -295,6 +295,7 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
             canonical_name=str(r["canonical_name"]),
             display_name=str(r["display_name"]),
             ai_display_name=str(r["ai_display_name"] or r["display_name"]),
+            ai_canonical_name=str(r["ai_canonical_name"] or r["canonical_name"]),
             aliases=_parse_aliases(r["aliases_json"]),
             archetype=str(r["archetype"] or "NORMAL"),
             default_pair=str(r["default_pair"] or "Tôi-Cậu"),
@@ -336,16 +337,17 @@ def create_character(
             cur = conn.execute(
                 """
                 INSERT INTO characters (
-                    series_id, canonical_name, display_name, ai_display_name, aliases_json,
-                    archetype, default_pair, rtas_baseline, first_seen_vol
+                    series_id, canonical_name, display_name, ai_display_name, ai_canonical_name,
+                    aliases_json, archetype, default_pair, rtas_baseline, first_seen_vol
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     series_id,
                     payload.canonical_name.strip(),
                     disp,
                     disp,
+                    payload.canonical_name.strip(),
                     aliases_json,
                     payload.archetype.strip() or "NORMAL",
                     payload.default_pair.strip() or "Tôi-Cậu",
@@ -376,6 +378,7 @@ def create_character(
         canonical_name=payload.canonical_name.strip(),
         display_name=disp,
         ai_display_name=disp,
+        ai_canonical_name=payload.canonical_name.strip(),
         aliases=aliases_clean,
         archetype=payload.archetype.strip() or "NORMAL",
         default_pair=payload.default_pair.strip() or "Tôi-Cậu",
@@ -394,11 +397,21 @@ def update_character(character_id: int, payload: CharacterUpdate) -> dict[str, A
     updates: list[str] = []
     params: list[Any] = []
     if payload.canonical_name is not None:
+        cleaned_canon = payload.canonical_name.strip()
+        if not cleaned_canon:
+            raise HTTPException(
+                status_code=400, detail="Tên gốc nhân vật không được để trống."
+            )
         updates.append("canonical_name = ?")
-        params.append(payload.canonical_name.strip())
+        params.append(cleaned_canon)
     if payload.display_name is not None:
+        cleaned_disp = payload.display_name.strip()
+        if not cleaned_disp:
+            raise HTTPException(
+                status_code=400, detail="Tên hiển thị nhân vật không được để trống."
+            )
         updates.append("display_name = ?")
-        params.append(payload.display_name.strip())
+        params.append(cleaned_disp)
     if payload.aliases is not None:
         cleaned = [a.strip() for a in payload.aliases if a.strip()]
         updates.append("aliases_json = ?")
@@ -422,7 +435,10 @@ def update_character(character_id: int, payload: CharacterUpdate) -> dict[str, A
             try:
                 conn.execute(f"UPDATE characters SET {', '.join(updates)} WHERE id = ?", params)
             except sqlite3.IntegrityError:
-                raise HTTPException(status_code=409, detail="Tên gốc nhân vật bị trùng.")
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Tên gốc nhân vật '{payload.canonical_name.strip() if payload.canonical_name else ''}' đã tồn tại trong bộ truyện này.",
+                )
         row = conn.execute("SELECT * FROM characters WHERE id = ?", (character_id,)).fetchone()
 
         if payload.sync_glossary and payload.display_name is not None and payload.display_name.strip():
@@ -447,6 +463,7 @@ def update_character(character_id: int, payload: CharacterUpdate) -> dict[str, A
         "canonical_name": row["canonical_name"],
         "display_name": row["display_name"],
         "ai_display_name": str(row["ai_display_name"] or row["display_name"]),
+        "ai_canonical_name": str(row["ai_canonical_name"] or row["canonical_name"]),
         "aliases": _parse_aliases(row["aliases_json"]),
         "archetype": row["archetype"],
         "default_pair": row["default_pair"],

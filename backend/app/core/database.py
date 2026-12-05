@@ -624,7 +624,7 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 "ALTER TABLE sensitive_masks ADD COLUMN source_lang TEXT NOT NULL DEFAULT 'all'"
             )
 
-        # Idempotent schema migration: characters.ai_display_name + backfill from display_name
+        # Idempotent schema migration: characters.ai_display_name + ai_canonical_name + backfill
         char_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(characters)").fetchall()
         }
@@ -632,11 +632,22 @@ def init_db(db_path: Path | str | None = None) -> Path:
             conn.execute(
                 "ALTER TABLE characters ADD COLUMN ai_display_name TEXT DEFAULT ''"
             )
+        if "ai_canonical_name" not in char_cols:
+            conn.execute(
+                "ALTER TABLE characters ADD COLUMN ai_canonical_name TEXT DEFAULT ''"
+            )
         conn.execute(
             """
             UPDATE characters
             SET ai_display_name = display_name
             WHERE TRIM(COALESCE(ai_display_name, '')) = ''
+            """
+        )
+        conn.execute(
+            """
+            UPDATE characters
+            SET ai_canonical_name = canonical_name
+            WHERE TRIM(COALESCE(ai_canonical_name, '')) = ''
             """
         )
 
@@ -775,5 +786,19 @@ def init_db(db_path: Path | str | None = None) -> Path:
 
         # Seed 6 curated default prompt presets
         seed_default_presets(conn)
+
+        # Idempotent composite indexes for heavy filter/sort queries (Batch P)
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status ON glossary_terms(series_id, status)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_volume_glossary_freq_vol_term ON volume_glossary_freq(volume_id, term_id)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_chapters_volume_index ON chapters(volume_id, chapter_index)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_relationships_series_valid_vol ON relationships(series_id, valid_from_vol)"
+        )
 
     return resolved_path

@@ -306,29 +306,7 @@ export function DashboardPage({
     : 0
 
   return (
-    <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-      {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-            Quản lý truyện
-          </h2>
-          <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-            Theo dõi tiến độ dịch từng bộ truyện, tổ chức tập hoặc quyển và đi
-            nhanh tới từng bước làm việc.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={openCreateSeriesModal}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors cursor-pointer"
-        >
-          <FolderPlus className="w-4 h-4" />
-          Tạo bộ truyện mới
-        </button>
-      </div>
-
+    <div className="max-w-7xl mx-auto p-4 sm:p-5 space-y-4">
       {/* Feedback Banners */}
       {errorMsg && (
         <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-sm">
@@ -354,10 +332,22 @@ export function DashboardPage({
         {/* Left: Visual Series Catalog */}
         <section className="lg:col-span-4 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
           <div className="p-4 border-b border-slate-200 dark:border-zinc-800 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-indigo-500" />
-              Thư viện Bộ truyện ({filteredSeries.length})
-            </h3>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-indigo-500" />
+                Thư viện Bộ truyện ({filteredSeries.length})
+              </h3>
+              <button
+                type="button"
+                data-create-series-icon-btn="1"
+                onClick={openCreateSeriesModal}
+                title="Tạo truyện mới"
+                aria-label="Tạo truyện mới"
+                className="!min-h-0 inline-flex items-center justify-center w-7 h-7 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors cursor-pointer shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+              </button>
+            </div>
 
             <div className="flex gap-2">
               <div className="relative flex-1">

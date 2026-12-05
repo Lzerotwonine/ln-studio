@@ -35,6 +35,7 @@ import { createPortal } from 'react-dom'
 import { ActionMenu } from '../components/ActionMenu'
 import { MarkdownPreview } from '../components/MarkdownPreview'
 import { SafeReaderView } from '../components/SafeReaderView'
+import { TableLoadingBar } from '../components/TableLoadingBar'
 import {
   type AlignmentWidgetSpec,
   type EditorSelectionRange,
@@ -47,9 +48,16 @@ import {
   fetchVolumeChapters,
   getVolumeDocxExportUrl,
   getVolumeEpubExportUrl,
+  isRequestCanceled,
   retranslateChapterSelection,
   saveChapterTranslation,
 } from '../lib/api'
+import {
+  getCached,
+  invalidateCachePrefix,
+  isDataEqual,
+  setCached,
+} from '../lib/viewCache'
 import {
   type RawAlignmentSpacer,
   alignmentSpacersEqual,
@@ -356,6 +364,20 @@ function loadSavedProofreadFontSize(): number {
   return 16
 }
 
+const PROOFREAD_SYNC_SCROLL_KEY = 'ln-studio-proofread-sync-scroll'
+
+function loadSavedProofreadSyncScroll(): boolean {
+  if (typeof window === 'undefined') return true
+  try {
+    const raw = window.localStorage.getItem(PROOFREAD_SYNC_SCROLL_KEY)
+    if (raw === '0' || raw === 'false') return false
+    if (raw === '1' || raw === 'true') return true
+  } catch {
+    // ignore
+  }
+  return true
+}
+
 function loadChapterScrollPositions(
   chapterId: number | null,
 ): { rawScrollTop: number; trScrollTop: number } | null {
@@ -427,15 +449,41 @@ export function ProofreadTab({
   onJumpConsumed,
   silentReloadToken = 0,
 }: ProofreadTabProps) {
-  const [chapters, setChapters] = useState<ChapterSummary[]>([])
-  const [activeChapterId, setActiveChapterId] = useState<number | null>(null)
+  const initialCachedChapters = selectedVolume
+    ? getCached<ChapterSummary[]>(`proofread:chapters:${selectedVolume.id}`)
+    : undefined
+  const resolvedInitialChapterId = (() => {
+    if (!initialCachedChapters || initialCachedChapters.length === 0) return null
+    if (
+      initialChapterId &&
+      initialCachedChapters.some((ch) => ch.id === initialChapterId)
+    ) {
+      return initialChapterId
+    }
+    return initialCachedChapters[0].id
+  })()
+  const initialCachedChapterData = resolvedInitialChapterId
+    ? getCached<ChapterProofreadData>(`proofread:ch:${resolvedInitialChapterId}`)
+    : undefined
+
+  const [chapters, setChapters] = useState<ChapterSummary[]>(
+    () => initialCachedChapters ?? [],
+  )
+  const [chaptersLoaded, setChaptersLoaded] = useState<boolean>(
+    () => initialCachedChapters !== undefined,
+  )
+  const [activeChapterId, setActiveChapterId] = useState<number | null>(
+    () => resolvedInitialChapterId,
+  )
   const initialChapterIdRef = useRef<number | null>(initialChapterId)
   initialChapterIdRef.current = initialChapterId
   const [chapterData, setChapterData] = useState<ChapterProofreadData | null>(
-    null,
+    () => initialCachedChapterData ?? null,
   )
   const [loadingChapter, setLoadingChapter] = useState(false)
   const chapterLoadSeqRef = useRef(0)
+  const chapterAbortRef = useRef<AbortController | null>(null)
+  const prevVolumeIdRef = useRef<number | null>(selectedVolume?.id ?? null)
 
   // Layout & View modes — auto-default to single-pane on narrow screens (< 768px)
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
@@ -451,7 +499,9 @@ export function ProofreadTab({
     restoreContext ? restoreContext.rawViewMode : 'markdown',
   )
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit')
-  const [syncScroll, setSyncScroll] = useState<boolean>(true)
+  const [syncScroll, setSyncScroll] = useState<boolean>(
+    loadSavedProofreadSyncScroll,
+  )
   const [fontSize, setFontSize] = useState<number>(loadSavedProofreadFontSize)
 
   useEffect(() => {
@@ -461,6 +511,17 @@ export function ProofreadTab({
       // ignore
     }
   }, [fontSize])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PROOFREAD_SYNC_SCROLL_KEY,
+        syncScroll ? '1' : '0',
+      )
+    } catch {
+      // ignore
+    }
+  }, [syncScroll])
 
   // Paragraph alignment spacers & Phase 2 real-DOM compensation (active in Split + Sync + Markdown + Edit)
   const [rawSpacersByLine, setRawSpacersByLine] = useState<
@@ -521,9 +582,17 @@ export function ProofreadTab({
     return () => mq.removeEventListener('change', onChange)
   }, [])
 
-  // Editor & Auto-save state
-  const [draftText, setDraftText] = useState('')
-  const [savedText, setSavedText] = useState('')
+  // Editor & Auto-save state (hydrated from SWR cache to prevent empty editor flash)
+  const [draftText, setDraftText] = useState(
+    () => initialCachedChapterData?.translated_text ?? '',
+  )
+  const [savedText, setSavedText] = useState(
+    () => initialCachedChapterData?.translated_text ?? '',
+  )
+  const draftTextRef = useRef(draftText)
+  draftTextRef.current = draftText
+  const savedTextRef = useRef(savedText)
+  savedTextRef.current = savedText
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
   const prevSilentReloadRef = useRef<number>(silentReloadToken)
@@ -719,78 +788,156 @@ export function ProofreadTab({
 
   const volumeId = selectedVolume?.id ?? null
 
-  // Reset all state & reload chapters cleanly whenever active volume changes
+  // Load / revalidate chapters cleanly whenever active volume changes (SWR cache prevents flicker on tab switch)
   useEffect(() => {
     chapterLoadSeqRef.current += 1
-    setChapters([])
-    setActiveChapterId(null)
-    setChapterData(null)
-    setDraftText('')
-    setSavedText('')
-    setSaveState('saved')
-    setSelectionInfo(null)
-    setHoveredTerm(null)
-    rawSpacersRef.current = {}
-    trWidgetsRef.current = []
-    rawTopPadRef.current = 0
-    trTopPadRef.current = 0
-    trMeasuredCacheRef.current = { sig: '', heights: {} }
-    setRawSpacersByLine({})
-    setTrAlignmentWidgets([])
-    setRawTopPadPx(0)
-    setTrTopPadPx(0)
-    setErrorMsg(null)
+    chapterAbortRef.current?.abort()
+    const volumeChanged = prevVolumeIdRef.current !== volumeId
+    prevVolumeIdRef.current = volumeId
 
-    if (!volumeId) return
+    if (!volumeId) {
+      setChapters([])
+      setChaptersLoaded(true)
+      setActiveChapterId(null)
+      setChapterData(null)
+      setDraftText('')
+      setSavedText('')
+      setSaveState('saved')
+      setSelectionInfo(null)
+      setHoveredTerm(null)
+      setErrorMsg(null)
+      return
+    }
 
+    const chListKey = `proofread:chapters:${volumeId}`
+    const cachedList = getCached<ChapterSummary[]>(chListKey)
+    if (volumeChanged) {
+      setSelectionInfo(null)
+      setHoveredTerm(null)
+      rawSpacersRef.current = {}
+      trWidgetsRef.current = []
+      rawTopPadRef.current = 0
+      trTopPadRef.current = 0
+      trMeasuredCacheRef.current = { sig: '', heights: {} }
+      setRawSpacersByLine({})
+      setTrAlignmentWidgets([])
+      setRawTopPadPx(0)
+      setTrTopPadPx(0)
+      setErrorMsg(null)
+      if (cachedList) {
+        setChapters(cachedList)
+        setChaptersLoaded(true)
+        const preferred = initialChapterIdRef.current
+        const matched = preferred
+          ? cachedList.find((ch) => ch.id === preferred)
+          : undefined
+        const nextId = matched
+          ? matched.id
+          : cachedList.length > 0
+            ? cachedList[0].id
+            : null
+        setActiveChapterId(nextId)
+        if (nextId) {
+          const cachedCh = getCached<ChapterProofreadData>(
+            `proofread:ch:${nextId}`,
+          )
+          if (cachedCh) {
+            setChapterData(cachedCh)
+            setDraftText(cachedCh.translated_text)
+            setSavedText(cachedCh.translated_text)
+            setSaveState('saved')
+          }
+        }
+      } else {
+        setChaptersLoaded(false)
+      }
+    }
+
+    const ctrl = new AbortController()
     let cancelled = false
-    fetchVolumeChapters(volumeId)
+    fetchVolumeChapters(volumeId, { signal: ctrl.signal })
       .then((list) => {
         if (cancelled) return
-        setChapters(list)
+        setCached(chListKey, list)
+        setChapters((prev) => (isDataEqual(prev, list) ? prev : list))
+        setChaptersLoaded(true)
         const preferred = initialChapterIdRef.current
         const matched = preferred
           ? list.find((ch) => ch.id === preferred)
           : undefined
         const nextId = matched ? matched.id : list.length > 0 ? list[0].id : null
-        setActiveChapterId(nextId)
+        setActiveChapterId((prevId) => {
+          if (prevId !== null && list.some((ch) => ch.id === prevId)) {
+            return prevId
+          }
+          return nextId
+        })
         onActiveChapterChange?.(volumeId, nextId)
       })
       .catch((err) => {
-        if (!cancelled) setErrorMsg(extractErrorMessage(err))
+        if (!cancelled && !isRequestCanceled(err)) {
+          setErrorMsg(extractErrorMessage(err))
+        }
       })
 
     return () => {
       cancelled = true
+      ctrl.abort()
     }
   }, [volumeId, onActiveChapterChange])
 
   const loadChapterData = useCallback(
     async (chapterId: number, opts?: { silent?: boolean }) => {
       const silent = Boolean(opts?.silent)
+      chapterAbortRef.current?.abort()
+      const ctrl = new AbortController()
+      chapterAbortRef.current = ctrl
       const seq = ++chapterLoadSeqRef.current
+      const chKey = `proofread:ch:${chapterId}`
+      const cached = !silent ? getCached<ChapterProofreadData>(chKey) : undefined
+      if (cached) {
+        setChapterData((prev) => (isDataEqual(prev, cached) ? prev : cached))
+        setDraftText(cached.translated_text)
+        setSavedText(cached.translated_text)
+        setSaveState('saved')
+      }
       if (!silent) {
         setLoadingChapter(true)
         setSelectionInfo(null)
         setHoveredTerm(null)
-        rawSpacersRef.current = {}
-        trWidgetsRef.current = []
-        rawTopPadRef.current = 0
-        trTopPadRef.current = 0
-        trMeasuredCacheRef.current = { sig: '', heights: {} }
-        setRawSpacersByLine({})
-        setTrAlignmentWidgets([])
-        setRawTopPadPx(0)
-        setTrTopPadPx(0)
+        if (!cached) {
+          rawSpacersRef.current = {}
+          trWidgetsRef.current = []
+          rawTopPadRef.current = 0
+          trTopPadRef.current = 0
+          trMeasuredCacheRef.current = { sig: '', heights: {} }
+          setRawSpacersByLine({})
+          setTrAlignmentWidgets([])
+          setRawTopPadPx(0)
+          setTrTopPadPx(0)
+        }
       }
       setErrorMsg(null)
       try {
-        const data = await fetchChapterProofread(chapterId)
-        if (seq !== chapterLoadSeqRef.current) return
-        setChapterData(data)
-        setDraftText(data.translated_text)
-        setSavedText(data.translated_text)
-        setSaveState('saved')
+        const data = await fetchChapterProofread(chapterId, {
+          signal: ctrl.signal,
+        })
+        if (seq !== chapterLoadSeqRef.current || ctrl.signal.aborted) return
+        setCached(chKey, data)
+        const userHasUnsavedEdits =
+          cached &&
+          chapterData?.id === chapterId &&
+          draftTextRef.current !== savedTextRef.current
+        setChapterData((prev) => (isDataEqual(prev, data) ? prev : data))
+        if (!userHasUnsavedEdits) {
+          setDraftText((prev) =>
+            prev === data.translated_text ? prev : data.translated_text,
+          )
+          setSavedText((prev) =>
+            prev === data.translated_text ? prev : data.translated_text,
+          )
+          setSaveState('saved')
+        }
 
         if (!silent) {
           if (explicitChapterSwitchRef.current) {
@@ -816,7 +963,7 @@ export function ProofreadTab({
           }
         }
       } catch (err) {
-        if (seq !== chapterLoadSeqRef.current) return
+        if (isRequestCanceled(err) || seq !== chapterLoadSeqRef.current) return
         setErrorMsg(extractErrorMessage(err))
       } finally {
         if (!silent && seq === chapterLoadSeqRef.current) {
@@ -841,16 +988,21 @@ export function ProofreadTab({
         const res = await saveChapterTranslation(chapterId, textToSave)
         setSavedText(textToSave)
         setSaveState('saved')
-        setChapterData((prev) =>
-          prev && prev.id === chapterId
-            ? {
-                ...prev,
-                translated_text: textToSave,
-                char_ratio: res.char_ratio,
-                status: res.status as ChapterProofreadData['status'],
-              }
-            : prev,
-        )
+        setChapterData((prev) => {
+          if (!prev || prev.id !== chapterId) return prev
+          const updated = {
+            ...prev,
+            translated_text: textToSave,
+            char_ratio: res.char_ratio,
+            status: res.status as ChapterProofreadData['status'],
+          }
+          setCached(`proofread:ch:${chapterId}`, updated)
+          return updated
+        })
+        if (volumeId) {
+          invalidateCachePrefix(`translate:${volumeId}`)
+          invalidateCachePrefix(`chapters:${volumeId}`)
+        }
       } catch (err) {
         setSaveState('error')
         setErrorMsg(extractErrorMessage(err))
@@ -3019,25 +3171,30 @@ export function ProofreadTab({
             {layoutMode === 'split' && (
               <button
                 type="button"
+                data-proofread-sync-btn="1"
                 onClick={handleToggleSyncScroll}
                 aria-pressed={syncScroll}
+                aria-label={
+                  syncScroll
+                    ? 'Tắt Đồng bộ cuộn'
+                    : 'Bật Đồng bộ cuộn'
+                }
                 title={
                   syncScroll
-                    ? 'Đang bật Đồng bộ cuộn và Đối chiếu thẳng hàng từng đoạn (bấm để tắt và cuộn 2 khung độc lập)'
-                    : 'Đang tắt Đồng bộ cuộn — hai khung cuộn độc lập (bấm để bật đối chiếu thẳng hàng và cuộn cứng)'
+                    ? 'Đồng bộ cuộn đang BẬT — đối chiếu thẳng hàng từng đoạn (bấm để tắt và cuộn 2 khung độc lập)'
+                    : 'Đồng bộ cuộn đang TẮT — hai khung cuộn độc lập (bấm để bật đối chiếu thẳng hàng và cuộn cứng)'
                 }
-                className={`hidden md:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`hidden md:inline-flex !min-h-0 items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                   syncScroll
-                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
-                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-500 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
                 }`}
               >
                 {syncScroll ? (
-                  <Link2 className="w-3.5 h-3.5" />
+                  <Link2 className="w-4 h-4" />
                 ) : (
-                  <Unlink2 className="w-3.5 h-3.5" />
+                  <Unlink2 className="w-4 h-4" />
                 )}
-                <span>Đồng bộ cuộn</span>
               </button>
             )}
 
@@ -3148,8 +3305,10 @@ export function ProofreadTab({
         )}
       </header>
 
+      <TableLoadingBar active={loadingChapter} />
+
       {/* Main Workspace */}
-      {chapters.length === 0 ? (
+      {chaptersLoaded && chapters.length === 0 ? (
         <div className="flex-1 flex items-center justify-center p-8">
           <div className="text-center space-y-2 text-sm text-slate-500 dark:text-zinc-400">
             <BookOpen className="w-8 h-8 mx-auto text-slate-300 dark:text-zinc-600" />
@@ -3196,9 +3355,11 @@ export function ProofreadTab({
                       style={{ height: `${rawTopPadPx}px` }}
                     />
                   )}
-                  {loadingChapter ? (
-                    <div className="p-6 text-sm text-slate-400 font-sans">
-                      Đang tải nội dung chương...
+                  {loadingChapter && !chapterData ? (
+                    <div className="p-6 space-y-3">
+                      <div className="h-4 w-3/4 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
+                      <div className="h-4 w-5/6 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
+                      <div className="h-4 w-2/3 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
                     </div>
                   ) : (
                     <div
@@ -3277,9 +3438,11 @@ export function ProofreadTab({
                   onMouseUp={captureRawSelection}
                   className="flex-1 overflow-y-auto [scrollbar-gutter:stable]"
                 >
-                  {loadingChapter ? (
-                    <div className="p-6 text-sm text-slate-400 font-sans">
-                      Đang tải nội dung chương...
+                  {loadingChapter && !chapterData ? (
+                    <div className="p-6 space-y-3">
+                      <div className="h-4 w-3/4 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
+                      <div className="h-4 w-5/6 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
+                      <div className="h-4 w-2/3 rounded bg-slate-200/70 dark:bg-zinc-800 animate-pulse" />
                     </div>
                   ) : chapterData && rawViewMode === 'reader' ? (
                     <SafeReaderView

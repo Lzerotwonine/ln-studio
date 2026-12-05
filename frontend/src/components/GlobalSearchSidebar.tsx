@@ -10,8 +10,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   extractErrorMessage,
   findReplaceVolume,
+  isRequestCanceled,
   searchVolumeChapters,
 } from '../lib/api'
+import { TableLoadingBar } from './TableLoadingBar'
 import type {
   ProofreadJumpTarget,
   SearchScope,
@@ -120,8 +122,15 @@ export function GlobalSearchSidebar({
   >({})
 
   const searchSeqRef = useRef(0)
+  const abortCtrlRef = useRef<AbortController | null>(null)
   const queryInputRef = useRef<HTMLInputElement | null>(null)
   const volumeId = volume?.id ?? null
+
+  useEffect(() => {
+    return () => {
+      abortCtrlRef.current?.abort()
+    }
+  }, [])
 
   useEffect(() => {
     if (open) {
@@ -140,6 +149,7 @@ export function GlobalSearchSidebar({
 
   const executeSearch = useCallback(
     async (targetVolId: number, q: string) => {
+      abortCtrlRef.current?.abort()
       const seq = ++searchSeqRef.current
       if (!q) {
         setResult(null)
@@ -147,22 +157,27 @@ export function GlobalSearchSidebar({
         setLoading(false)
         return
       }
+      const ctrl = new AbortController()
+      abortCtrlRef.current = ctrl
       setLoading(true)
       setErrorMsg(null)
       try {
-        const res = await searchVolumeChapters(targetVolId, {
-          query: q,
-          scope,
-          use_regex: useRegex,
-          case_sensitive: caseSensitive,
-          whole_word: wholeWord,
-          max_matches_per_chapter: 120,
-        })
+        const res = await searchVolumeChapters(
+          targetVolId,
+          {
+            query: q,
+            scope,
+            use_regex: useRegex,
+            case_sensitive: caseSensitive,
+            whole_word: wholeWord,
+            max_matches_per_chapter: 120,
+          },
+          { signal: ctrl.signal },
+        )
         if (seq !== searchSeqRef.current) return
         setResult(res)
       } catch (err) {
-        if (seq !== searchSeqRef.current) return
-        setResult(null)
+        if (isRequestCanceled(err) || seq !== searchSeqRef.current) return
         setErrorMsg(extractErrorMessage(err))
       } finally {
         if (seq === searchSeqRef.current) {
@@ -518,6 +533,7 @@ export function GlobalSearchSidebar({
               </div>
             )}
           </div>
+          <TableLoadingBar active={loading} />
 
           {/* Results tree */}
           <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">

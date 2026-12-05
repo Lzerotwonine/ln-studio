@@ -14,10 +14,18 @@ import {
   extractErrorMessage,
   fetchChapterDetail,
   fetchVolumeChapters,
+  isRequestCanceled,
   mergeChapterNext,
   splitChapterAtOffset,
   updateChapter,
 } from '../lib/api'
+import {
+  getCached,
+  invalidateCachePrefix,
+  isDataEqual,
+  setCached,
+} from '../lib/viewCache'
+import { TableLoadingBar, TableSkeletonRows } from './TableLoadingBar'
 import type {
   ChapterDetail,
   ChapterStatus,
@@ -43,8 +51,15 @@ export function ChapterManagerPanel({
   onNotify,
   onError,
 }: ChapterManagerPanelProps) {
-  const [chapters, setChapters] = useState<ChapterSummary[]>([])
+  const cacheKey = `chapters:${volume.id}`
+  const [chapters, setChapters] = useState<ChapterSummary[]>(
+    () => getCached<ChapterSummary[]>(cacheKey) ?? [],
+  )
+  const [hasLoaded, setHasLoaded] = useState<boolean>(
+    () => getCached<ChapterSummary[]>(cacheKey) !== undefined,
+  )
   const [loading, setLoading] = useState(false)
+  const abortRef = useRef<AbortController | null>(null)
 
   // Paste new chapter modal
   const [pasteOpen, setPasteOpen] = useState(false)
@@ -63,30 +78,58 @@ export function ChapterManagerPanel({
   const splitTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   const loadChapters = useCallback(async () => {
+    abortRef.current?.abort()
+    const ctrl = new AbortController()
+    abortRef.current = ctrl
+    const key = `chapters:${volume.id}`
+    const cached = getCached<ChapterSummary[]>(key)
+    if (cached) {
+      setChapters((prev) => (isDataEqual(prev, cached) ? prev : cached))
+      setHasLoaded(true)
+    }
     setLoading(true)
     try {
-      const list = await fetchVolumeChapters(volume.id)
-      setChapters(list)
+      const list = await fetchVolumeChapters(volume.id, { signal: ctrl.signal })
+      if (ctrl.signal.aborted) return
+      setCached(key, list)
+      setChapters((prev) => (isDataEqual(prev, list) ? prev : list))
+      setHasLoaded(true)
     } catch (err) {
+      if (isRequestCanceled(err)) return
       onError(extractErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (!ctrl.signal.aborted) {
+        setLoading(false)
+      }
     }
   }, [volume.id, onError])
 
   useEffect(() => {
-    setChapters([])
     void loadChapters()
+    return () => {
+      abortRef.current?.abort()
+    }
   }, [loadChapters, refreshSignal])
+
+  const invalidateChapterCaches = useCallback(() => {
+    invalidateCachePrefix(`chapters:${volume.id}`)
+    invalidateCachePrefix(`translate:${volume.id}`)
+    invalidateCachePrefix(`proofread:`)
+    invalidateCachePrefix(`continuity:${volume.id}`)
+  }, [volume.id])
 
   const handleRename = async (ch: ChapterSummary, nextTitle: string) => {
     const cleaned = nextTitle.trim()
     if (!cleaned || cleaned === ch.title) return
     try {
       const updated = await updateChapter(ch.id, { title: cleaned })
-      setChapters((prev) =>
-        prev.map((item) => (item.id === updated.id ? updated : item)),
-      )
+      setChapters((prev) => {
+        const next = prev.map((item) => (item.id === updated.id ? updated : item))
+        setCached(`chapters:${volume.id}`, next)
+        return next
+      })
+      invalidateCachePrefix(`translate:${volume.id}`)
+      invalidateCachePrefix(`proofread:`)
       onNotify(`Đã đổi tên Chương ${ch.chapter_index}.`)
     } catch (err) {
       onError(extractErrorMessage(err))
@@ -106,6 +149,7 @@ export function ChapterManagerPanel({
       setPasteTitle('')
       setPasteRaw('')
       onNotify(`Đã thêm Chương ${created.chapter_index}: ${created.title}.`)
+      invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
       onError(extractErrorMessage(err))
@@ -125,6 +169,7 @@ export function ChapterManagerPanel({
     try {
       await deleteSingleChapter(ch.id)
       onNotify(`Đã xóa Chương ${ch.chapter_index}.`)
+      invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
       onError(extractErrorMessage(err))
@@ -144,6 +189,7 @@ export function ChapterManagerPanel({
       onNotify(
         `Đã gộp thành Chương ${res.chapter_index} (${res.raw_chars.toLocaleString('vi-VN')} ký tự Raw).`,
       )
+      invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
       onError(extractErrorMessage(err))
@@ -188,6 +234,7 @@ export function ChapterManagerPanel({
       onNotify(
         `Đã tách thành Chương ${res.first_chapter_index} và Chương ${res.second_chapter_index} (tổng ${res.total_chapters} chương).`,
       )
+      invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
       onError(extractErrorMessage(err))
@@ -231,9 +278,15 @@ export function ChapterManagerPanel({
         </div>
       </div>
 
-      {loading ? (
-        <div className="p-8 text-center text-xs text-slate-400">
-          Đang tải danh sách chương...
+      <TableLoadingBar active={loading} />
+
+      {!hasLoaded && loading && chapters.length === 0 ? (
+        <div className="flex-1 min-h-0 overflow-hidden">
+          <table className="w-full text-left text-xs border-collapse">
+            <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+              <TableSkeletonRows rows={8} cols={5} />
+            </tbody>
+          </table>
         </div>
       ) : chapters.length === 0 ? (
         <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400 space-y-2">

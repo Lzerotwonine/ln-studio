@@ -10,6 +10,7 @@ import {
   fetchSeriesList,
   fetchVolumes,
 } from './lib/api'
+import { getCached, invalidateCachePrefix, setCached } from './lib/viewCache'
 import {
   type AppearanceSettings,
   applyAppearanceToDom,
@@ -199,6 +200,10 @@ export function App() {
   const [globalSaveState, setGlobalSaveState] = useState<GlobalSaveState>({
     status: 'idle',
   })
+  const [continuityProgress, setContinuityProgress] = useState<{
+    summarized: number
+    total: number
+  } | null>(null)
   const [notifications, setNotifications] = useState<AppNotification[]>([])
   const notifiedJobIdsRef = useRef<Set<string>>(new Set())
   const appMountedAtSecRef = useRef<number>(Date.now() / 1000)
@@ -275,9 +280,12 @@ export function App() {
     setNotifications([])
   }, [])
 
-  // Reset global save indicator when switching tabs
+  // Reset global save indicator & tab-specific header pills when switching tabs
   useEffect(() => {
     setGlobalSaveState({ status: 'idle' })
+    if (activeSection !== 'characters') {
+      setContinuityProgress(null)
+    }
   }, [activeSection])
 
   // Global shortcut Ctrl+Shift+F -> toggle Tìm trong truyện
@@ -417,8 +425,14 @@ export function App() {
         }
         return
       }
+      const cacheKey = `volumes:${seriesId}`
+      const cachedVols = getCached<Volume[]>(cacheKey)
+      if (cachedVols && cachedVols.length > 0) {
+        setVolumes(cachedVols)
+      }
       try {
         const vList = await fetchVolumes(seriesId)
+        setCached(cacheKey, vList)
         setVolumes(vList)
         setSelectedVolume((prev) => {
           if (vList.length === 0) {
@@ -826,6 +840,7 @@ export function App() {
           activeSection={activeSection}
           hasActiveVolume={selectedVolume !== null}
           globalSaveState={globalSaveState}
+          continuityProgress={continuityProgress}
           globalSearchOpen={globalSearchOpen}
           onToggleGlobalSearch={() => setGlobalSearchOpen((v) => !v)}
           aiLogOpen={aiLogOpen}
@@ -849,6 +864,9 @@ export function App() {
             onClose={() => setGlobalSearchOpen(false)}
             onJumpToMatch={handleJumpFromGlobalSearch}
             onDidReplace={({ totalMatches, chaptersAffected }) => {
+              invalidateCachePrefix('proofread:')
+              invalidateCachePrefix('chapters:')
+              invalidateCachePrefix('translate:')
               setProofreadSilentReloadToken((t) => t + 1)
               pushNotification({
                 level: 'success',
@@ -919,6 +937,7 @@ export function App() {
                 modelOverride={modelOverrides.continuity_map ?? ''}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
+                onProgressChange={setContinuityProgress}
               />
             )}
 

@@ -16,6 +16,7 @@ interface ActionMenuProps {
   icon?: React.ReactNode
   items: ActionMenuItem[]
   align?: 'left' | 'right'
+  compact?: boolean
 }
 
 export function ActionMenu({
@@ -23,6 +24,7 @@ export function ActionMenu({
   icon,
   items,
   align = 'right',
+  compact = false,
 }: ActionMenuProps) {
   const [open, setOpen] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -53,7 +55,11 @@ export function ActionMenu({
       <button
         type="button"
         onClick={() => setOpen((prev) => !prev)}
-        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer"
+        className={`!min-h-0 inline-flex items-center gap-1.5 border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap ${
+          compact
+            ? 'px-2.5 py-1.5 rounded-lg text-xs font-medium'
+            : 'px-3 py-2 rounded-xl text-xs font-medium'
+        }`}
       >
         {icon}
         <span>{label}</span>

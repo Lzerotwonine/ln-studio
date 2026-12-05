@@ -944,12 +944,12 @@ def run_reduce_and_merge(
             cur = conn.execute(
                 """
                 INSERT INTO characters (
-                    series_id, canonical_name, display_name, ai_display_name, aliases_json,
-                    archetype, default_pair, rtas_baseline, first_seen_vol
+                    series_id, canonical_name, display_name, ai_display_name, ai_canonical_name,
+                    aliases_json, archetype, default_pair, rtas_baseline, first_seen_vol
                 )
-                VALUES (?, ?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5, ?)
+                VALUES (?, ?, ?, ?, ?, ?, 'NORMAL', 'Tôi-Cậu', 3.5, ?)
                 """,
-                (series_id, canonical, display, ai_display, aliases_json, volume_number),
+                (series_id, canonical, display, ai_display, canonical, aliases_json, volume_number),
             )
             new_id = int(cur.lastrowid)
             new_dict = {
@@ -958,6 +958,7 @@ def run_reduce_and_merge(
                 "canonical_name": canonical,
                 "display_name": display,
                 "ai_display_name": ai_display,
+                "ai_canonical_name": canonical,
                 "aliases_json": aliases_json,
                 "archetype": "NORMAL",
                 "default_pair": "Tôi-Cậu",

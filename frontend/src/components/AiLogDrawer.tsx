@@ -281,22 +281,22 @@ export function AiLogDrawer({
   return (
     <div
       data-ai-log-drawer-overlay="1"
-      className="fixed inset-0 z-50 flex justify-end bg-slate-950/40 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex justify-end items-start pt-16 pr-3 sm:pr-4 pb-4 bg-slate-950/35 backdrop-blur-[1px]"
     >
       {/* Clickable outside backdrop to auto-close */}
       <div
         data-ai-log-backdrop="1"
-        className="flex-1"
+        className="fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Right overlay side drawer (50% viewport width on desktop, min 420px) */}
+      {/* Compact floating right overlay drawer (~2/3 previous footprint: <= 520px x 680px) */}
       <aside
         data-ai-log-drawer="1"
         role="dialog"
         aria-label="Nhật ký AI"
-        className="w-full sm:w-1/2 sm:min-w-[420px] max-w-[780px] h-full bg-zinc-950 text-zinc-100 border-l border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
+        className="relative z-10 w-[calc(100vw-24px)] sm:w-[460px] lg:w-[520px] h-[min(78vh,680px)] bg-zinc-950 text-zinc-100 rounded-2xl border border-zinc-800 shadow-2xl flex flex-col overflow-hidden"
       >
         {/* Header */}
         <div className="shrink-0 px-4 py-3 border-b border-zinc-800 flex flex-wrap items-center justify-between gap-2">

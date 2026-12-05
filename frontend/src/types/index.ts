@@ -176,12 +176,12 @@ export const RECOMMENDED_MODELS: RecommendedModelItem[] = [
   { id: 'gemini-3-flash', label: 'Gemini 3 Flash', tier: 'balanced' },
   {
     id: 'gemini-flash-latest',
-    label: 'Gemini Flash (Tự động mới nhất)',
+    label: 'Gemini Flash',
     tier: 'auto',
   },
   {
     id: 'gemini-flash-lite-latest',
-    label: 'Gemini Flash-Lite (Tự động mới nhất)',
+    label: 'Gemini Flash-Lite',
     tier: 'auto',
   },
 ]
@@ -624,6 +624,7 @@ export interface CharacterWithState {
   canonical_name: string
   display_name: string
   ai_display_name: string
+  ai_canonical_name: string
   aliases: string[]
   archetype: string
   default_pair: string

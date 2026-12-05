@@ -731,6 +731,7 @@ class CharacterWithStateResponse(BaseModel):
     canonical_name: str
     display_name: str
     ai_display_name: str = ""
+    ai_canonical_name: str = ""
     aliases: list[str]
     archetype: str
     default_pair: str
