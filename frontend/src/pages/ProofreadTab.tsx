@@ -15,15 +15,12 @@ import {
   Eye,
   FileText,
   Italic,
-  Link2,
   Quote,
   Replace,
-  Rows3,
   Save,
   Search,
   SlidersHorizontal,
   Sparkles,
-  Unlink2,
   X,
 } from 'lucide-react'
 import React, {
@@ -55,6 +52,11 @@ import {
   retranslateChapterSelection,
   saveChapterTranslation,
 } from '../lib/api'
+import {
+  type RawAlignmentSpacer,
+  alignmentSpacersEqual,
+  computeSlotAlignment,
+} from '../lib/paragraphAlignment'
 import { computeParagraphDiff } from '../lib/paragraphDiff'
 import {
   CHANGE_CASE_OPTIONS,
@@ -259,12 +261,6 @@ function tokenizeRawWithGlossary(
     }))
 }
 
-interface RawSpacerItem {
-  height: number
-  kind: 'spacer' | 'extra'
-  label?: string
-}
-
 interface PopoverAnchorRect {
   left: number
   right: number
@@ -272,6 +268,65 @@ interface PopoverAnchorRect {
   bottom: number
   width: number
   height: number
+}
+
+/**
+ * Measures the exact pure wrapped DOM height of every line in a text string at a given
+ * column width, fontFamily, fontSize, and lineHeight using a temporary hidden mirror node.
+ * This eliminates CodeMirror 6's inaccurate linear height estimates for off-screen lines.
+ */
+function measureLinesOffscreen(
+  lines: string[],
+  opts: { width: number; fontFamily: string; fontSize: number; lineHeight: string },
+): Record<number, number> {
+  const out: Record<number, number> = {}
+  if (typeof document === 'undefined' || opts.width <= 0 || lines.length === 0) {
+    return out
+  }
+  const host = document.createElement('div')
+  host.setAttribute('aria-hidden', 'true')
+  host.style.position = 'fixed'
+  host.style.top = '-99999px'
+  host.style.left = '-99999px'
+  host.style.visibility = 'hidden'
+  host.style.pointerEvents = 'none'
+  host.style.width = `${opts.width}px`
+  host.style.boxSizing = 'border-box'
+  host.style.fontFamily = opts.fontFamily
+  host.style.fontSize = `${opts.fontSize}px`
+  host.style.lineHeight = opts.lineHeight
+  host.style.whiteSpace = 'pre-wrap'
+  host.style.overflowWrap = 'break-word'
+  host.style.wordBreak = 'break-word'
+  host.style.padding = '0'
+  host.style.margin = '0'
+
+  const frag = document.createDocumentFragment()
+  const nodes: HTMLDivElement[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const div = document.createElement('div')
+    div.style.padding = '0'
+    div.style.margin = '0'
+    const text = lines[i]
+    if (text.length === 0) {
+      div.appendChild(document.createElement('br'))
+    } else {
+      div.textContent = text
+    }
+    nodes.push(div)
+    frag.appendChild(div)
+  }
+  host.appendChild(frag)
+  document.body.appendChild(host)
+  try {
+    for (let i = 0; i < nodes.length; i++) {
+      const h = nodes[i].getBoundingClientRect().height
+      if (h > 0) out[i + 1] = h
+    }
+  } finally {
+    document.body.removeChild(host)
+  }
+  return out
 }
 
 function loadChapterScrollPositions(
@@ -358,8 +413,6 @@ export function ProofreadTab({
         ? 'translated'
         : 'split',
   )
-  const [syncScroll, setSyncScroll] = useState(true)
-  const [alignParagraphs, setAlignParagraphs] = useState(true)
   const [showDiffMarkers, setShowDiffMarkers] = useState(true)
   const [diffIssueCursor, setDiffIssueCursor] = useState(-1)
   const [rawViewMode, setRawViewMode] = useState<RawViewMode>(
@@ -368,13 +421,16 @@ export function ProofreadTab({
   const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit')
   const [fontSize, setFontSize] = useState<number>(16)
 
-  // Paragraph alignment spacers (Raw side + CM6 block widgets)
+  // Paragraph alignment spacers (always auto-enabled in Song song + Markdown + Edit mode)
   const [rawSpacersByLine, setRawSpacersByLine] = useState<
-    Record<number, RawSpacerItem[]>
+    Record<number, RawAlignmentSpacer[]>
   >({})
   const [trAlignmentWidgets, setTrAlignmentWidgets] = useState<
     AlignmentWidgetSpec[]
   >([])
+  const rawSpacersRef = useRef<Record<number, RawAlignmentSpacer[]>>({})
+  const trWidgetsRef = useRef<AlignmentWidgetSpec[]>([])
+  const alignDebounceTimerRef = useRef<number | null>(null)
 
   // Synchronized scroll lock refs & scroll persistence refs
   const scrollSyncDriverRef = useRef<'raw' | 'tr' | 'programmatic' | null>(null)
@@ -621,6 +677,8 @@ export function ProofreadTab({
     setSaveState('saved')
     setSelectionInfo(null)
     setHoveredTerm(null)
+    rawSpacersRef.current = {}
+    trWidgetsRef.current = []
     setRawSpacersByLine({})
     setTrAlignmentWidgets([])
     setFrPreview(null)
@@ -656,6 +714,8 @@ export function ProofreadTab({
     setErrorMsg(null)
     setSelectionInfo(null)
     setHoveredTerm(null)
+    rawSpacersRef.current = {}
+    trWidgetsRef.current = []
     setRawSpacersByLine({})
     setTrAlignmentWidgets([])
     try {
@@ -809,143 +869,113 @@ export function ProofreadTab({
   )
 
   const alignmentActive =
-    alignParagraphs &&
     layoutMode === 'split' &&
     rawViewMode === 'markdown' &&
     viewMode === 'edit' &&
     Boolean(chapterData)
 
-  // Compute paragraph alignment spacers (transparent height equalizers + hatched missing/extra blocks)
+  // Compute exact slot-based paragraph alignment spacers (pure DOM heights + offscreen mirror for off-screen CM6 lines)
   const computeAlignmentSpacers = useCallback(() => {
     if (!alignmentActive || !chapterData) {
-      setRawSpacersByLine({})
-      setTrAlignmentWidgets([])
+      if (
+        Object.keys(rawSpacersRef.current).length > 0 ||
+        trWidgetsRef.current.length > 0
+      ) {
+        rawSpacersRef.current = {}
+        trWidgetsRef.current = []
+        setRawSpacersByLine({})
+        setTrAlignmentWidgets([])
+      }
       return
     }
     const rawContainer = rawScrollRef.current
     const editor = editorRef.current
     if (!rawContainer || !editor) return
 
-    // Measure pure Raw line heights (excluding spacer divs)
-    const rawHeights: Record<number, number> = {}
+    // 1. Measure pure Raw line heights (spacers are siblings outside [data-raw-line], never included)
+    const rawLineHeights: Record<number, number> = {}
     const rawLineEls =
       rawContainer.querySelectorAll<HTMLElement>('[data-raw-line]')
     rawLineEls.forEach((el) => {
       const ln = Number(el.dataset.rawLine)
       if (Number.isFinite(ln) && ln >= 1) {
-        rawHeights[ln] = el.getBoundingClientRect().height
+        rawLineHeights[ln] = el.getBoundingClientRect().height
       }
     })
 
-    // Measure pure Translated line block heights via CM6 lineBlockAt (independent of block widgets)
-    const trTotalLines = Math.max(1, draftText.split('\n').length)
-    const trLineNums: number[] = []
-    for (let i = 1; i <= trTotalLines; i++) trLineNums.push(i)
-    const trMetrics = editor.getLineBlockMetrics(trLineNums)
-
-    const fallbackLineH = Math.round(fontSize * 1.75)
-    const rawSpacers: Record<number, RawSpacerItem[]> = {}
-    const trWidgets: AlignmentWidgetSpec[] = []
-
-    const pushRawSpacer = (afterLine: number, item: RawSpacerItem) => {
-      if (item.height < 4) return
-      if (!rawSpacers[afterLine]) rawSpacers[afterLine] = []
-      rawSpacers[afterLine].push({ ...item, height: Math.round(item.height) })
-    }
-
-    const pushTrWidget = (spec: AlignmentWidgetSpec) => {
-      if (spec.height < 4) return
-      trWidgets.push({ ...spec, height: Math.round(spec.height) })
-    }
-
-    const sumRawRange = (fromLn: number, toLn: number) => {
-      let s = 0
-      for (let ln = fromLn; ln <= toLn; ln++) {
-        s += rawHeights[ln] ?? fallbackLineH
-      }
-      return s
-    }
-
-    const sumTrRange = (fromLn: number, toLn: number) => {
-      let s = 0
-      for (let ln = fromLn; ln <= toLn; ln++) {
-        s += trMetrics[ln]?.height ?? fallbackLineH
-      }
-      return s
-    }
-
-    let prevRawLine = 0
-    let prevTrLine = 0
-
-    for (const row of diffAnalysis.alignedRows) {
-      if (row.kind === 'match' && row.rawLine !== null && row.trLine !== null) {
-        const rawBlankH = sumRawRange(prevRawLine + 1, row.rawLine - 1)
-        const trBlankH = sumTrRange(prevTrLine + 1, row.trLine - 1)
-        const blankDiff = trBlankH - rawBlankH
-        if (blankDiff >= 4) {
-          pushRawSpacer(prevRawLine, { height: blankDiff, kind: 'spacer' })
-        } else if (blankDiff <= -4) {
-          pushTrWidget({
-            afterLine: prevTrLine,
-            height: -blankDiff,
-            kind: 'spacer',
-          })
-        }
-
-        const rawH = rawHeights[row.rawLine] ?? fallbackLineH
-        const trH = trMetrics[row.trLine]?.height ?? fallbackLineH
-        const paraDiff = trH - rawH
-        if (paraDiff >= 4) {
-          pushRawSpacer(row.rawLine, { height: paraDiff, kind: 'spacer' })
-        } else if (paraDiff <= -4) {
-          pushTrWidget({
-            afterLine: row.trLine,
-            height: -paraDiff,
-            kind: 'spacer',
-          })
-        }
-
-        prevRawLine = row.rawLine
-        prevTrLine = row.trLine
-      } else if (row.kind === 'missing_tr' && row.rawLine !== null) {
-        const rawBlankH = sumRawRange(prevRawLine + 1, row.rawLine - 1)
-        const rawH = rawHeights[row.rawLine] ?? fallbackLineH
-        if (rawBlankH >= 4) {
-          pushTrWidget({
-            afterLine: prevTrLine,
-            height: rawBlankH,
-            kind: 'spacer',
-          })
-        }
-        pushTrWidget({
-          afterLine: prevTrLine,
-          height: Math.max(24, rawH),
-          kind: 'missing',
-          label: 'Thiếu 1 đoạn tương ứng',
+    // 2. Measure ALL Translated line heights using an exact width-matched offscreen DOM mirror,
+    //    then override in-viewport lines with CM6's live pure BlockType.Text heights (never composite widget height!)
+    const trLines = draftText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    const contentMetrics = editor.getContentMetrics()
+    const trLineHeights: Record<number, number> = contentMetrics
+      ? measureLinesOffscreen(trLines, {
+          width: contentMetrics.width,
+          fontFamily: contentMetrics.fontFamily,
+          fontSize,
+          lineHeight: contentMetrics.lineHeight || '1.75',
         })
-        prevRawLine = row.rawLine
-      } else if (row.kind === 'extra_tr' && row.trLine !== null) {
-        const trBlankH = sumTrRange(prevTrLine + 1, row.trLine - 1)
-        const trH = trMetrics[row.trLine]?.height ?? fallbackLineH
-        if (trBlankH >= 4) {
-          pushRawSpacer(prevRawLine, { height: trBlankH, kind: 'spacer' })
-        }
-        pushRawSpacer(prevRawLine, {
-          height: Math.max(24, trH),
-          kind: 'extra',
-          label: 'Bản dịch tách thêm đoạn',
-        })
-        prevTrLine = row.trLine
-      }
+      : {}
+    const liveViewportHeights = editor.getViewportTextLineHeights()
+    for (const key of Object.keys(liveViewportHeights)) {
+      const ln = Number(key)
+      trLineHeights[ln] = liveViewportHeights[ln]
     }
 
-    setRawSpacersByLine(rawSpacers)
-    setTrAlignmentWidgets(trWidgets)
-  }, [alignmentActive, chapterData, diffAnalysis.alignedRows, draftText, fontSize])
+    const fallbackLineHeight = fontSize * 1.75
+    const result = computeSlotAlignment({
+      alignedRows: diffAnalysis.alignedRows,
+      rawLineHeights,
+      trLineHeights,
+      rawTotalLines: rawMarkdownLines.length,
+      trTotalLines: trLines.length,
+      fallbackLineHeight,
+      epsilonPx: 2,
+    })
 
-  // Debounced (~250ms) alignment recomputation + ResizeObserver on pane resize
+    if (
+      alignmentSpacersEqual(
+        rawSpacersRef.current,
+        result.rawSpacersByLine,
+        trWidgetsRef.current,
+        result.trWidgets,
+        1,
+      )
+    ) {
+      return
+    }
+
+    rawSpacersRef.current = result.rawSpacersByLine
+    trWidgetsRef.current = result.trWidgets
+    setRawSpacersByLine(result.rawSpacersByLine)
+    setTrAlignmentWidgets(result.trWidgets)
+  }, [
+    alignmentActive,
+    chapterData,
+    diffAnalysis.alignedRows,
+    draftText,
+    fontSize,
+    rawMarkdownLines.length,
+  ])
+
+  const scheduleAlignmentRecompute = useCallback(
+    (delayMs = 120) => {
+      if (!alignmentActive) return
+      if (alignDebounceTimerRef.current) {
+        window.clearTimeout(alignDebounceTimerRef.current)
+      }
+      alignDebounceTimerRef.current = window.setTimeout(() => {
+        alignDebounceTimerRef.current = null
+        computeAlignmentSpacers()
+      }, delayMs)
+    },
+    [alignmentActive, computeAlignmentSpacers],
+  )
+
+  // Alignment recomputation on chapter/text/font/resize changes
   useEffect(() => {
     if (!alignmentActive) {
+      rawSpacersRef.current = {}
+      trWidgetsRef.current = []
       setRawSpacersByLine({})
       setTrAlignmentWidgets([])
       return
@@ -953,18 +983,22 @@ export function ProofreadTab({
     const rafId = window.requestAnimationFrame(() => {
       computeAlignmentSpacers()
     })
-    let timer = window.setTimeout(computeAlignmentSpacers, 260)
+    let timer = window.setTimeout(computeAlignmentSpacers, 220)
     const rawEl = rawScrollRef.current
     const trEl = editorRef.current?.getScrollElement() ?? null
     const ro = new ResizeObserver(() => {
       window.clearTimeout(timer)
-      timer = window.setTimeout(computeAlignmentSpacers, 240)
+      timer = window.setTimeout(computeAlignmentSpacers, 200)
     })
     if (rawEl) ro.observe(rawEl)
     if (trEl) ro.observe(trEl)
     return () => {
       window.cancelAnimationFrame(rafId)
       window.clearTimeout(timer)
+      if (alignDebounceTimerRef.current) {
+        window.clearTimeout(alignDebounceTimerRef.current)
+        alignDebounceTimerRef.current = null
+      }
       ro.disconnect()
     }
   }, [alignmentActive, computeAlignmentSpacers])
@@ -1338,11 +1372,7 @@ export function ProofreadTab({
 
   const handleRawPaneScroll = useCallback(() => {
     if (scrollSyncDriverRef.current === 'programmatic') return
-    if (
-      syncScroll &&
-      layoutMode === 'split' &&
-      scrollSyncDriverRef.current !== 'tr'
-    ) {
+    if (layoutMode === 'split' && scrollSyncDriverRef.current !== 'tr') {
       const rawEl = rawScrollRef.current
       const trEl = getTranslatedScrollElement()
       if (rawEl && trEl) {
@@ -1361,7 +1391,6 @@ export function ProofreadTab({
     }
     scheduleScrollPersist()
   }, [
-    syncScroll,
     layoutMode,
     alignmentActive,
     getTranslatedScrollElement,
@@ -1372,11 +1401,7 @@ export function ProofreadTab({
   const handleTrPaneScroll = useCallback(
     (trEl: HTMLElement) => {
       if (scrollSyncDriverRef.current === 'programmatic') return
-      if (
-        syncScroll &&
-        layoutMode === 'split' &&
-        scrollSyncDriverRef.current !== 'raw'
-      ) {
+      if (layoutMode === 'split' && scrollSyncDriverRef.current !== 'raw') {
         const rawEl = rawScrollRef.current
         if (rawEl) {
           const trMax = Math.max(0, trEl.scrollHeight - trEl.clientHeight)
@@ -1394,13 +1419,7 @@ export function ProofreadTab({
       }
       scheduleScrollPersist()
     },
-    [
-      syncScroll,
-      layoutMode,
-      alignmentActive,
-      lockScrollDriver,
-      scheduleScrollPersist,
-    ],
+    [layoutMode, alignmentActive, lockScrollDriver, scheduleScrollPersist],
   )
 
   const handleJumpToNextDiffIssue = useCallback(() => {
@@ -1642,10 +1661,12 @@ export function ProofreadTab({
           aria-hidden="true"
           style={{
             height: `${sp.height}px`,
+            margin: 0,
+            boxSizing: 'border-box',
             backgroundImage:
               'repeating-linear-gradient(-45deg, rgba(245, 158, 11, 0.05), rgba(245, 158, 11, 0.05) 6px, rgba(245, 158, 11, 0.12) 6px, rgba(245, 158, 11, 0.12) 12px)',
           }}
-          className="my-0.5 rounded-md border border-dashed border-amber-400/60 dark:border-amber-500/40 flex items-center justify-center text-[11px] italic font-sans text-amber-800/75 dark:text-amber-300/75 select-none pointer-events-none"
+          className="ml-9 rounded-md border border-dashed border-amber-400/60 dark:border-amber-500/40 flex items-center justify-center text-[11px] italic font-sans text-amber-800/75 dark:text-amber-300/75 select-none pointer-events-none"
         >
           {sp.label || 'Bản dịch tách thêm đoạn'}
         </div>
@@ -1653,7 +1674,7 @@ export function ProofreadTab({
         <div
           key={`raw-sp-${afterLine}-${idx}`}
           aria-hidden="true"
-          style={{ height: `${sp.height}px` }}
+          style={{ height: `${sp.height}px`, margin: 0, padding: 0 }}
           className="select-none pointer-events-none"
         />
       ),
@@ -1725,8 +1746,8 @@ export function ProofreadTab({
             : undefined
           const diffCls = diffInfo
             ? diffInfo.severity === 'error'
-              ? 'border-l-[3px] border-rose-500/85 bg-rose-500/[0.08] pl-2.5 -ml-3 rounded'
-              : 'border-l-[3px] border-amber-500/85 bg-amber-500/[0.08] pl-2.5 -ml-3 rounded'
+              ? 'border-l-[3px] border-rose-500/85 bg-rose-500/[0.08] pl-[7px] rounded'
+              : 'border-l-[3px] border-amber-500/85 bg-amber-500/[0.08] pl-[7px] rounded'
             : ''
 
           if (lineObj.segments.length === 0) {
@@ -1747,45 +1768,53 @@ export function ProofreadTab({
                 data-raw-line={lineObj.lineNumber}
                 data-raw-para-idx={lineObj.paraIdx ?? undefined}
                 title={diffInfo?.reason}
-                className={`break-words ${diffCls}`}
+                className="flex items-start"
               >
-                {lineObj.segments.map((seg, idx) =>
-                  seg.term ? (
-                    <mark
-                      key={idx}
-                      data-glossary-term={seg.term.source_term}
-                      onMouseEnter={(e) =>
-                        handleHoverTerm(
-                          seg.term!,
-                          e.currentTarget.getBoundingClientRect(),
-                          false,
-                        )
-                      }
-                      onMouseLeave={handleLeaveTerm}
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        handleHoverTerm(
-                          seg.term!,
-                          e.currentTarget.getBoundingClientRect(),
-                          true,
-                        )
-                      }}
-                      className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
-                    >
-                      {renderSearchPart(
-                        seg.text,
-                        `l${lineObj.lineNumber}-t${idx}`,
-                      )}
-                    </mark>
-                  ) : (
-                    <span key={idx}>
-                      {renderSearchPart(
-                        seg.text,
-                        `l${lineObj.lineNumber}-s${idx}`,
-                      )}
-                    </span>
-                  ),
-                )}
+                <span
+                  aria-hidden="true"
+                  className="w-9 shrink-0 pr-2 text-right font-mono text-[11px] leading-[1.75] text-slate-400/85 dark:text-zinc-500/85 select-none"
+                >
+                  {lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : ''}
+                </span>
+                <div className={`flex-1 min-w-0 break-words ${diffCls}`}>
+                  {lineObj.segments.map((seg, idx) =>
+                    seg.term ? (
+                      <mark
+                        key={idx}
+                        data-glossary-term={seg.term.source_term}
+                        onMouseEnter={(e) =>
+                          handleHoverTerm(
+                            seg.term!,
+                            e.currentTarget.getBoundingClientRect(),
+                            false,
+                          )
+                        }
+                        onMouseLeave={handleLeaveTerm}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          handleHoverTerm(
+                            seg.term!,
+                            e.currentTarget.getBoundingClientRect(),
+                            true,
+                          )
+                        }}
+                        className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+                      >
+                        {renderSearchPart(
+                          seg.text,
+                          `l${lineObj.lineNumber}-t${idx}`,
+                        )}
+                      </mark>
+                    ) : (
+                      <span key={idx}>
+                        {renderSearchPart(
+                          seg.text,
+                          `l${lineObj.lineNumber}-s${idx}`,
+                        )}
+                      </span>
+                    ),
+                  )}
+                </div>
               </div>
               {renderRawSpacerNodes(lineObj.lineNumber)}
             </React.Fragment>
@@ -1830,208 +1859,166 @@ export function ProofreadTab({
 
   return (
     <div className="h-full flex flex-col overflow-hidden">
-      {/* Top Toolbar: Row 1 (Left: Title/Chapter, Right: View/Sync/Align/Diff) + Row 2 (Right: Save/Retranslate/FindReplace/Export) */}
+      {/* Top Toolbar: Row 1 (Title & Chapter Nav) + Row 2 (Single left-aligned row with both control groups) */}
       <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-2 space-y-1.5">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          {/* Left: Title + Volume badge + Chapter Switcher */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
-              Hiệu đính
-            </span>
-            <span className="hidden 2xl:inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium whitespace-nowrap shrink-0">
-              {formatVolumeLabel(selectedVolume)}
-            </span>
+        {/* Row 1: Title + Volume badge + Chapter Switcher */}
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
+            Hiệu đính
+          </span>
+          <span className="inline-flex px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 font-medium whitespace-nowrap shrink-0">
+            {formatVolumeLabel(selectedVolume)}
+          </span>
 
-            {/* Chapter Switcher */}
-            {chapters.length > 0 && (
-              <div className="inline-flex items-center gap-1 ml-0.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={activeIndexInList <= 0}
-                  onClick={() =>
-                    void handleSwitchChapter(chapters[activeIndexInList - 1].id)
-                  }
-                  title="Chương trước"
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                </button>
-
-                <select
-                  aria-label="Chọn chương"
-                  value={activeChapterId ?? ''}
-                  onChange={(e) =>
-                    void handleSwitchChapter(Number(e.target.value))
-                  }
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[165px] 2xl:max-w-[230px]"
-                >
-                  {chapters.map((ch) => (
-                    <option key={ch.id} value={ch.id}>
-                      {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  disabled={
-                    activeIndexInList < 0 ||
-                    activeIndexInList >= chapters.length - 1
-                  }
-                  onClick={() =>
-                    void handleSwitchChapter(chapters[activeIndexInList + 1].id)
-                  }
-                  title="Chương sau"
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
-          </div>
-
-          {/* Row 1 Right: Layout Switcher + Sync Scroll + Paragraph Alignment + Diff Counter */}
-          <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
-            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
+          {chapters.length > 0 && (
+            <div className="inline-flex items-center gap-1 ml-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setLayoutMode('split')}
-                className={`hidden md:inline-flex items-center gap-1 px-1.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                  layoutMode === 'split'
-                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-400'
-                }`}
+                disabled={activeIndexInList <= 0}
+                onClick={() =>
+                  void handleSwitchChapter(chapters[activeIndexInList - 1].id)
+                }
+                title="Chương trước"
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <Columns2 className="w-3.5 h-3.5" />
-                Song song
+                <ChevronLeft className="w-3.5 h-3.5" />
               </button>
+
+              <select
+                aria-label="Chọn chương"
+                value={activeChapterId ?? ''}
+                onChange={(e) =>
+                  void handleSwitchChapter(Number(e.target.value))
+                }
+                className="px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[260px] sm:max-w-[340px]"
+              >
+                {chapters.map((ch) => (
+                  <option key={ch.id} value={ch.id}>
+                    {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
+                  </option>
+                ))}
+              </select>
+
               <button
                 type="button"
-                onClick={() => setLayoutMode('raw')}
-                className={`px-1.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                  layoutMode === 'raw'
-                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-400'
-                }`}
+                disabled={
+                  activeIndexInList < 0 ||
+                  activeIndexInList >= chapters.length - 1
+                }
+                onClick={() =>
+                  void handleSwitchChapter(chapters[activeIndexInList + 1].id)
+                }
+                title="Chương sau"
+                className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                Bản gốc
-              </button>
-              <button
-                type="button"
-                onClick={() => setLayoutMode('translated')}
-                className={`px-1.5 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
-                  layoutMode === 'translated'
-                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
-                    : 'text-slate-600 dark:text-zinc-400'
-                }`}
-              >
-                Bản dịch
+                <ChevronRight className="w-3.5 h-3.5" />
               </button>
             </div>
-
-            {layoutMode === 'split' && (
-              <div className="hidden md:inline-flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => setSyncScroll((v) => !v)}
-                  aria-pressed={syncScroll}
-                  title={
-                    syncScroll
-                      ? 'Đang bật Cuộn đồng bộ 2 chiều (bấm để tắt)'
-                      : 'Đang tắt Cuộn đồng bộ 2 chiều (bấm để bật)'
-                  }
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    syncScroll
-                      ? 'border-indigo-300 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                      : 'border-slate-200 dark:border-zinc-700 text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                  }`}
-                >
-                  {syncScroll ? (
-                    <Link2 className="w-3.5 h-3.5" />
-                  ) : (
-                    <Unlink2 className="w-3.5 h-3.5" />
-                  )}
-                  <span className="hidden xl:inline">Đồng bộ cuộn</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAlignParagraphs((v) => !v)}
-                  aria-pressed={alignParagraphs}
-                  title={
-                    alignParagraphs
-                      ? 'Đang bật Đối chiếu thẳng hàng (chèn khoảng đệm cân bằng chiều cao & đánh dấu đoạn thiếu/dư)'
-                      : 'Đang tắt Đối chiếu thẳng hàng (bấm để bật)'
-                  }
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                    alignParagraphs
-                      ? 'border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                      : 'border-slate-200 dark:border-zinc-700 text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                  }`}
-                >
-                  <Rows3 className="w-3.5 h-3.5" />
-                  <span className="hidden xl:inline">Đối chiếu thẳng hàng</span>
-                </button>
-
-                {chapterData && (
-                  <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => setShowDiffMarkers((v) => !v)}
-                      aria-pressed={showDiffMarkers}
-                      title={
-                        showDiffMarkers
-                          ? 'Đang hiện vạch màu đối chiếu lệch đoạn (bấm để ẩn)'
-                          : 'Đang ẩn vạch màu đối chiếu lệch đoạn (bấm để hiện)'
-                      }
-                      className={`inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                        showDiffMarkers
-                          ? diffAnalysis.warningCount > 0
-                            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
-                            : 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
-                          : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                      }`}
-                    >
-                      {diffAnalysis.warningCount > 0 && (
-                        <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
-                      )}
-                      <span>
-                        Gốc: <strong>{diffAnalysis.rawCount}</strong> · Dịch:{' '}
-                        <strong>{diffAnalysis.trCount}</strong>
-                        {diffAnalysis.warningCount > 0 && (
-                          <>
-                            {' '}
-                            ·{' '}
-                            <strong className="text-amber-700 dark:text-amber-300">
-                              {diffAnalysis.warningCount} cảnh báo
-                            </strong>
-                          </>
-                        )}
-                      </span>
-                    </button>
-                    {diffAnalysis.warningCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={handleJumpToNextDiffIssue}
-                        title="Nhảy tới điểm lệch tiếp theo"
-                        aria-label="Nhảy tới điểm lệch tiếp theo"
-                        className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
-                      >
-                        <ChevronDown className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+          )}
         </div>
 
-        {/* Row 2 Right: Save Badge + Primary Actions + Export Menu */}
-        <div className="flex flex-wrap items-center justify-end gap-1.5">
-          {/* Save badge */}
+        {/* Row 2: Single left-aligned toolbar row containing both View/Diff group and Actions/Export group */}
+        <div
+          data-proofread-toolbar-row="1"
+          className="flex flex-wrap lg:flex-nowrap items-center justify-start gap-1.5 text-xs"
+        >
+          {/* Group 1: Layout Switcher (Song song integrates 1:1 Sync Scroll + Paragraph Alignment) + Diff Counter */}
+          <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLayoutMode('split')}
+              title="Song song (tự động Cuộn đồng bộ 1:1 và Đối chiếu thẳng hàng theo đoạn)"
+              className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                layoutMode === 'split'
+                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400'
+              }`}
+            >
+              <Columns2 className="w-3.5 h-3.5" />
+              Song song
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('raw')}
+              className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                layoutMode === 'raw'
+                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400'
+              }`}
+            >
+              Bản gốc
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('translated')}
+              className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                layoutMode === 'translated'
+                  ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400'
+              }`}
+            >
+              Bản dịch
+            </button>
+          </div>
+
+          {layoutMode === 'split' && chapterData && (
+            <div className="hidden md:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px] shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowDiffMarkers((v) => !v)}
+                aria-pressed={showDiffMarkers}
+                title={
+                  showDiffMarkers
+                    ? 'Đang hiện vạch màu đối chiếu lệch đoạn (bấm để ẩn)'
+                    : 'Đang ẩn vạch màu đối chiếu lệch đoạn (bấm để hiện)'
+                }
+                className={`inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  showDiffMarkers
+                    ? diffAnalysis.warningCount > 0
+                      ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                      : 'bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                }`}
+              >
+                {diffAnalysis.warningCount > 0 && (
+                  <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
+                )}
+                <span>
+                  Gốc: <strong>{diffAnalysis.rawCount}</strong> · Dịch:{' '}
+                  <strong>{diffAnalysis.trCount}</strong>
+                  {diffAnalysis.warningCount > 0 && (
+                    <>
+                      {' '}
+                      ·{' '}
+                      <strong className="text-amber-700 dark:text-amber-300">
+                        {diffAnalysis.warningCount} cảnh báo
+                      </strong>
+                    </>
+                  )}
+                </span>
+              </button>
+              {diffAnalysis.warningCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleJumpToNextDiffIssue}
+                  title="Nhảy tới điểm lệch tiếp theo"
+                  aria-label="Nhảy tới điểm lệch tiếp theo"
+                  className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
+                >
+                  <ChevronDown className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
           <span
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium whitespace-nowrap ${
+            aria-hidden="true"
+            className="hidden lg:inline-block h-4 w-px bg-slate-200 dark:bg-zinc-700 mx-0.5 shrink-0"
+          />
+
+          {/* Group 2: Save Badge + Retranslate Selection + Volume Find & Replace + Export */}
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium whitespace-nowrap shrink-0 ${
               saveState === 'saved'
                 ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
                 : saveState === 'saving'
@@ -2056,7 +2043,7 @@ export function ProofreadTab({
             disabled={!activeChapterId}
             onClick={openRetranslateModal}
             title="Dịch lại đoạn đang bôi đen"
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0 ${
               selectionInfo
                 ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
                 : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
@@ -2073,31 +2060,33 @@ export function ProofreadTab({
               setFrPreview(null)
               setFrModalOpen(true)
             }}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0"
           >
             <Replace className="w-3.5 h-3.5 text-indigo-500" />
             Tìm và thay thế toàn tập
           </button>
 
-          <ActionMenu
-            label="Xuất bản"
-            icon={<Download className="w-3.5 h-3.5" />}
-            items={[
-              {
-                label: 'Xuất Docx',
-                icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
-                href: getVolumeDocxExportUrl(
-                  selectedVolume.id,
-                  'Times New Roman',
-                ),
-              },
-              {
-                label: 'Xuất Epub',
-                icon: <Download className="w-3.5 h-3.5 text-emerald-600" />,
-                href: getVolumeEpubExportUrl(selectedVolume.id),
-              },
-            ]}
-          />
+          <div className="shrink-0">
+            <ActionMenu
+              label="Xuất bản"
+              icon={<Download className="w-3.5 h-3.5" />}
+              items={[
+                {
+                  label: 'Xuất Docx',
+                  icon: <FileText className="w-3.5 h-3.5 text-sky-600" />,
+                  href: getVolumeDocxExportUrl(
+                    selectedVolume.id,
+                    'Times New Roman',
+                  ),
+                },
+                {
+                  label: 'Xuất Epub',
+                  icon: <Download className="w-3.5 h-3.5 text-emerald-600" />,
+                  href: getVolumeEpubExportUrl(selectedVolume.id),
+                },
+              ]}
+            />
+          </div>
         </div>
 
         {/* Error banner (only on real error) */}
@@ -2364,8 +2353,13 @@ export function ProofreadTab({
                     />
                   ) : (
                     <div
-                      style={{ fontSize: `${fontSize}px` }}
-                      className="p-6 leading-[1.75] text-slate-800 dark:text-zinc-200 app-reader-font select-text"
+                      style={{
+                        fontSize: `${fontSize}px`,
+                        lineHeight: 1.75,
+                        padding: '20px 20px 20px 4px',
+                        fontFamily: 'var(--app-font-family)',
+                      }}
+                      className="text-slate-800 dark:text-zinc-200 select-text"
                     >
                       {renderRawMarkdownWithSearch()}
                     </div>
@@ -2844,6 +2838,7 @@ export function ProofreadTab({
                       onRequestFind={handleRequestEditorFind}
                       onRequestSave={handleRequestEditorSave}
                       onScroll={handleTrPaneScroll}
+                      onGeometryChange={scheduleAlignmentRecompute}
                     />
                   </div>
                 )}

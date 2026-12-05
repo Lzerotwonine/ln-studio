@@ -15,11 +15,14 @@ import {
   StateField,
 } from '@codemirror/state'
 import {
+  BlockType,
   Decoration,
   type DecorationSet,
   EditorView,
+  GutterMarker,
   WidgetType,
   drawSelection,
+  gutter,
   keymap,
   placeholder as cmPlaceholder,
 } from '@codemirror/view'
@@ -53,6 +56,12 @@ export interface AlignmentWidgetSpec {
   label?: string
 }
 
+export interface EditorContentMetrics {
+  width: number
+  fontFamily: string
+  lineHeight: string
+}
+
 export interface TranslationCodeEditorHandle {
   focus: () => void
   getSelection: () => EditorSelectionRange
@@ -72,9 +81,8 @@ export interface TranslationCodeEditorHandle {
   changeCase: (mode: ChangeCaseMode) => boolean
   getScrollElement: () => HTMLElement | null
   setScrollTop: (top: number) => void
-  getLineBlockMetrics: (
-    lineNumbers: number[],
-  ) => Record<number, { top: number; height: number }>
+  getViewportTextLineHeights: () => Record<number, number>
+  getContentMetrics: () => EditorContentMetrics | null
   scrollToLine: (lineNumber: number) => void
 }
 
@@ -90,12 +98,104 @@ interface TranslationCodeEditorProps {
   onRequestFind?: (withReplace: boolean) => void
   onRequestSave?: () => void
   onScroll?: (scrollEl: HTMLElement) => void
+  onGeometryChange?: () => void
 }
 
 const setSearchHighlightsEffect = StateEffect.define<SearchHighlightSpec>()
 const setDiffLinesEffect =
   StateEffect.define<Record<number, DiffHighlightInfo>>()
 const setAlignmentWidgetsEffect = StateEffect.define<AlignmentWidgetSpec[]>()
+
+// Computes 1-based paragraph numbers for non-empty lines (blank lines are unnumbered)
+function buildParagraphNumberMap(
+  doc: EditorState['doc'],
+): Map<number, number> {
+  const map = new Map<number, number>()
+  let paraNum = 0
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    if (doc.line(ln).text.trim().length > 0) {
+      paraNum += 1
+      map.set(ln, paraNum)
+    }
+  }
+  return map
+}
+
+const paragraphNumberMapField = StateField.define<Map<number, number>>({
+  create(state) {
+    return buildParagraphNumberMap(state.doc)
+  },
+  update(prev, tr) {
+    return tr.docChanged ? buildParagraphNumberMap(tr.state.doc) : prev
+  },
+})
+
+function buildParagraphAttrDecos(
+  state: EditorState,
+  paraMap: Map<number, number>,
+): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>()
+  for (let ln = 1; ln <= state.doc.lines; ln++) {
+    const line = state.doc.line(ln)
+    const paraNum = paraMap.get(ln)
+    const attrs: Record<string, string> = { 'data-tr-line': String(ln) }
+    if (paraNum !== undefined) {
+      attrs['data-tr-para-idx'] = String(paraNum - 1)
+    }
+    builder.add(line.from, line.from, Decoration.line({ attributes: attrs }))
+  }
+  return builder.finish()
+}
+
+const paragraphAttrField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildParagraphAttrDecos(state, state.field(paragraphNumberMapField))
+  },
+  update(prev, tr) {
+    if (!tr.docChanged) return prev
+    return buildParagraphAttrDecos(
+      tr.state,
+      tr.state.field(paragraphNumberMapField),
+    )
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+
+class ParagraphNumberMarker extends GutterMarker {
+  readonly num: number
+
+  constructor(num: number) {
+    super()
+    this.num = num
+  }
+
+  eq(other: ParagraphNumberMarker): boolean {
+    return other.num === this.num
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement('span')
+    span.className = 'cm-ln-para-num'
+    span.textContent = String(this.num)
+    return span
+  }
+}
+
+const paragraphNumberGutter = gutter({
+  class: 'cm-ln-para-gutter',
+  lineMarker(view, line) {
+    const docLine = view.state.doc.lineAt(line.from)
+    if (docLine.from !== line.from) return null
+    const paraNum = view.state
+      .field(paragraphNumberMapField)
+      .get(docLine.number)
+    if (paraNum === undefined) return null
+    return new ParagraphNumberMarker(paraNum)
+  },
+  lineMarkerChange(update) {
+    return update.docChanged
+  },
+})
 
 class AlignmentSpacerWidget extends WidgetType {
   readonly height: number
@@ -104,7 +204,7 @@ class AlignmentSpacerWidget extends WidgetType {
 
   constructor(height: number, kind: 'spacer' | 'missing', label = '') {
     super()
-    this.height = Math.max(4, Math.round(height))
+    this.height = Math.max(2, Math.round(height))
     this.kind = kind
     this.label = label
   }
@@ -153,7 +253,7 @@ const alignmentWidgetField = StateField.define<DecorationSet>({
         }
         const totalLines = tr.state.doc.lines
         const resolved = specs
-          .filter((s) => Number.isFinite(s.height) && s.height >= 4)
+          .filter((s) => Number.isFinite(s.height) && s.height >= 2)
           .map((s, order) => {
             if (s.afterLine <= 0 || totalLines === 0) {
               return { pos: 0, side: -1, order, spec: s }
@@ -402,14 +502,43 @@ const baseEditorTheme = EditorView.theme({
   },
   '.cm-scroller': {
     overflow: 'auto',
+    scrollbarGutter: 'stable',
     fontFamily: 'var(--app-font-family)',
     lineHeight: '1.75',
-    padding: '24px',
+    padding: '20px 20px 20px 4px',
+  },
+  '.cm-gutters': {
+    backgroundColor: 'transparent',
+    borderRight: 'none',
+    color: 'rgba(148, 163, 184, 0.8)',
+    padding: 0,
+    margin: 0,
+    userSelect: 'none',
+  },
+  '.cm-ln-para-gutter': {
+    width: '36px',
+    minWidth: '36px',
+    paddingRight: '8px',
+    boxSizing: 'border-box',
+  },
+  '.cm-ln-para-gutter .cm-gutterElement': {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'flex-end',
+    padding: '0',
+    lineHeight: '1.75',
+  },
+  '.cm-ln-para-num': {
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontSize: '11px',
+    lineHeight: 'inherit',
+    opacity: '0.85',
   },
   '.cm-content': {
     fontFamily: 'var(--app-font-family)',
     caretColor: '#4f46e5',
     padding: 0,
+    margin: 0,
   },
   '.cm-line': {
     padding: '0',
@@ -438,19 +567,20 @@ const baseEditorTheme = EditorView.theme({
   '.cm-ln-diff-warning': {
     borderLeft: '3px solid rgba(245, 158, 11, 0.85)',
     backgroundColor: 'rgba(245, 158, 11, 0.08)',
-    paddingLeft: '9px !important',
-    marginLeft: '-12px',
+    paddingLeft: '7px !important',
     borderRadius: '3px',
   },
   '.cm-ln-diff-error': {
     borderLeft: '3px solid rgba(244, 63, 94, 0.85)',
     backgroundColor: 'rgba(244, 63, 94, 0.09)',
-    paddingLeft: '9px !important',
-    marginLeft: '-12px',
+    paddingLeft: '7px !important',
     borderRadius: '3px',
   },
   '.cm-ln-align-spacer': {
     display: 'block',
+    margin: 0,
+    padding: 0,
+    boxSizing: 'border-box',
     pointerEvents: 'none',
     userSelect: 'none',
   },
@@ -458,6 +588,9 @@ const baseEditorTheme = EditorView.theme({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
+    margin: 0,
+    padding: '0 8px',
+    boxSizing: 'border-box',
     pointerEvents: 'none',
     userSelect: 'none',
     borderRadius: '6px',
@@ -468,7 +601,6 @@ const baseEditorTheme = EditorView.theme({
     fontSize: '11px',
     fontStyle: 'italic',
     fontFamily: 'system-ui, sans-serif',
-    margin: '2px 0',
   },
   '.cm-cursor, .cm-dropCursor': {
     borderLeftColor: '#4f46e5',
@@ -497,6 +629,7 @@ export const TranslationCodeEditor = forwardRef<
     onRequestFind,
     onRequestSave,
     onScroll,
+    onGeometryChange,
   },
   ref,
 ) {
@@ -510,11 +643,13 @@ export const TranslationCodeEditor = forwardRef<
   const onRequestFindRef = useRef(onRequestFind)
   const onRequestSaveRef = useRef(onRequestSave)
   const onScrollRef = useRef(onScroll)
+  const onGeometryChangeRef = useRef(onGeometryChange)
   onChangeRef.current = onChange
   onSelectionChangeRef.current = onSelectionChange
   onRequestFindRef.current = onRequestFind
   onRequestSaveRef.current = onRequestSave
   onScrollRef.current = onScroll
+  onGeometryChangeRef.current = onGeometryChange
 
   useEffect(() => {
     const host = hostRef.current
@@ -572,6 +707,9 @@ export const TranslationCodeEditor = forwardRef<
         highlightSelectionMatches({ minSelectionLength: 1, maxMatches: 300 }),
         searchHighlightField,
         diffLineField,
+        paragraphNumberMapField,
+        paragraphAttrField,
+        paragraphNumberGutter,
         alignmentWidgetField,
         cmPlaceholder(placeholder),
         baseEditorTheme,
@@ -580,6 +718,9 @@ export const TranslationCodeEditor = forwardRef<
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !isExternalSyncRef.current) {
             onChangeRef.current(update.state.doc.toString())
+          }
+          if (update.geometryChanged || update.viewportChanged) {
+            onGeometryChangeRef.current?.()
           }
           if (update.selectionSet || update.docChanged) {
             const main = update.state.selection.main
@@ -755,18 +896,47 @@ export const TranslationCodeEditor = forwardRef<
         if (!scroller) return
         scroller.scrollTop = Math.max(0, top)
       },
-      getLineBlockMetrics: (lineNumbers: number[]) => {
+      getViewportTextLineHeights: () => {
         const view = viewRef.current
-        const out: Record<number, { top: number; height: number }> = {}
+        const out: Record<number, number> = {}
         if (!view) return out
-        const totalLines = view.state.doc.lines
-        for (const ln of lineNumbers) {
-          if (ln < 1 || ln > totalLines) continue
-          const line = view.state.doc.line(ln)
+        const doc = view.state.doc
+        if (doc.lines === 0) return out
+        const { from: vpFrom, to: vpTo } = view.viewport
+        const startLn = doc.lineAt(Math.max(0, vpFrom)).number
+        const endLn = doc.lineAt(Math.min(doc.length, vpTo)).number
+        for (let ln = startLn; ln <= endLn; ln++) {
+          const line = doc.line(ln)
           const block = view.lineBlockAt(line.from)
-          out[ln] = { top: block.top, height: block.height }
+          // Extract ONLY pure BlockType.Text height (excludes WidgetBefore/WidgetAfter spacers!)
+          let pureH = 0
+          if (Array.isArray(block.type)) {
+            for (const child of block.type) {
+              if (child.type === BlockType.Text) {
+                pureH += child.height
+              }
+            }
+          } else if (block.type === BlockType.Text) {
+            pureH = block.height
+          }
+          if (pureH > 0) {
+            out[ln] = pureH
+          }
         }
         return out
+      },
+      getContentMetrics: () => {
+        const view = viewRef.current
+        if (!view) return null
+        const contentEl = view.contentDOM
+        const rect = contentEl.getBoundingClientRect()
+        if (rect.width <= 0) return null
+        const cs = window.getComputedStyle(contentEl)
+        return {
+          width: rect.width,
+          fontFamily: cs.fontFamily,
+          lineHeight: cs.lineHeight,
+        }
       },
       scrollToLine: (lineNumber: number) => {
         const view = viewRef.current

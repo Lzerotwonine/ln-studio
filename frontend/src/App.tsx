@@ -523,16 +523,17 @@ export function App() {
     const el = mainScrollRef.current
     if (!el) return
 
-    // Settings always opens at top of page; Glossary deep-link from Proofread also starts at top so the Return banner is immediately visible
+    // Settings and Translate always open at top of page; Glossary deep-link from Proofread also starts at top so the Return banner is immediately visible
     if (
       activeSection === 'settings' ||
+      activeSection === 'translate' ||
       (activeSection === 'glossary' && proofreadReturnCtx !== null)
     ) {
       restoringScrollRef.current = false
       el.scrollTop = 0
-      if (activeSection === 'settings') {
+      if (activeSection === 'settings' || activeSection === 'translate') {
         try {
-          window.localStorage.removeItem('ln-studio-scroll:settings')
+          window.localStorage.removeItem(`ln-studio-scroll:${activeSection}`)
         } catch {
           // ignore
         }
