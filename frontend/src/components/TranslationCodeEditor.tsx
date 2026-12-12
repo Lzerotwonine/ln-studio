@@ -65,12 +65,13 @@ export interface EditorContentMetrics {
 
 export interface TranslationCodeEditorHandle {
   focus: () => void
+  requestMeasure: () => void
   getSelection: () => EditorSelectionRange
   getCursorOffset: () => number
   selectRange: (
     from: number,
     to: number,
-    opts?: { focus?: boolean },
+    opts?: { focus?: boolean; scrollIntoView?: boolean },
   ) => void
   wrapSelection: (marker: '**' | '*') => void
   replaceRange: (
@@ -78,6 +79,7 @@ export interface TranslationCodeEditorHandle {
     to: number,
     text: string,
     nextMatch?: { from: number; to: number } | null,
+    opts?: { scrollIntoView?: boolean },
   ) => void
   changeCase: (mode: ChangeCaseMode) => boolean
   getScrollElement: () => HTMLElement | null
@@ -85,6 +87,18 @@ export interface TranslationCodeEditorHandle {
   getViewportTextLineHeights: () => Record<number, number>
   getDomLineTops: () => Record<number, number>
   getLineNumberAtOffset: (offset: number) => number
+  getLineTopInContainer: (
+    lineNumber: number,
+    container: HTMLElement,
+  ) => number | null
+  getFirstVisibleParaAnchor: (
+    container?: HTMLElement | null,
+  ) => { paraIdx: number; offsetInViewport: number } | null
+  scrollToParaIdx: (
+    paraIdx: number,
+    container?: HTMLElement | null,
+    opts?: { offsetInViewport?: number; center?: boolean },
+  ) => boolean
   getContentMetrics: () => EditorContentMetrics | null
   scrollToLine: (lineNumber: number) => void
 }
@@ -781,7 +795,16 @@ export const TranslationCodeEditor = forwardRef<
         autoHeight ? autoHeightScrollTheme : independentScrollTheme,
       ),
     })
+    view.requestMeasure()
   }, [autoHeight])
+
+  // Re-measure whenever fontSize changes so CM6 heightMap stays exact
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    const raf = window.requestAnimationFrame(() => view.requestMeasure())
+    return () => window.cancelAnimationFrame(raf)
+  }, [fontSize])
 
   // Sync external value changes with minimal prefix/suffix diff so CM6 preserves heightMap & widgets
   useEffect(() => {
@@ -850,186 +873,313 @@ export const TranslationCodeEditor = forwardRef<
     view.dispatch({
       effects: setAlignmentWidgetsEffect.of(alignmentWidgets ?? []),
     })
+    view.requestMeasure()
   }, [alignmentWidgets, value])
 
   useImperativeHandle(
     ref,
-    () => ({
-      focus: () => viewRef.current?.focus(),
-      getSelection: () => {
+    () => {
+      const computeLineTopInContainer = (
+        lineNumber: number,
+        container: HTMLElement,
+      ): number | null => {
         const view = viewRef.current
-        if (!view) return { from: 0, to: 0, text: '' }
-        const main = view.state.selection.main
-        return {
-          from: main.from,
-          to: main.to,
-          text: view.state.doc.sliceString(main.from, main.to),
-        }
-      },
-      getCursorOffset: () => {
-        const view = viewRef.current
-        if (!view) return 0
-        return view.state.selection.main.to
-      },
-      selectRange: (
-        from: number,
-        to: number,
-        opts?: { focus?: boolean },
-      ) => {
-        const view = viewRef.current
-        if (!view) return
-        const docLen = view.state.doc.length
-        const a = Math.max(0, Math.min(docLen, from))
-        const b = Math.max(a, Math.min(docLen, to))
-        view.dispatch({
-          selection: { anchor: a, head: b },
-          effects: EditorView.scrollIntoView(EditorSelection.range(a, b), {
-            y: 'center',
-            yMargin: 120,
-          }),
-        })
-        if (opts?.focus !== false) {
-          view.focus()
-        }
-      },
-      wrapSelection: (marker: '**' | '*') => {
-        const view = viewRef.current
-        if (!view) return
-        toggleMarkdownWrapInView(view, marker)
-      },
-      replaceRange: (
-        from: number,
-        to: number,
-        text: string,
-        nextMatch?: { from: number; to: number } | null,
-      ) => {
-        const view = viewRef.current
-        if (!view) return
-        const docLen = view.state.doc.length
-        const a = Math.max(0, Math.min(docLen, from))
-        const b = Math.max(a, Math.min(docLen, to))
-        if (nextMatch) {
-          const newDocLen = docLen - (b - a) + text.length
-          const na = Math.max(0, Math.min(newDocLen, nextMatch.from))
-          const nb = Math.max(na, Math.min(newDocLen, nextMatch.to))
-          view.dispatch({
-            changes: { from: a, to: b, insert: text },
-            selection: { anchor: na, head: nb },
-            effects: EditorView.scrollIntoView(EditorSelection.range(na, nb), {
-              y: 'center',
-              yMargin: 120,
-            }),
-          })
-        } else {
-          view.dispatch({
-            changes: { from: a, to: b, insert: text },
-            selection: { anchor: a, head: a + text.length },
-            effects: EditorView.scrollIntoView(
-              EditorSelection.range(a, a + text.length),
-              { y: 'center', yMargin: 120 },
-            ),
-          })
-        }
-        view.focus()
-      },
-      changeCase: (mode: ChangeCaseMode) => {
-        const view = viewRef.current
-        if (!view) return false
-        return applyChangeCaseInView(view, mode)
-      },
-      getScrollElement: () => viewRef.current?.scrollDOM ?? null,
-      setScrollTop: (top: number) => {
-        const scroller = viewRef.current?.scrollDOM
-        if (!scroller) return
-        scroller.scrollTop = Math.max(0, top)
-      },
-      getViewportTextLineHeights: () => {
-        const view = viewRef.current
-        const out: Record<number, number> = {}
-        if (!view) return out
-        // Prefer exact rendered DOM .cm-line[data-tr-line] heights (never includes block widgets)
-        const domLines =
-          view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
-        domLines.forEach((el) => {
-          const ln = Number(el.dataset.trLine)
-          const h = el.getBoundingClientRect().height
-          if (Number.isFinite(ln) && ln >= 1 && h > 0) {
-            out[ln] = h
+        if (!view || view.state.doc.lines === 0) return null
+        const clamped = Math.max(1, Math.min(view.state.doc.lines, lineNumber))
+        const line = view.state.doc.line(clamped)
+        const block = view.lineBlockAt(line.from)
+        const contentRect = view.contentDOM.getBoundingClientRect()
+        const containerRect = container.getBoundingClientRect()
+        return (
+          block.top + (contentRect.top - containerRect.top) + container.scrollTop
+        )
+      }
+
+      return {
+        focus: () => viewRef.current?.focus(),
+        requestMeasure: () => {
+          viewRef.current?.requestMeasure()
+        },
+        getSelection: () => {
+          const view = viewRef.current
+          if (!view) return { from: 0, to: 0, text: '' }
+          const main = view.state.selection.main
+          return {
+            from: main.from,
+            to: main.to,
+            text: view.state.doc.sliceString(main.from, main.to),
           }
-        })
-        const doc = view.state.doc
-        if (doc.lines === 0) return out
-        const { from: vpFrom, to: vpTo } = view.viewport
-        const startLn = doc.lineAt(Math.max(0, vpFrom)).number
-        const endLn = doc.lineAt(Math.min(doc.length, vpTo)).number
-        for (let ln = startLn; ln <= endLn; ln++) {
-          if (out[ln] !== undefined) continue
-          const line = doc.line(ln)
-          const block = view.lineBlockAt(line.from)
-          let pureH = 0
-          if (Array.isArray(block.type)) {
-            for (const child of block.type) {
-              if (child.type === BlockType.Text) {
-                pureH += child.height
+        },
+        getCursorOffset: () => {
+          const view = viewRef.current
+          if (!view) return 0
+          return view.state.selection.main.to
+        },
+        selectRange: (
+          from: number,
+          to: number,
+          opts?: { focus?: boolean; scrollIntoView?: boolean },
+        ) => {
+          const view = viewRef.current
+          if (!view) return
+          const docLen = view.state.doc.length
+          const a = Math.max(0, Math.min(docLen, from))
+          const b = Math.max(a, Math.min(docLen, to))
+          const shouldScroll = opts?.scrollIntoView !== false
+          view.dispatch({
+            selection: { anchor: a, head: b },
+            ...(shouldScroll
+              ? {
+                  effects: EditorView.scrollIntoView(
+                    EditorSelection.range(a, b),
+                    {
+                      y: 'center',
+                      yMargin: 130,
+                    },
+                  ),
+                }
+              : {}),
+          })
+          if (opts?.focus !== false) {
+            if (!shouldScroll) {
+              view.contentDOM.focus({ preventScroll: true })
+            } else {
+              view.focus()
+            }
+          }
+          view.requestMeasure()
+        },
+        wrapSelection: (marker: '**' | '*') => {
+          const view = viewRef.current
+          if (!view) return
+          toggleMarkdownWrapInView(view, marker)
+        },
+        replaceRange: (
+          from: number,
+          to: number,
+          text: string,
+          nextMatch?: { from: number; to: number } | null,
+          opts?: { scrollIntoView?: boolean },
+        ) => {
+          const view = viewRef.current
+          if (!view) return
+          const docLen = view.state.doc.length
+          const a = Math.max(0, Math.min(docLen, from))
+          const b = Math.max(a, Math.min(docLen, to))
+          const shouldScroll = opts?.scrollIntoView !== false
+          if (nextMatch) {
+            const newDocLen = docLen - (b - a) + text.length
+            const na = Math.max(0, Math.min(newDocLen, nextMatch.from))
+            const nb = Math.max(na, Math.min(newDocLen, nextMatch.to))
+            view.dispatch({
+              changes: { from: a, to: b, insert: text },
+              selection: { anchor: na, head: nb },
+              ...(shouldScroll
+                ? {
+                    effects: EditorView.scrollIntoView(
+                      EditorSelection.range(na, nb),
+                      {
+                        y: 'center',
+                        yMargin: 130,
+                      },
+                    ),
+                  }
+                : {}),
+            })
+          } else {
+            view.dispatch({
+              changes: { from: a, to: b, insert: text },
+              selection: { anchor: a, head: a + text.length },
+              ...(shouldScroll
+                ? {
+                    effects: EditorView.scrollIntoView(
+                      EditorSelection.range(a, a + text.length),
+                      { y: 'center', yMargin: 130 },
+                    ),
+                  }
+                : {}),
+            })
+          }
+          if (!shouldScroll) {
+            view.contentDOM.focus({ preventScroll: true })
+          } else {
+            view.focus()
+          }
+          view.requestMeasure()
+        },
+        changeCase: (mode: ChangeCaseMode) => {
+          const view = viewRef.current
+          if (!view) return false
+          return applyChangeCaseInView(view, mode)
+        },
+        getScrollElement: () => viewRef.current?.scrollDOM ?? null,
+        setScrollTop: (top: number) => {
+          const view = viewRef.current
+          if (!view) return
+          view.scrollDOM.scrollTop = Math.max(0, top)
+          view.requestMeasure()
+        },
+        getViewportTextLineHeights: () => {
+          const view = viewRef.current
+          const out: Record<number, number> = {}
+          if (!view) return out
+          // Prefer exact rendered DOM .cm-line[data-tr-line] heights (never includes block widgets)
+          const domLines =
+            view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
+          domLines.forEach((el) => {
+            const ln = Number(el.dataset.trLine)
+            const h = el.getBoundingClientRect().height
+            if (Number.isFinite(ln) && ln >= 1 && h > 0) {
+              out[ln] = h
+            }
+          })
+          const doc = view.state.doc
+          if (doc.lines === 0) return out
+          const { from: vpFrom, to: vpTo } = view.viewport
+          const startLn = doc.lineAt(Math.max(0, vpFrom)).number
+          const endLn = doc.lineAt(Math.min(doc.length, vpTo)).number
+          for (let ln = startLn; ln <= endLn; ln++) {
+            if (out[ln] !== undefined) continue
+            const line = doc.line(ln)
+            const block = view.lineBlockAt(line.from)
+            let pureH = 0
+            if (Array.isArray(block.type)) {
+              for (const child of block.type) {
+                if (child.type === BlockType.Text) {
+                  pureH += child.height
+                }
+              }
+            } else if (block.type === BlockType.Text) {
+              pureH = block.height
+            }
+            if (pureH > 0) {
+              out[ln] = pureH
+            }
+          }
+          return out
+        },
+        getDomLineTops: () => {
+          const view = viewRef.current
+          const out: Record<number, number> = {}
+          if (!view) return out
+          const domLines =
+            view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
+          domLines.forEach((el) => {
+            const ln = Number(el.dataset.trLine)
+            if (Number.isFinite(ln) && ln >= 1) {
+              out[ln] = el.getBoundingClientRect().top
+            }
+          })
+          return out
+        },
+        getLineNumberAtOffset: (offset: number) => {
+          const view = viewRef.current
+          if (!view || view.state.doc.lines === 0) return 1
+          const clamped = Math.max(0, Math.min(view.state.doc.length, offset))
+          return view.state.doc.lineAt(clamped).number
+        },
+        getLineTopInContainer: computeLineTopInContainer,
+        getFirstVisibleParaAnchor: (container?: HTMLElement | null) => {
+          const view = viewRef.current
+          if (!view || view.state.doc.lines === 0) return null
+          const scroller = container ?? view.scrollDOM
+          const cRect = scroller.getBoundingClientRect()
+          const domParas =
+            view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-para-idx]')
+          for (let i = 0; i < domParas.length; i++) {
+            const el = domParas[i]
+            const r = el.getBoundingClientRect()
+            if (r.bottom > cRect.top + 4) {
+              const p0 = Number(el.dataset.trParaIdx)
+              if (Number.isFinite(p0)) {
+                return { paraIdx: p0 + 1, offsetInViewport: r.top - cRect.top }
               }
             }
-          } else if (block.type === BlockType.Text) {
-            pureH = block.height
           }
-          if (pureH > 0) {
-            out[ln] = pureH
+          // Fallback via CM6 heightMap even if viewport DOM hasn't rendered yet
+          const contentRect = view.contentDOM.getBoundingClientRect()
+          const yInContent = Math.max(0, cRect.top - contentRect.top)
+          const blk = view.lineBlockAtHeight(yInContent)
+          const lineNum = view.state.doc.lineAt(blk.from).number
+          const paraMap = view.state.field(paragraphNumberMapField)
+          for (let ln = lineNum; ln <= view.state.doc.lines; ln++) {
+            const p1 = paraMap.get(ln)
+            if (p1 !== undefined) {
+              return { paraIdx: p1, offsetInViewport: 0 }
+            }
           }
-        }
-        return out
-      },
-      getDomLineTops: () => {
-        const view = viewRef.current
-        const out: Record<number, number> = {}
-        if (!view) return out
-        const domLines =
-          view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
-        domLines.forEach((el) => {
-          const ln = Number(el.dataset.trLine)
-          if (Number.isFinite(ln) && ln >= 1) {
-            out[ln] = el.getBoundingClientRect().top
+          for (let ln = lineNum; ln >= 1; ln--) {
+            const p1 = paraMap.get(ln)
+            if (p1 !== undefined) {
+              return { paraIdx: p1, offsetInViewport: 0 }
+            }
           }
-        })
-        return out
-      },
-      getLineNumberAtOffset: (offset: number) => {
-        const view = viewRef.current
-        if (!view || view.state.doc.lines === 0) return 1
-        const clamped = Math.max(0, Math.min(view.state.doc.length, offset))
-        return view.state.doc.lineAt(clamped).number
-      },
-      getContentMetrics: () => {
-        const view = viewRef.current
-        if (!view) return null
-        const contentEl = view.contentDOM
-        const rect = contentEl.getBoundingClientRect()
-        if (rect.width <= 0) return null
-        const cs = window.getComputedStyle(contentEl)
-        return {
-          width: rect.width,
-          fontFamily: cs.fontFamily,
-          lineHeight: cs.lineHeight,
-        }
-      },
-      scrollToLine: (lineNumber: number) => {
-        const view = viewRef.current
-        if (!view) return
-        const total = view.state.doc.lines
-        if (total === 0) return
-        const clamped = Math.max(1, Math.min(total, lineNumber))
-        const line = view.state.doc.line(clamped)
-        view.dispatch({
-          effects: EditorView.scrollIntoView(line.from, {
-            y: 'center',
-            yMargin: 120,
-          }),
-        })
-      },
-    }),
+          return { paraIdx: 1, offsetInViewport: 0 }
+        },
+        scrollToParaIdx: (
+          paraIdx: number,
+          container?: HTMLElement | null,
+          opts?: { offsetInViewport?: number; center?: boolean },
+        ) => {
+          const view = viewRef.current
+          if (!view || view.state.doc.lines === 0) return false
+          const scroller = container ?? view.scrollDOM
+          const paraMap = view.state.field(paragraphNumberMapField)
+          if (paraMap.size === 0) return false
+          const targetPara = Math.max(1, Math.round(paraIdx))
+          let matchedLine = 1
+          let lastLine = 1
+          for (const [ln, pNum] of paraMap.entries()) {
+            lastLine = ln
+            if (pNum === targetPara) {
+              matchedLine = ln
+              break
+            }
+            if (pNum > targetPara) {
+              matchedLine = ln
+              break
+            }
+            matchedLine = lastLine
+          }
+          const lineTop = computeLineTopInContainer(matchedLine, scroller)
+          if (lineTop === null) return false
+          const desiredOffset = opts?.center
+            ? Math.max(130, Math.round(scroller.clientHeight * 0.45))
+            : (opts?.offsetInViewport ?? 0)
+          scroller.scrollTop = Math.max(0, Math.round(lineTop - desiredOffset))
+          view.requestMeasure()
+          return true
+        },
+        getContentMetrics: () => {
+          const view = viewRef.current
+          if (!view) return null
+          const contentEl = view.contentDOM
+          const rect = contentEl.getBoundingClientRect()
+          if (rect.width <= 0) return null
+          const cs = window.getComputedStyle(contentEl)
+          return {
+            width: rect.width,
+            fontFamily: cs.fontFamily,
+            lineHeight: cs.lineHeight,
+          }
+        },
+        scrollToLine: (lineNumber: number) => {
+          const view = viewRef.current
+          if (!view) return
+          const total = view.state.doc.lines
+          if (total === 0) return
+          const clamped = Math.max(1, Math.min(total, lineNumber))
+          const line = view.state.doc.line(clamped)
+          view.dispatch({
+            effects: EditorView.scrollIntoView(line.from, {
+              y: 'center',
+              yMargin: 130,
+            }),
+          })
+          view.requestMeasure()
+        },
+      }
+    },
     [],
   )
 

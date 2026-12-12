@@ -19,7 +19,8 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { ModelCombobox } from '../components/ModelCombobox'
 import { ReferencePacksManager } from '../components/ReferencePacksManager'
 import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
 import {
@@ -193,6 +194,18 @@ export function SettingsPage({
   const [newProfileName, setNewProfileName] = useState('')
   const [renameMode, setRenameMode] = useState(false)
   const [renameValue, setRenameValue] = useState('')
+
+  const allModelChoices = useMemo(
+    () =>
+      Array.from(
+        new Set([
+          ...models,
+          ...RECOMMENDED_MODEL_IDS,
+          ...discoveredModels.map((m) => m.id),
+        ]),
+      ),
+    [models, discoveredModels],
+  )
 
   // Quota state
   const [quotaSlots, setQuotaSlots] = useState<QuotaSlot[]>([])
@@ -1137,18 +1150,16 @@ export function SettingsPage({
 
           {/* Add model bar + Live API Discover */}
           <div className="flex flex-wrap gap-2">
-            <input
-              type="text"
+            <ModelCombobox
               value={newModelInput}
-              onChange={(e) => setNewModelInput(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  handleAddModel()
-                }
-              }}
-              placeholder="Nhập mã model cần thêm..."
-              className="flex-1 min-w-[240px] px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
+              onChange={setNewModelInput}
+              onEnterSubmit={() => handleAddModel()}
+              options={allModelChoices}
+              mode="single"
+              ariaLabel="Chọn hoặc nhập mã model cần thêm"
+              placeholder="Chọn hoặc nhập mã model cần thêm..."
+              className="flex-1 min-w-[240px]"
+              inputClassName="px-3.5 py-2 text-sm rounded-xl"
             />
             <button
               type="button"
@@ -1613,18 +1624,6 @@ export function SettingsPage({
             )}
           </div>
 
-          <datalist id="ln-model-choices-datalist">
-            {Array.from(
-              new Set([
-                ...models,
-                ...RECOMMENDED_MODEL_IDS,
-                ...discoveredModels.map((m) => m.id),
-              ]),
-            ).map((m) => (
-              <option key={m} value={m} label={formatModelOptionLabel(m)} />
-            ))}
-          </datalist>
-
           <div className="divide-y divide-slate-100 dark:divide-zinc-800 border border-slate-200 dark:border-zinc-800 rounded-xl overflow-hidden">
             {TASK_MODEL_META.map((meta) => {
               const cfg = taskModels[meta.key] ?? {
@@ -1652,48 +1651,52 @@ export function SettingsPage({
                     <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
                       Model ưu tiên (chọn hoặc gõ tự do)
                     </label>
-                    <input
-                      type="text"
-                      list="ln-model-choices-datalist"
-                      aria-label={`Model ưu tiên cho ${meta.key}`}
+                    <ModelCombobox
+                      mode="single"
+                      options={allModelChoices}
+                      ariaLabel={`Model ưu tiên cho ${meta.key}`}
                       value={cfg.primary}
-                      onChange={(e) =>
+                      onChange={(nextPrimary) =>
                         setTaskModels((prev) => ({
                           ...prev,
                           [meta.key]: {
                             ...cfg,
-                            primary: e.target.value,
+                            primary: nextPrimary,
                             fallbacks: cfg.fallbacks.filter(
-                              (m) => m !== e.target.value,
+                              (m) => m !== nextPrimary,
                             ),
                           },
                         }))
                       }
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                      placeholder="Chọn hoặc gõ mã model..."
+                      inputClassName="px-2.5 py-1.5 text-xs"
                     />
                   </div>
 
                   <div className="lg:col-span-4">
                     <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
-                      Model dự phòng (phân tách bằng dấu phẩy)
+                      Model dự phòng (chọn hoặc phân tách dấu phẩy)
                     </label>
-                    <input
-                      type="text"
+                    <ModelCombobox
+                      mode="multi"
+                      options={allModelChoices}
+                      excludeValues={[cfg.primary]}
+                      ariaLabel={`Model dự phòng cho ${meta.key}`}
                       value={cfg.fallbacks.join(', ')}
-                      onChange={(e) =>
+                      onChange={(nextVal) =>
                         setTaskModels((prev) => ({
                           ...prev,
                           [meta.key]: {
                             ...cfg,
-                            fallbacks: e.target.value
+                            fallbacks: nextVal
                               .split(',')
                               .map((s) => s.trim())
                               .filter(Boolean),
                           },
                         }))
                       }
-                      placeholder="Nhập các mã model dự phòng, cách nhau bởi dấu phẩy..."
-                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                      placeholder="Chọn hoặc nhập các mã model dự phòng..."
+                      inputClassName="px-2.5 py-1.5 text-xs"
                     />
                   </div>
                 </div>

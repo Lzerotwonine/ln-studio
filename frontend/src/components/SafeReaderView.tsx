@@ -300,6 +300,7 @@ export function SafeReaderView({
           <h1
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
             title={diff.title}
             className={`text-xl font-bold text-center py-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -315,6 +316,7 @@ export function SafeReaderView({
           <h2
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
             title={diff.title}
             className={`text-lg font-bold pt-3 pb-1 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -333,6 +335,7 @@ export function SafeReaderView({
           <h3
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
             title={diff.title}
             className={`text-base font-bold pt-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -348,6 +351,7 @@ export function SafeReaderView({
           <p
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
             title={diff.title}
             className={`my-2.5 leading-[1.9] ${diff.cls}`}
           >
@@ -363,6 +367,7 @@ export function SafeReaderView({
           <blockquote
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
+            data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
             title={diff.title}
             className={`my-3 pl-4 border-l-3 border-indigo-400/70 italic text-slate-700 dark:text-zinc-300 ${diff.cls}`}
           >
@@ -507,6 +512,7 @@ export function SafeReaderView({
           <figure
             key={idx}
             data-raw-para-idx={curParaIdx}
+            data-para-idx={curParaIdx + 1}
             title={diff.title}
             className={`my-4 flex flex-col items-center gap-1.5 ${diff.cls}`}
           >
@@ -534,6 +540,7 @@ export function SafeReaderView({
           <hr
             key={idx}
             data-raw-para-idx={curParaIdx}
+            data-para-idx={curParaIdx + 1}
             className="my-5 border-slate-300 dark:border-zinc-700"
           />
         )
@@ -552,6 +559,7 @@ export function SafeReaderView({
         <p
           key={idx}
           data-raw-para-idx={curParaIdx}
+          data-para-idx={curParaIdx + 1}
           title={diff.title}
           className={`my-2.5 first:mt-0 leading-[1.75] ${diff.cls}`}
         >

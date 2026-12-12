@@ -739,14 +739,34 @@ export interface TranslateLogEvent {
   is_initial?: boolean
 }
 
+export interface ProofreadSearchSnapshot {
+  rawOpen: boolean
+  rawQuery: string
+  rawCase: boolean
+  rawWholeWord: boolean
+  rawRegex: boolean
+  trOpen: boolean
+  trReplaceExpanded: boolean
+  trFind: string
+  trReplace: string
+  trCase: boolean
+  trWholeWord: boolean
+  trRegex: boolean
+  trPreserveCase: boolean
+}
+
 export interface ProofreadReturnContext {
   volumeId: number
   chapterId: number | null
   layoutMode: 'split' | 'raw' | 'translated'
   rawViewMode: 'reader' | 'markdown'
+  viewMode?: 'edit' | 'preview'
   rawScrollTop: number
   trScrollTop: number
+  anchorParaIdx?: number | null
+  anchorOffsetPx?: number
   searchTerm: string
+  searchState?: ProofreadSearchSnapshot
 }
 
 export interface TranslateStatusResponse {

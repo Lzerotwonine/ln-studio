@@ -76,6 +76,7 @@ import type {
   GlossaryHighlightItem,
   ProofreadJumpTarget,
   ProofreadReturnContext,
+  ProofreadSearchSnapshot,
   Series,
   Volume,
 } from '../types'
@@ -378,9 +379,16 @@ function loadSavedProofreadSyncScroll(): boolean {
   return true
 }
 
+interface SavedChapterScroll {
+  rawScrollTop: number
+  trScrollTop: number
+  anchorParaIdx?: number | null
+  anchorOffsetPx?: number
+}
+
 function loadChapterScrollPositions(
   chapterId: number | null,
-): { rawScrollTop: number; trScrollTop: number } | null {
+): SavedChapterScroll | null {
   if (typeof window === 'undefined' || !chapterId) return null
   try {
     const raw = window.sessionStorage.getItem(
@@ -390,11 +398,24 @@ function loadChapterScrollPositions(
     const parsed = JSON.parse(raw) as {
       rawScrollTop?: unknown
       trScrollTop?: unknown
+      anchorParaIdx?: unknown
+      anchorOffsetPx?: unknown
     }
     const r = Number(parsed.rawScrollTop)
     const t = Number(parsed.trScrollTop)
+    const p =
+      parsed.anchorParaIdx !== undefined && parsed.anchorParaIdx !== null
+        ? Number(parsed.anchorParaIdx)
+        : null
+    const off =
+      parsed.anchorOffsetPx !== undefined ? Number(parsed.anchorOffsetPx) : 0
     if (Number.isFinite(r) && Number.isFinite(t)) {
-      return { rawScrollTop: Math.max(0, r), trScrollTop: Math.max(0, t) }
+      return {
+        rawScrollTop: Math.max(0, r),
+        trScrollTop: Math.max(0, t),
+        anchorParaIdx: p !== null && Number.isFinite(p) && p >= 1 ? p : null,
+        anchorOffsetPx: Number.isFinite(off) ? off : 0,
+      }
     }
   } catch {
     // ignore
@@ -406,6 +427,8 @@ function saveChapterScrollPositions(
   chapterId: number | null,
   rawScrollTop: number,
   trScrollTop: number,
+  anchorParaIdx?: number | null,
+  anchorOffsetPx?: number,
 ): void {
   if (typeof window === 'undefined' || !chapterId) return
   try {
@@ -414,11 +437,124 @@ function saveChapterScrollPositions(
       JSON.stringify({
         rawScrollTop: Math.round(Math.max(0, rawScrollTop)),
         trScrollTop: Math.round(Math.max(0, trScrollTop)),
+        anchorParaIdx:
+          anchorParaIdx && Number.isFinite(anchorParaIdx) && anchorParaIdx >= 1
+            ? Math.round(anchorParaIdx)
+            : null,
+        anchorOffsetPx: Number.isFinite(anchorOffsetPx ?? 0)
+          ? Math.round(anchorOffsetPx ?? 0)
+          : 0,
       }),
     )
   } catch {
     // ignore
   }
+}
+
+function loadChapterSearchState(
+  chapterId: number | null,
+): ProofreadSearchSnapshot | null {
+  if (typeof window === 'undefined' || !chapterId) return null
+  try {
+    const raw = window.sessionStorage.getItem(
+      `ln-studio-proofread-search:${chapterId}`,
+    )
+    if (!raw) return null
+    return JSON.parse(raw) as ProofreadSearchSnapshot
+  } catch {
+    return null
+  }
+}
+
+function saveChapterSearchState(
+  chapterId: number | null,
+  snap: ProofreadSearchSnapshot,
+): void {
+  if (typeof window === 'undefined' || !chapterId) return
+  try {
+    window.sessionStorage.setItem(
+      `ln-studio-proofread-search:${chapterId}`,
+      JSON.stringify(snap),
+    )
+  } catch {
+    // ignore
+  }
+}
+
+function captureDomParaAnchor(
+  container: HTMLElement | null,
+  root?: HTMLElement | null,
+): { paraIdx: number; offsetInViewport: number } | null {
+  if (!container) return null
+  const host = root ?? container
+  const cRect = container.getBoundingClientRect()
+  const nodes = host.querySelectorAll<HTMLElement>(
+    '[data-para-idx], [data-raw-para-idx]',
+  )
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i]
+    const r = el.getBoundingClientRect()
+    if (r.bottom > cRect.top + 4) {
+      const p1 = el.dataset.paraIdx ? Number(el.dataset.paraIdx) : NaN
+      if (Number.isFinite(p1) && p1 >= 1) {
+        return { paraIdx: p1, offsetInViewport: r.top - cRect.top }
+      }
+      const p0 = el.dataset.rawParaIdx ? Number(el.dataset.rawParaIdx) : NaN
+      if (Number.isFinite(p0) && p0 >= 0) {
+        return { paraIdx: p0 + 1, offsetInViewport: r.top - cRect.top }
+      }
+    }
+  }
+  return null
+}
+
+function scrollDomContainerToParaIdx(
+  container: HTMLElement | null,
+  paraIdx: number,
+  opts?: {
+    root?: HTMLElement | null
+    offsetInViewport?: number
+    center?: boolean
+  },
+): boolean {
+  if (!container) return false
+  const host = opts?.root ?? container
+  const targetPara = Math.max(1, Math.round(paraIdx))
+  let target =
+    host.querySelector<HTMLElement>(`[data-para-idx="${targetPara}"]`) ??
+    host.querySelector<HTMLElement>(`[data-raw-para-idx="${targetPara - 1}"]`)
+  if (!target) {
+    // Fallback to nearest available paragraph element
+    const all = host.querySelectorAll<HTMLElement>(
+      '[data-para-idx], [data-raw-para-idx]',
+    )
+    let best: HTMLElement | null = null
+    let bestDist = Infinity
+    all.forEach((el) => {
+      const val = el.dataset.paraIdx
+        ? Number(el.dataset.paraIdx)
+        : el.dataset.rawParaIdx
+          ? Number(el.dataset.rawParaIdx) + 1
+          : NaN
+      if (Number.isFinite(val)) {
+        const d = Math.abs(val - targetPara)
+        if (d < bestDist) {
+          bestDist = d
+          best = el
+        }
+      }
+    })
+    target = best
+  }
+  if (!target) return false
+  const cRect = container.getBoundingClientRect()
+  const elRect = target.getBoundingClientRect()
+  const desiredOffset = opts?.center
+    ? Math.max(130, Math.round(container.clientHeight * 0.45))
+    : (opts?.offsetInViewport ?? 0)
+  const nextTop = container.scrollTop + (elRect.top - cRect.top) - desiredOffset
+  container.scrollTop = Math.max(0, Math.round(nextTop))
+  return true
 }
 
 function scrollChildIntoLocalContainer(
@@ -428,10 +564,10 @@ function scrollChildIntoLocalContainer(
   if (!container || !child) return
   const cRect = container.getBoundingClientRect()
   const elRect = child.getBoundingClientRect()
-  // Center with >= 120px top clearance so floating Find box never covers the active match
-  const offsetFromTop = Math.max(120, Math.round(container.clientHeight * 0.42))
+  // Center with >= 130px top clearance so floating Find/Replace box never covers the active match
+  const offsetFromTop = Math.max(130, Math.round(container.clientHeight * 0.45))
   const targetTop = container.scrollTop + (elRect.top - cRect.top) - offsetFromTop
-  container.scrollTop = Math.max(0, targetTop)
+  container.scrollTop = Math.max(0, Math.round(targetTop))
 }
 
 export function ProofreadTab({
@@ -498,7 +634,9 @@ export function ProofreadTab({
   const [rawViewMode, setRawViewMode] = useState<RawViewMode>(
     restoreContext ? restoreContext.rawViewMode : 'markdown',
   )
-  const [viewMode, setViewMode] = useState<'edit' | 'preview'>('edit')
+  const [viewMode, setViewMode] = useState<'edit' | 'preview'>(
+    restoreContext?.viewMode ?? 'edit',
+  )
   const [syncScroll, setSyncScroll] = useState<boolean>(
     loadSavedProofreadSyncScroll,
   )
@@ -555,20 +693,29 @@ export function ProofreadTab({
   const scrollSyncDriverRef = useRef<'raw' | 'tr' | 'programmatic' | null>(null)
   const scrollSyncTimerRef = useRef<number | null>(null)
   const scrollSaveRafRef = useRef<number | null>(null)
+  const lastScrolledSideRef = useRef<'raw' | 'tr'>('raw')
   const pendingScrollRestoreRef = useRef<{
     chapterId: number | null
     rawScrollTop: number
     trScrollTop: number
+    anchorParaIdx?: number | null
+    anchorOffsetPx?: number
+    target?: 'both' | 'raw' | 'tr'
   } | null>(
     restoreContext
       ? {
           chapterId: restoreContext.chapterId,
           rawScrollTop: restoreContext.rawScrollTop,
           trScrollTop: restoreContext.trScrollTop,
+          anchorParaIdx: restoreContext.anchorParaIdx ?? null,
+          anchorOffsetPx: restoreContext.anchorOffsetPx ?? 0,
+          target: 'both',
         }
       : null,
   )
   const explicitChapterSwitchRef = useRef(false)
+  const [jumpFlashRawLine, setJumpFlashRawLine] = useState<number | null>(null)
+  const jumpFlashTimerRef = useRef<number | null>(null)
 
   // Keep layout usable when viewport narrows below 768px (Android / portrait phone)
   useEffect(() => {
@@ -597,12 +744,25 @@ export function ProofreadTab({
   const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
   const prevSilentReloadRef = useRef<number>(silentReloadToken)
 
-  // In-chapter Search (Left: Bản gốc) — Aa / ab / .*
-  const [rawSearchOpen, setRawSearchOpen] = useState(false)
-  const [rawSearchQuery, setRawSearchQuery] = useState('')
-  const [rawSearchCase, setRawSearchCase] = useState(false)
-  const [rawSearchWholeWord, setRawSearchWholeWord] = useState(false)
-  const [rawSearchRegex, setRawSearchRegex] = useState(false)
+  // In-chapter Search (Left: Bản gốc) — Aa / ab / .* (restored from returnContext / sessionStorage)
+  const initialSearchSnap =
+    restoreContext?.searchState ??
+    loadChapterSearchState(resolvedInitialChapterId)
+  const [rawSearchOpen, setRawSearchOpen] = useState(
+    () => initialSearchSnap?.rawOpen ?? false,
+  )
+  const [rawSearchQuery, setRawSearchQuery] = useState(
+    () => initialSearchSnap?.rawQuery ?? '',
+  )
+  const [rawSearchCase, setRawSearchCase] = useState(
+    () => initialSearchSnap?.rawCase ?? false,
+  )
+  const [rawSearchWholeWord, setRawSearchWholeWord] = useState(
+    () => initialSearchSnap?.rawWholeWord ?? false,
+  )
+  const [rawSearchRegex, setRawSearchRegex] = useState(
+    () => initialSearchSnap?.rawRegex ?? false,
+  )
   const [rawSearchIdx, setRawSearchIdx] = useState(0)
   const [rawMatchCount, setRawMatchCount] = useState(0)
   const rawScrollRef = useRef<HTMLDivElement | null>(null)
@@ -610,26 +770,53 @@ export function ProofreadTab({
   const rawUseAnchorOnNextSearchRef = useRef<boolean>(false)
 
   // In-chapter Find & Replace (Right: Bản dịch tiếng Việt) — Aa / ab / .* / AB
-  const [trSearchOpen, setTrSearchOpen] = useState(false)
-  const [trReplaceExpanded, setTrReplaceExpanded] = useState(false)
-  const [trFind, setTrFind] = useState('')
-  const [trReplace, setTrReplace] = useState('')
-  const [trCase, setTrCase] = useState(false)
-  const [trWholeWord, setTrWholeWord] = useState(false)
-  const [trRegex, setTrRegex] = useState(false)
-  const [trPreserveCase, setTrPreserveCase] = useState(false)
+  const [trSearchOpen, setTrSearchOpen] = useState(
+    () => initialSearchSnap?.trOpen ?? false,
+  )
+  const [trReplaceExpanded, setTrReplaceExpanded] = useState(
+    () => initialSearchSnap?.trReplaceExpanded ?? false,
+  )
+  const [trFind, setTrFind] = useState(() => initialSearchSnap?.trFind ?? '')
+  const [trReplace, setTrReplace] = useState(
+    () => initialSearchSnap?.trReplace ?? '',
+  )
+  const [trCase, setTrCase] = useState(() => initialSearchSnap?.trCase ?? false)
+  const [trWholeWord, setTrWholeWord] = useState(
+    () => initialSearchSnap?.trWholeWord ?? false,
+  )
+  const [trRegex, setTrRegex] = useState(
+    () => initialSearchSnap?.trRegex ?? false,
+  )
+  const [trPreserveCase, setTrPreserveCase] = useState(
+    () => initialSearchSnap?.trPreserveCase ?? false,
+  )
   const [trSearchIdx, setTrSearchIdx] = useState(0)
   const [trFindFeedback, setTrFindFeedback] = useState<string | null>(null)
   const trFindFeedbackTimerRef = useRef<number | null>(null)
   const trFindInputRef = useRef<HTMLInputElement | null>(null)
   const trReplaceInputRef = useRef<HTMLInputElement | null>(null)
   const previewScrollRef = useRef<HTMLDivElement | null>(null)
+  const hydratedSearchChapterRef = useRef<number | null>(
+    resolvedInitialChapterId,
+  )
 
-  // Change Case dropdown (Aa ▾) & Secondary tools dropdown (Quotes + Font size)
+  // Change Case dropdown (Aa ▾) & Secondary tools dropdown (Quotes + Font size) — rendered via Portal
   const [caseMenuOpen, setCaseMenuOpen] = useState(false)
-  const caseMenuRef = useRef<HTMLDivElement | null>(null)
+  const caseBtnRef = useRef<HTMLButtonElement | null>(null)
+  const casePortalRef = useRef<HTMLDivElement | null>(null)
+  const [caseMenuPos, setCaseMenuPos] = useState<{
+    left: number
+    top: number
+    openUp: boolean
+  } | null>(null)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
-  const toolsMenuRef = useRef<HTMLDivElement | null>(null)
+  const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
+  const toolsPortalRef = useRef<HTMLDivElement | null>(null)
+  const [toolsMenuPos, setToolsMenuPos] = useState<{
+    left: number
+    top: number
+    openUp: boolean
+  } | null>(null)
 
   // Smart Portal Glossary Popover state (auto-flips above/below, hoverable + pinnable)
   const [hoveredTerm, setHoveredTerm] = useState<{
@@ -681,34 +868,163 @@ export function ProofreadTab({
     }, 2600)
   }
 
+  const applySearchSnapshot = useCallback((snap: ProofreadSearchSnapshot) => {
+    setRawSearchOpen(snap.rawOpen)
+    setRawSearchQuery(snap.rawQuery)
+    setRawSearchCase(snap.rawCase)
+    setRawSearchWholeWord(snap.rawWholeWord)
+    setRawSearchRegex(snap.rawRegex)
+    setTrSearchOpen(snap.trOpen)
+    setTrReplaceExpanded(snap.trReplaceExpanded)
+    setTrFind(snap.trFind)
+    setTrReplace(snap.trReplace)
+    setTrCase(snap.trCase)
+    setTrWholeWord(snap.trWholeWord)
+    setTrRegex(snap.trRegex)
+    setTrPreserveCase(snap.trPreserveCase)
+  }, [])
+
+  // Hydrate saved search state when activeChapterId first becomes known (e.g. cold load / tab switch)
+  useEffect(() => {
+    if (!activeChapterId) return
+    if (hydratedSearchChapterRef.current === activeChapterId) return
+    hydratedSearchChapterRef.current = activeChapterId
+    const saved = loadChapterSearchState(activeChapterId)
+    if (saved) {
+      applySearchSnapshot(saved)
+    }
+  }, [activeChapterId, applySearchSnapshot])
+
+  // Persist internal search boxes state to sessionStorage per chapter
+  useEffect(() => {
+    if (!activeChapterId) return
+    saveChapterSearchState(activeChapterId, {
+      rawOpen: rawSearchOpen,
+      rawQuery: rawSearchQuery,
+      rawCase: rawSearchCase,
+      rawWholeWord: rawSearchWholeWord,
+      rawRegex: rawSearchRegex,
+      trOpen: trSearchOpen,
+      trReplaceExpanded,
+      trFind,
+      trReplace,
+      trCase,
+      trWholeWord,
+      trRegex,
+      trPreserveCase,
+    })
+  }, [
+    activeChapterId,
+    rawSearchOpen,
+    rawSearchQuery,
+    rawSearchCase,
+    rawSearchWholeWord,
+    rawSearchRegex,
+    trSearchOpen,
+    trReplaceExpanded,
+    trFind,
+    trReplace,
+    trCase,
+    trWholeWord,
+    trRegex,
+    trPreserveCase,
+  ])
+
   // Consume return-from-Glossary restoreContext if passed
   useEffect(() => {
     if (!restoreContext) return
     setLayoutMode(restoreContext.layoutMode)
     setRawViewMode(restoreContext.rawViewMode)
+    if (restoreContext.viewMode) {
+      setViewMode(restoreContext.viewMode)
+    }
+    if (restoreContext.searchState) {
+      applySearchSnapshot(restoreContext.searchState)
+    }
     pendingScrollRestoreRef.current = {
       chapterId: restoreContext.chapterId,
       rawScrollTop: restoreContext.rawScrollTop,
       trScrollTop: restoreContext.trScrollTop,
+      anchorParaIdx: restoreContext.anchorParaIdx ?? null,
+      anchorOffsetPx: restoreContext.anchorOffsetPx ?? 0,
+      target: 'both',
     }
     if (
       restoreContext.chapterId !== null &&
       restoreContext.chapterId !== activeChapterId
     ) {
+      hydratedSearchChapterRef.current = restoreContext.chapterId
       setActiveChapterId(restoreContext.chapterId)
     }
     onRestoreConsumed?.()
-  }, [restoreContext, activeChapterId, onRestoreConsumed])
+  }, [restoreContext, activeChapterId, onRestoreConsumed, applySearchSnapshot])
+
+  // Position portal menus (Aa & Tools) dynamically so overflow-hidden headers never clip them
+  const computePortalMenuPos = useCallback(
+    (btn: HTMLButtonElement | null, menuWidth: number, approxHeight: number) => {
+      if (!btn) return null
+      const r = btn.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const pad = 8
+      const gap = 6
+      const left = Math.max(pad, Math.min(r.right - menuWidth, vw - menuWidth - pad))
+      const spaceBelow = vh - r.bottom - gap - pad
+      const spaceAbove = r.top - gap - pad
+      const openUp = spaceBelow < approxHeight && spaceAbove > spaceBelow
+      const top = openUp ? Math.max(pad, r.top - gap) : r.bottom + gap
+      return { left: Math.round(left), top: Math.round(top), openUp }
+    },
+    [],
+  )
+
+  useLayoutEffect(() => {
+    if (!caseMenuOpen) {
+      setCaseMenuPos(null)
+      return
+    }
+    const update = () => setCaseMenuPos(computePortalMenuPos(caseBtnRef.current, 240, 230))
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [caseMenuOpen, computePortalMenuPos])
+
+  useLayoutEffect(() => {
+    if (!toolsMenuOpen) {
+      setToolsMenuPos(null)
+      return
+    }
+    const update = () => setToolsMenuPos(computePortalMenuPos(toolsBtnRef.current, 250, 265))
+    update()
+    window.addEventListener('resize', update)
+    window.addEventListener('scroll', update, true)
+    return () => {
+      window.removeEventListener('resize', update)
+      window.removeEventListener('scroll', update, true)
+    }
+  }, [toolsMenuOpen, computePortalMenuPos])
 
   // Close dropdown menus & pinned glossary popover on outside click / Escape
   useEffect(() => {
     if (!toolsMenuOpen && !caseMenuOpen && !hoveredTerm?.pinned) return
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node
-      if (toolsMenuOpen && toolsMenuRef.current && !toolsMenuRef.current.contains(target)) {
+      if (
+        toolsMenuOpen &&
+        !toolsBtnRef.current?.contains(target) &&
+        !toolsPortalRef.current?.contains(target)
+      ) {
         setToolsMenuOpen(false)
       }
-      if (caseMenuOpen && caseMenuRef.current && !caseMenuRef.current.contains(target)) {
+      if (
+        caseMenuOpen &&
+        !caseBtnRef.current?.contains(target) &&
+        !casePortalRef.current?.contains(target)
+      ) {
         setCaseMenuOpen(false)
       }
       if (
@@ -720,8 +1036,10 @@ export function ProofreadTab({
       }
     }
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && hoveredTerm) {
-        setHoveredTerm(null)
+      if (e.key === 'Escape') {
+        if (toolsMenuOpen) setToolsMenuOpen(false)
+        if (caseMenuOpen) setCaseMenuOpen(false)
+        if (hoveredTerm) setHoveredTerm(null)
       }
     }
     document.addEventListener('mousedown', onDocClick)
@@ -782,6 +1100,9 @@ export function ProofreadTab({
       }
       if (verifyRafRef.current) {
         window.cancelAnimationFrame(verifyRafRef.current)
+      }
+      if (jumpFlashTimerRef.current) {
+        window.clearTimeout(jumpFlashTimerRef.current)
       }
     }
   }, [])
@@ -905,16 +1226,16 @@ export function ProofreadTab({
         setLoadingChapter(true)
         setSelectionInfo(null)
         setHoveredTerm(null)
+        rawTopPadRef.current = 0
+        trTopPadRef.current = 0
+        setRawTopPadPx(0)
+        setTrTopPadPx(0)
         if (!cached) {
           rawSpacersRef.current = {}
           trWidgetsRef.current = []
-          rawTopPadRef.current = 0
-          trTopPadRef.current = 0
           trMeasuredCacheRef.current = { sig: '', heights: {} }
           setRawSpacersByLine({})
           setTrAlignmentWidgets([])
-          setRawTopPadPx(0)
-          setTrTopPadPx(0)
         }
       }
       setErrorMsg(null)
@@ -939,13 +1260,16 @@ export function ProofreadTab({
           setSaveState('saved')
         }
 
-        if (!silent) {
+        if (!silent && !pendingJumpRef.current) {
           if (explicitChapterSwitchRef.current) {
             explicitChapterSwitchRef.current = false
             pendingScrollRestoreRef.current = {
               chapterId,
               rawScrollTop: 0,
               trScrollTop: 0,
+              anchorParaIdx: 1,
+              anchorOffsetPx: 0,
+              target: 'both',
             }
           } else if (
             !pendingScrollRestoreRef.current ||
@@ -958,6 +1282,9 @@ export function ProofreadTab({
                 chapterId,
                 rawScrollTop: saved.rawScrollTop,
                 trScrollTop: saved.trScrollTop,
+                anchorParaIdx: saved.anchorParaIdx ?? null,
+                anchorOffsetPx: saved.anchorOffsetPx ?? 0,
+                target: 'both',
               }
             }
           }
@@ -1208,12 +1535,13 @@ export function ProofreadTab({
     }
     const rawHost = rawContentRef.current ?? rawScrollRef.current
     const editor = editorRef.current
-    if (!rawHost || !editor) return
+    if (!rawHost || !editor || rawHost.clientWidth < 100) return
 
     // 1. Measure pure Raw line heights (spacers are siblings outside [data-raw-line], never included)
     const rawLineHeights: Record<number, number> = {}
     const rawLineEls =
       rawHost.querySelectorAll<HTMLElement>('[data-raw-line]')
+    if (rawLineEls.length === 0) return
     rawLineEls.forEach((el) => {
       const ln = Number(el.dataset.rawLine)
       if (Number.isFinite(ln) && ln >= 1) {
@@ -1228,6 +1556,7 @@ export function ProofreadTab({
       .replace(/\r/g, '\n')
       .split('\n')
     const contentMetrics = editor.getContentMetrics()
+    if (!contentMetrics || contentMetrics.width < 100) return
     const widthBucket = contentMetrics ? Math.round(contentMetrics.width) : 0
     const cacheSig = `${chapterData.id}|${fontSize}|${widthBucket}|${draftText.length}|${trLines.length}`
     if (trMeasuredCacheRef.current.sig !== cacheSig) {
@@ -1324,33 +1653,64 @@ export function ProofreadTab({
       return
     }
 
-    // Step 2b: Measure actual getBoundingClientRect().top of the first visible matched pair on real DOM
+    // Step 2b: Stateless, idempotent DOM alignment verification.
+    // Compare pure unpadded offsets relative to each column's own content top so repeated calls
+    // before React commits can NEVER cause positive-feedback drift, and iterating by visible CM6
+    // lines guarantees Raw (always mounted) is found even if previously offset.
+    if (scroller.scrollTop <= 80) {
+      if (rawTopPadRef.current !== 0 || trTopPadRef.current !== 0) {
+        rawTopPadRef.current = 0
+        trTopPadRef.current = 0
+        setRawTopPadPx(0)
+        setTrTopPadPx(0)
+      }
+      restoreViewportAnchorIfPending()
+      return
+    }
+
     const cRect = scroller.getBoundingClientRect()
     const trTops = editor.getDomLineTops()
+    const trScrollEl = editor.getScrollElement()
+    if (Object.keys(trTops).length === 0 || !trScrollEl) {
+      // CM6 viewport hasn't rendered lines at current scrollTop yet -> trigger measure and retry cleanly
+      editor.requestMeasure()
+      return
+    }
 
-    let firstDelta: number | null = null
+    const rawBaseTop = rawHost.getBoundingClientRect().top
+    const trBaseTop = trScrollEl.getBoundingClientRect().top
+
+    let pureDiff: number | null = null
+    let matchedRawOffset = 0
+    let matchedTrOffset = 0
     for (const row of diffAnalysis.alignedRows) {
       if (row.kind !== 'match' || row.rawLine === null || row.trLine === null) {
         continue
       }
       const trTop = trTops[row.trLine]
       if (trTop === undefined) continue
+      if (trTop < cRect.top - 20) continue
+      if (trTop > cRect.bottom + 40) break
       const rawEl = rawHost.querySelector<HTMLElement>(
         `[data-raw-line="${row.rawLine}"]`,
       )
       if (!rawEl) continue
-      const rawRect = rawEl.getBoundingClientRect()
-      if (rawRect.bottom < cRect.top - 20) continue
-      if (rawRect.top > cRect.bottom + 40) break
-      firstDelta = rawRect.top - trTop
+      const rawOffset = rawEl.getBoundingClientRect().top - rawBaseTop
+      const trOffset = trTop - trBaseTop
+      matchedRawOffset = Math.max(0, rawOffset)
+      matchedTrOffset = Math.max(0, trOffset)
+      pureDiff = Math.round(rawOffset - trOffset)
       break
     }
 
-    if (firstDelta !== null && Math.abs(firstDelta) > 1.0) {
-      const currentNet = trTopPadRef.current - rawTopPadRef.current
-      let nextNet = Math.round(currentNet + firstDelta)
-      // At very top of chapter, never push Raw down unnecessarily
-      if (scroller.scrollTop <= 4 && Math.abs(nextNet) <= 2) {
+    if (pureDiff !== null) {
+      // CM6 heightMap underestimates unvisited wrapped lines above viewport when jumping deep
+      // into a long chapter, so positive trTopPadPx can legitimately be up to ~75% of rawOffset,
+      // while negative rawTopPadPx is strictly bounded so Raw is never pushed off-screen.
+      const minNet = -Math.min(240, Math.round(matchedTrOffset * 0.25))
+      const maxNet = Math.max(320, Math.round(matchedRawOffset * 0.75))
+      let nextNet = Math.max(minNet, Math.min(maxNet, pureDiff))
+      if (Math.abs(nextNet) <= 1) {
         nextNet = 0
       }
       const nextTrPad = Math.max(0, nextNet)
@@ -1364,21 +1724,35 @@ export function ProofreadTab({
         setTrTopPadPx(nextTrPad)
         setRawTopPadPx(nextRawPad)
       }
-    } else if (
-      scroller.scrollTop <= 4 &&
-      firstDelta !== null &&
-      Math.abs(firstDelta) <= 1.0 &&
-      (rawTopPadRef.current > 0 || trTopPadRef.current > 0)
-    ) {
-      // Already aligned at top; keep pads clean
     }
 
     // Step 2c: Restore pending viewport anchor after Replace All / Volume Replace
     restoreViewportAnchorIfPending()
   }
 
+  // Whenever top compensation pad changes, tell CM6 to re-measure its viewport inside sharedScrollRef
+  // and run one bounded convergence pass so newly visible lines align within <= 1.5px immediately.
+  useEffect(() => {
+    if (!alignmentActive) return
+    let raf2 = 0
+    const raf1 = window.requestAnimationFrame(() => {
+      editorRef.current?.requestMeasure()
+      raf2 = window.requestAnimationFrame(() => {
+        if (verifyCorrectionCountRef.current < 3) {
+          verifyCorrectionCountRef.current += 1
+          verifyAndCompensateAlignmentRef.current()
+        }
+      })
+    })
+    return () => {
+      window.cancelAnimationFrame(raf1)
+      if (raf2) window.cancelAnimationFrame(raf2)
+    }
+  }, [alignmentActive, trTopPadPx, rawTopPadPx])
+
   const scheduleDomAlignmentVerify = useCallback(() => {
     if (!alignmentActive) return
+    verifyCorrectionCountRef.current = 0
     if (verifyRafRef.current) {
       window.cancelAnimationFrame(verifyRafRef.current)
     }
@@ -1673,6 +2047,56 @@ export function ProofreadTab({
     label: string,
   ) => {
     setToolsMenuOpen(false)
+    // Snapshot current scroll/paragraph anchor so quote replacement NEVER jumps back to top
+    const trScroller = getTranslatedScrollElement()
+    const rawScroller = getActiveRawScrollContainer()
+    const savedTrTop = trScroller?.scrollTop ?? 0
+    const savedRawTop = rawScroller?.scrollTop ?? 0
+    const savedAnchor = captureViewportAnchor()
+    const trParaAnchor =
+      viewMode === 'edit'
+        ? editorRef.current?.getFirstVisibleParaAnchor(trScroller)
+        : captureDomParaAnchor(previewScrollRef.current)
+
+    const restoreAfterTransform = () => {
+      window.requestAnimationFrame(() => {
+        lockScrollDriver('programmatic', 160)
+        if (unifiedScrollActive && sharedScrollRef.current) {
+          if (savedAnchor && savedAnchor.paraIdx >= 0) {
+            scrollDomContainerToParaIdx(
+              sharedScrollRef.current,
+              savedAnchor.paraIdx + 1,
+              {
+                root: rawContentRef.current,
+                offsetInViewport: savedAnchor.offsetInViewport,
+              },
+            )
+          } else {
+            sharedScrollRef.current.scrollTop = savedRawTop
+          }
+          editorRef.current?.requestMeasure()
+          scheduleDomAlignmentVerify()
+          return
+        }
+        if (trScroller) {
+          if (trParaAnchor) {
+            if (viewMode === 'edit') {
+              editorRef.current?.scrollToParaIdx(trParaAnchor.paraIdx, trScroller, {
+                offsetInViewport: trParaAnchor.offsetInViewport,
+              })
+            } else {
+              scrollDomContainerToParaIdx(previewScrollRef.current, trParaAnchor.paraIdx, {
+                offsetInViewport: trParaAnchor.offsetInViewport,
+              })
+            }
+          } else {
+            trScroller.scrollTop = savedTrTop
+          }
+        }
+        editorRef.current?.requestMeasure()
+      })
+    }
+
     const sel = viewMode === 'edit' ? editorRef.current?.getSelection() : null
     if (sel && sel.to > sel.from) {
       const chunk = draftText.slice(sel.from, sel.to)
@@ -1681,7 +2105,11 @@ export function ProofreadTab({
         notify('Không tìm thấy dấu ngoặc phù hợp trong đoạn bôi đen.')
         return
       }
-      editorRef.current?.replaceRange(sel.from, sel.to, converted)
+      pendingAnchorRef.current = savedAnchor
+      editorRef.current?.replaceRange(sel.from, sel.to, converted, null, {
+        scrollIntoView: false,
+      })
+      restoreAfterTransform()
       notify(`Đã áp dụng “${label}” cho đoạn đang bôi đen.`)
     } else {
       const converted = transformQuotes(draftText, kind)
@@ -1689,7 +2117,9 @@ export function ProofreadTab({
         notify('Không tìm thấy dấu ngoặc phù hợp trong toàn chương.')
         return
       }
+      pendingAnchorRef.current = savedAnchor
       setDraftText(converted)
+      restoreAfterTransform()
       notify(`Đã áp dụng “${label}” cho toàn bộ chương hiện tại.`)
     }
   }
@@ -1790,33 +2220,142 @@ export function ProofreadTab({
       scrollSaveRafRef.current = null
       if (unifiedScrollActive && sharedScrollRef.current) {
         const top = sharedScrollRef.current.scrollTop
-        saveChapterScrollPositions(activeChapterId, top, top)
+        const anchor = captureDomParaAnchor(
+          sharedScrollRef.current,
+          rawContentRef.current,
+        )
+        saveChapterScrollPositions(
+          activeChapterId,
+          top,
+          top,
+          anchor?.paraIdx ?? null,
+          anchor?.offsetInViewport ?? 0,
+        )
         return
       }
       const rawTop = rawScrollRef.current?.scrollTop ?? 0
-      const trTop = getTranslatedScrollElement()?.scrollTop ?? 0
-      saveChapterScrollPositions(activeChapterId, rawTop, trTop)
+      const trEl = getTranslatedScrollElement()
+      const trTop = trEl?.scrollTop ?? 0
+      const anchor =
+        lastScrolledSideRef.current === 'tr'
+          ? viewMode === 'edit'
+            ? editorRef.current?.getFirstVisibleParaAnchor(trEl)
+            : captureDomParaAnchor(previewScrollRef.current)
+          : captureDomParaAnchor(rawScrollRef.current, rawContentRef.current)
+      saveChapterScrollPositions(
+        activeChapterId,
+        rawTop,
+        trTop,
+        anchor?.paraIdx ?? null,
+        anchor?.offsetInViewport ?? 0,
+      )
     })
-  }, [activeChapterId, unifiedScrollActive, getTranslatedScrollElement])
+  }, [activeChapterId, unifiedScrollActive, viewMode, getTranslatedScrollElement])
 
   const handleToggleSyncScroll = useCallback(() => {
+    const trEl = getTranslatedScrollElement()
     const currentRawTop = unifiedScrollActive
       ? (sharedScrollRef.current?.scrollTop ?? 0)
       : (rawScrollRef.current?.scrollTop ?? 0)
     const currentTrTop = unifiedScrollActive
       ? (sharedScrollRef.current?.scrollTop ?? 0)
-      : (getTranslatedScrollElement()?.scrollTop ?? currentRawTop)
+      : (trEl?.scrollTop ?? currentRawTop)
+
+    let anchor: { paraIdx: number; offsetInViewport: number } | null = null
+    if (unifiedScrollActive && sharedScrollRef.current) {
+      // Turning sync OFF: preserve exact current paragraph for BOTH independent panes
+      anchor =
+        captureDomParaAnchor(sharedScrollRef.current, rawContentRef.current) ??
+        editorRef.current?.getFirstVisibleParaAnchor(sharedScrollRef.current) ??
+        null
+    } else if (lastScrolledSideRef.current === 'tr') {
+      // Turning sync ON after user scrolled Translated pane: anchor BOTH panes to Translated's paragraph!
+      anchor =
+        viewMode === 'edit'
+          ? (editorRef.current?.getFirstVisibleParaAnchor(trEl) ?? null)
+          : captureDomParaAnchor(previewScrollRef.current)
+    } else {
+      // Turning sync ON after user scrolled Raw pane: anchor BOTH panes to Raw's paragraph!
+      anchor = captureDomParaAnchor(rawScrollRef.current, rawContentRef.current)
+    }
+
     pendingScrollRestoreRef.current = {
       chapterId: activeChapterId,
       rawScrollTop: currentRawTop,
       trScrollTop: currentTrTop,
+      anchorParaIdx: anchor?.paraIdx ?? null,
+      anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+      target: 'both',
     }
     setSyncScroll((prev) => !prev)
-  }, [unifiedScrollActive, activeChapterId, getTranslatedScrollElement])
+  }, [
+    unifiedScrollActive,
+    activeChapterId,
+    viewMode,
+    getTranslatedScrollElement,
+  ])
 
-  // Apply pending scroll restoration once chapter content / scroll mode is rendered
+  // Switch Translated viewMode (Soạn thảo <-> Xem trước) while preserving exact paragraph position
+  const handleChangeViewMode = useCallback(
+    (nextMode: 'edit' | 'preview') => {
+      if (nextMode === viewMode) return
+      const trEl = getTranslatedScrollElement()
+      const anchor =
+        viewMode === 'edit'
+          ? (editorRef.current?.getFirstVisibleParaAnchor(
+              unifiedScrollActive ? sharedScrollRef.current : trEl,
+            ) ?? null)
+          : captureDomParaAnchor(previewScrollRef.current)
+      const rawTop = unifiedScrollActive
+        ? (sharedScrollRef.current?.scrollTop ?? 0)
+        : (rawScrollRef.current?.scrollTop ?? 0)
+      const trTop = unifiedScrollActive
+        ? rawTop
+        : (trEl?.scrollTop ?? 0)
+      pendingScrollRestoreRef.current = {
+        chapterId: activeChapterId,
+        rawScrollTop: rawTop,
+        trScrollTop: trTop,
+        anchorParaIdx: anchor?.paraIdx ?? null,
+        anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+        target: unifiedScrollActive || nextMode === 'edit' ? 'both' : 'tr',
+      }
+      setViewMode(nextMode)
+    },
+    [viewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
+  )
+
+  // Switch Raw viewMode (Markdown <-> Bản đọc) while preserving exact paragraph position
+  const handleChangeRawViewMode = useCallback(
+    (nextMode: RawViewMode) => {
+      if (nextMode === rawViewMode) return
+      const rawScroller = unifiedScrollActive
+        ? sharedScrollRef.current
+        : rawScrollRef.current
+      const anchor = captureDomParaAnchor(
+        rawScroller,
+        rawViewMode === 'markdown' ? rawContentRef.current : rawScroller,
+      )
+      const rawTop = rawScroller?.scrollTop ?? 0
+      const trTop = unifiedScrollActive
+        ? rawTop
+        : (getTranslatedScrollElement()?.scrollTop ?? rawTop)
+      pendingScrollRestoreRef.current = {
+        chapterId: activeChapterId,
+        rawScrollTop: rawTop,
+        trScrollTop: trTop,
+        anchorParaIdx: anchor?.paraIdx ?? null,
+        anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+        target: unifiedScrollActive || nextMode === 'markdown' ? 'both' : 'raw',
+      }
+      setRawViewMode(nextMode)
+    },
+    [rawViewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
+  )
+
+  // Apply pending scroll restoration once chapter content / scroll mode / view mode is rendered
   useEffect(() => {
-    if (loadingChapter || !chapterData) return
+    if (loadingChapter || !chapterData || pendingJumpRef.current) return
     const pending = pendingScrollRestoreRef.current
     if (!pending) return
     if (pending.chapterId !== null && pending.chapterId !== chapterData.id) {
@@ -1824,24 +2363,96 @@ export function ProofreadTab({
     }
     pendingScrollRestoreRef.current = null
 
-    const apply = () => {
-      lockScrollDriver('programmatic', 180)
+    const apply = (triggerVerify: boolean) => {
+      if (pendingJumpRef.current) return
+      lockScrollDriver('programmatic', 220)
+
       if (unifiedScrollActive && sharedScrollRef.current) {
-        sharedScrollRef.current.scrollTop = pending.rawScrollTop
+        const scroller = sharedScrollRef.current
+        let positioned = false
+        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+          positioned = scrollDomContainerToParaIdx(
+            scroller,
+            pending.anchorParaIdx,
+            {
+              root: rawContentRef.current,
+              offsetInViewport: pending.anchorOffsetPx ?? 0,
+            },
+          )
+        }
+        if (!positioned) {
+          scroller.scrollTop = Math.max(0, pending.rawScrollTop)
+        }
+        editorRef.current?.requestMeasure()
+        if (triggerVerify) {
+          computeAlignmentSpacers()
+          scheduleDomAlignmentVerify()
+        }
         return
       }
-      if (rawScrollRef.current) {
-        rawScrollRef.current.scrollTop = pending.rawScrollTop
+
+      // Independent panes (Sync OFF, Reader, Preview, or single-pane)
+      const applyRaw = pending.target !== 'tr'
+      const applyTr = pending.target !== 'raw'
+
+      if (applyRaw && rawScrollRef.current) {
+        let positioned = false
+        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+          positioned = scrollDomContainerToParaIdx(
+            rawScrollRef.current,
+            pending.anchorParaIdx,
+            {
+              root:
+                rawViewMode === 'markdown'
+                  ? rawContentRef.current
+                  : rawScrollRef.current,
+              offsetInViewport: pending.anchorOffsetPx ?? 0,
+            },
+          )
+        }
+        if (!positioned) {
+          rawScrollRef.current.scrollTop = Math.max(0, pending.rawScrollTop)
+        }
       }
-      const trEl = getTranslatedScrollElement()
-      if (trEl) {
-        trEl.scrollTop = pending.trScrollTop
+
+      if (applyTr) {
+        const trEl = getTranslatedScrollElement()
+        let positioned = false
+        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+          if (viewMode === 'edit' && editorRef.current) {
+            positioned = editorRef.current.scrollToParaIdx(
+              pending.anchorParaIdx,
+              trEl,
+              { offsetInViewport: pending.anchorOffsetPx ?? 0 },
+            )
+          } else if (viewMode === 'preview' && previewScrollRef.current) {
+            positioned = scrollDomContainerToParaIdx(
+              previewScrollRef.current,
+              pending.anchorParaIdx,
+              { offsetInViewport: pending.anchorOffsetPx ?? 0 },
+            )
+          }
+        }
+        if (!positioned && trEl) {
+          trEl.scrollTop = Math.max(0, pending.trScrollTop)
+          editorRef.current?.requestMeasure()
+        }
       }
     }
 
-    apply()
-    const raf1 = window.requestAnimationFrame(apply)
-    const t1 = window.setTimeout(apply, 140)
+    // Wait for alignment spacers in unified mode, then position and force CM6 measure
+    if (unifiedScrollActive) {
+      computeAlignmentSpacers()
+    }
+    const raf1 = window.requestAnimationFrame(() => {
+      apply(false)
+      window.requestAnimationFrame(() => {
+        apply(true)
+      })
+    })
+    const t1 = window.setTimeout(() => {
+      apply(true)
+    }, 150)
     return () => {
       window.cancelAnimationFrame(raf1)
       window.clearTimeout(t1)
@@ -1850,11 +2461,16 @@ export function ProofreadTab({
     loadingChapter,
     chapterData,
     unifiedScrollActive,
+    rawViewMode,
+    viewMode,
     getTranslatedScrollElement,
     lockScrollDriver,
+    computeAlignmentSpacers,
+    scheduleDomAlignmentVerify,
   ])
 
   const handleSharedPaneScroll = useCallback(() => {
+    editorRef.current?.requestMeasure()
     scheduleScrollPersist()
     scheduleDomAlignmentVerify()
   }, [scheduleScrollPersist, scheduleDomAlignmentVerify])
@@ -1872,6 +2488,9 @@ export function ProofreadTab({
   // Accept incoming jump target from GlobalSearchSidebar
   useEffect(() => {
     if (!jumpTarget) return
+    // Cancel any pending scroll restore so chapter load NEVER overrides jumpTarget back to top!
+    pendingScrollRestoreRef.current = null
+    explicitChapterSwitchRef.current = false
     pendingJumpRef.current = jumpTarget
     if (jumpTarget.side === 'raw') {
       if (rawViewMode !== 'markdown') setRawViewMode('markdown')
@@ -1881,7 +2500,6 @@ export function ProofreadTab({
       if (layoutMode === 'raw') setLayoutMode('split')
     }
     if (jumpTarget.chapterId !== activeChapterId) {
-      explicitChapterSwitchRef.current = true
       setActiveChapterId(jumpTarget.chapterId)
       if (volumeId !== null) {
         onActiveChapterChange?.(volumeId, jumpTarget.chapterId)
@@ -1897,16 +2515,23 @@ export function ProofreadTab({
     onActiveChapterChange,
   ])
 
-  // Execute pending jump once target chapter is loaded
+  // Execute pending jump once target chapter is loaded (always centered with >= 130px top clearance, never white-view)
   useEffect(() => {
     const target = pendingJumpRef.current
     if (!target || loadingChapter || !chapterData) return
     if (chapterData.id !== target.chapterId) return
 
     pendingJumpRef.current = null
+    pendingScrollRestoreRef.current = null
     onJumpConsumed?.()
 
-    const timer = window.setTimeout(() => {
+    let cancelled = false
+    const executeJump = () => {
+      if (cancelled) return
+      if (unifiedScrollActive) {
+        computeAlignmentSpacers()
+      }
+
       if (target.side === 'raw') {
         const scroller = unifiedScrollActive
           ? sharedScrollRef.current
@@ -1915,34 +2540,82 @@ export function ProofreadTab({
           rawContentRef.current ?? scroller
         )?.querySelector<HTMLElement>(`[data-raw-line="${target.lineNumber}"]`)
         if (scroller && lineEl) {
-          lockScrollDriver('programmatic', 80)
+          lockScrollDriver('programmatic', 240)
           scrollChildIntoLocalContainer(scroller, lineEl)
-          scheduleDomAlignmentVerify()
-        }
-      } else {
-        const textLen = draftText.length
-        const from = Math.max(0, Math.min(target.matchStart, textLen))
-        const to = Math.max(from, Math.min(target.matchEnd, textLen))
-        if (viewMode === 'edit' && editorRef.current) {
-          editorRef.current.selectRange(from, to, { focus: true })
-          if (unifiedScrollActive && sharedScrollRef.current) {
-            window.requestAnimationFrame(() => {
-              const scroller = sharedScrollRef.current
-              const trLineEl = scroller?.querySelector<HTMLElement>(
-                `[data-tr-line="${target.lineNumber}"]`,
-              )
-              if (scroller && trLineEl) {
-                lockScrollDriver('programmatic', 80)
-                scrollChildIntoLocalContainer(scroller, trLineEl)
-              }
-              scheduleDomAlignmentVerify()
-            })
+          editorRef.current?.requestMeasure()
+          setJumpFlashRawLine(target.lineNumber)
+          if (jumpFlashTimerRef.current) {
+            window.clearTimeout(jumpFlashTimerRef.current)
           }
+          jumpFlashTimerRef.current = window.setTimeout(() => {
+            setJumpFlashRawLine(null)
+            jumpFlashTimerRef.current = null
+          }, 2000)
+          window.requestAnimationFrame(() => {
+            if (cancelled) return
+            editorRef.current?.requestMeasure()
+            scheduleDomAlignmentVerify()
+          })
         }
+        return
       }
-    }, 90)
 
-    return () => window.clearTimeout(timer)
+      // target.side === 'translated'
+      const textLen = draftText.length
+      const from = Math.max(0, Math.min(target.matchStart, textLen))
+      const to = Math.max(from, Math.min(target.matchEnd, textLen))
+      const scroller = unifiedScrollActive
+        ? sharedScrollRef.current
+        : getTranslatedScrollElement()
+
+      if (viewMode === 'edit' && editorRef.current && scroller) {
+        lockScrollDriver('programmatic', 260)
+        // Compute exact line Y via CM6 heightMap (works even if line is outside virtual viewport!)
+        const lineTop = editorRef.current.getLineTopInContainer(
+          target.lineNumber,
+          scroller,
+        )
+        if (lineTop !== null) {
+          const centerOffset = Math.max(
+            130,
+            Math.round(scroller.clientHeight * 0.45),
+          )
+          scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
+        }
+        editorRef.current.requestMeasure()
+
+        // After CM6 renders DOM lines at the new scrollTop, select match without snapping scroll & verify alignment
+        window.requestAnimationFrame(() => {
+          if (cancelled) return
+          editorRef.current?.requestMeasure()
+          window.requestAnimationFrame(() => {
+            if (cancelled) return
+            editorRef.current?.selectRange(from, to, {
+              focus: true,
+              scrollIntoView: false,
+            })
+            if (unifiedScrollActive) {
+              scheduleDomAlignmentVerify()
+            }
+          })
+        })
+      }
+    }
+
+    const timer = window.setTimeout(executeJump, 80)
+    const settleTimer = window.setTimeout(() => {
+      if (cancelled) return
+      editorRef.current?.requestMeasure()
+      if (unifiedScrollActive) {
+        scheduleDomAlignmentVerify()
+      }
+    }, 240)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+      window.clearTimeout(settleTimer)
+    }
   }, [
     chapterData,
     loadingChapter,
@@ -1950,12 +2623,17 @@ export function ProofreadTab({
     unifiedScrollActive,
     viewMode,
     lockScrollDriver,
+    computeAlignmentSpacers,
     scheduleDomAlignmentVerify,
+    getTranslatedScrollElement,
     onJumpConsumed,
   ])
 
   const handleRawPaneScroll = useCallback(() => {
     if (scrollSyncDriverRef.current === 'programmatic') return
+    if (!unifiedScrollActive) {
+      lastScrolledSideRef.current = 'raw'
+    }
     if (
       layoutMode === 'split' &&
       syncScroll &&
@@ -1987,6 +2665,9 @@ export function ProofreadTab({
   const handleTrPaneScroll = useCallback(
     (trEl: HTMLElement) => {
       if (scrollSyncDriverRef.current === 'programmatic') return
+      if (!unifiedScrollActive) {
+        lastScrolledSideRef.current = 'tr'
+      }
       if (
         layoutMode === 'split' &&
         syncScroll &&
@@ -2220,22 +2901,53 @@ export function ProofreadTab({
   const handleOpenTermInGlossary = useCallback(
     (term: GlossaryHighlightItem) => {
       if (!selectedVolume || !onOpenTermInGlossary) return
-      const rawTop = unifiedScrollActive
-        ? (sharedScrollRef.current?.scrollTop ?? 0)
-        : (rawScrollRef.current?.scrollTop ?? 0)
+      const rawScroller = unifiedScrollActive
+        ? sharedScrollRef.current
+        : rawScrollRef.current
+      const rawTop = rawScroller?.scrollTop ?? 0
       const trTop = unifiedScrollActive
         ? rawTop
         : (getTranslatedScrollElement()?.scrollTop ?? 0)
-      saveChapterScrollPositions(activeChapterId, rawTop, trTop)
+      const anchor = captureDomParaAnchor(
+        rawScroller,
+        rawViewMode === 'markdown' ? rawContentRef.current : rawScroller,
+      )
+      const searchState: ProofreadSearchSnapshot = {
+        rawOpen: rawSearchOpen,
+        rawQuery: rawSearchQuery,
+        rawCase: rawSearchCase,
+        rawWholeWord: rawSearchWholeWord,
+        rawRegex: rawSearchRegex,
+        trOpen: trSearchOpen,
+        trReplaceExpanded,
+        trFind,
+        trReplace,
+        trCase,
+        trWholeWord,
+        trRegex,
+        trPreserveCase,
+      }
+      saveChapterScrollPositions(
+        activeChapterId,
+        rawTop,
+        trTop,
+        anchor?.paraIdx ?? null,
+        anchor?.offsetInViewport ?? 0,
+      )
+      saveChapterSearchState(activeChapterId, searchState)
       setHoveredTerm(null)
       onOpenTermInGlossary({
         volumeId: selectedVolume.id,
         chapterId: activeChapterId,
         layoutMode,
         rawViewMode,
+        viewMode,
         rawScrollTop: rawTop,
         trScrollTop: trTop,
+        anchorParaIdx: anchor?.paraIdx ?? null,
+        anchorOffsetPx: anchor?.offsetInViewport ?? 0,
         searchTerm: term.source_term,
+        searchState,
       })
     },
     [
@@ -2244,8 +2956,22 @@ export function ProofreadTab({
       activeChapterId,
       layoutMode,
       rawViewMode,
+      viewMode,
       unifiedScrollActive,
       getTranslatedScrollElement,
+      rawSearchOpen,
+      rawSearchQuery,
+      rawSearchCase,
+      rawSearchWholeWord,
+      rawSearchRegex,
+      trSearchOpen,
+      trReplaceExpanded,
+      trFind,
+      trReplace,
+      trCase,
+      trWholeWord,
+      trRegex,
+      trPreserveCase,
     ],
   )
 
@@ -2378,8 +3104,15 @@ export function ProofreadTab({
               <div
                 data-raw-line={lineObj.lineNumber}
                 data-raw-para-idx={lineObj.paraIdx ?? undefined}
+                data-para-idx={
+                  lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : undefined
+                }
                 title={diffInfo?.reason}
-                className="flex items-stretch"
+                className={`flex items-stretch transition-colors ${
+                  jumpFlashRawLine === lineObj.lineNumber
+                    ? 'bg-indigo-100/80 dark:bg-indigo-500/25 rounded'
+                    : ''
+                }`}
               >
                 <span
                   aria-hidden="true"
@@ -2504,7 +3237,7 @@ export function ProofreadTab({
         <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 font-medium">
           <button
             type="button"
-            onClick={() => setRawViewMode('reader')}
+            onClick={() => handleChangeRawViewMode('reader')}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
               rawViewMode === 'reader'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
@@ -2516,7 +3249,7 @@ export function ProofreadTab({
           </button>
           <button
             type="button"
-            onClick={() => setRawViewMode('markdown')}
+            onClick={() => handleChangeRawViewMode('markdown')}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
               rawViewMode === 'markdown'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
@@ -2710,52 +3443,27 @@ export function ProofreadTab({
               </button>
             </div>
 
-            {/* Change Case Dropdown */}
-            <div ref={caseMenuRef} className="relative">
-              <button
-                type="button"
-                title="Đổi kiểu chữ"
-                aria-label="Đổi kiểu chữ"
-                aria-expanded={caseMenuOpen}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => setCaseMenuOpen((o) => !o)}
-                className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
-                  caseMenuOpen
-                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                    : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <span className="font-serif text-xs leading-none">Aa</span>
-                <ChevronDown className="w-3 h-3 opacity-75" />
-              </button>
-
-              {caseMenuOpen && (
-                <div
-                  role="menu"
-                  aria-label="Chọn kiểu chữ"
-                  className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1.5 z-40 text-xs whitespace-normal"
-                >
-                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    Đổi kiểu chữ (bôi đen / từ hiện tại)
-                  </div>
-                  {CHANGE_CASE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt.mode}
-                      type="button"
-                      role="menuitem"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => handleApplyChangeCase(opt.mode)}
-                      className="w-full !min-h-0 flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer"
-                    >
-                      <span className="w-7 text-center font-mono text-[11px] font-bold px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-indigo-600 dark:text-indigo-300 shrink-0">
-                        {opt.badge}
-                      </span>
-                      <span className="font-medium truncate">{opt.label}</span>
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+            {/* Change Case Dropdown trigger (menu rendered via Portal to avoid overflow-hidden clipping) */}
+            <button
+              ref={caseBtnRef}
+              type="button"
+              title="Đổi kiểu chữ"
+              aria-label="Đổi kiểu chữ"
+              aria-expanded={caseMenuOpen}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setToolsMenuOpen(false)
+                setCaseMenuOpen((o) => !o)
+              }}
+              className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
+                caseMenuOpen
+                  ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                  : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span className="font-serif text-xs leading-none">Aa</span>
+              <ChevronDown className="w-3 h-3 opacity-75" />
+            </button>
           </>
         )}
 
@@ -2763,7 +3471,7 @@ export function ProofreadTab({
         <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 font-medium">
           <button
             type="button"
-            onClick={() => setViewMode('edit')}
+            onClick={() => handleChangeViewMode('edit')}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
               viewMode === 'edit'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
@@ -2775,7 +3483,7 @@ export function ProofreadTab({
           </button>
           <button
             type="button"
-            onClick={() => setViewMode('preview')}
+            onClick={() => handleChangeViewMode('preview')}
             className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
@@ -2787,71 +3495,27 @@ export function ProofreadTab({
           </button>
         </div>
 
-        {/* Secondary Tools Dropdown (Quotes + Font Size) */}
-        <div ref={toolsMenuRef} className="relative">
-          <button
-            type="button"
-            onClick={() => setToolsMenuOpen((o) => !o)}
-            title="Đổi dấu ngoặc và cỡ chữ"
-            aria-label="Công cụ dấu ngoặc và cỡ chữ"
-            className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
-              toolsMenuOpen
-                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
-                : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-          </button>
-          {toolsMenuOpen && (
-            <div className="absolute right-0 mt-1.5 w-60 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-2 z-40 text-xs whitespace-normal">
-              {/* Font size section */}
-              <div className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
-                <span className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
-                  Cỡ chữ ({fontSize}px)
-                </span>
-                <div className="inline-flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() => setFontSize((s) => Math.max(13, s - 1))}
-                    className="px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
-                  >
-                    A-
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFontSize((s) => Math.min(22, s + 1))}
-                    className="px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer"
-                  >
-                    A+
-                  </button>
-                </div>
-              </div>
-
-              <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                <Quote className="w-3 h-3" />
-                Đổi dấu ngoặc (bôi đen / toàn chương)
-              </div>
-              {(
-                [
-                  ['double_to_curly', '"" → “” (Ngoặc kép cong)'],
-                  ['curly_to_double', '“” → "" (Ngoặc kép thẳng)'],
-                  ['single_to_curly', "'' → ‘’ (Ngoặc đơn cong)"],
-                  ['curly_to_single', "‘’ → '' (Ngoặc đơn thẳng)"],
-                  ['jp_to_curly', '「」 → “” (Ngoặc Nhật sang cong)'],
-                ] as Array<[QuoteTransformKind, string]>
-              ).map(([kind, label]) => (
-                <button
-                  key={kind}
-                  type="button"
-                  onClick={() => handleApplyQuoteTransform(kind, label)}
-                  className="w-full text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        {/* Secondary Tools Dropdown trigger (Quotes + Font Size — rendered via Portal) */}
+        <button
+          ref={toolsBtnRef}
+          type="button"
+          data-proofread-tools-btn="1"
+          aria-expanded={toolsMenuOpen}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => {
+            setCaseMenuOpen(false)
+            setToolsMenuOpen((o) => !o)
+          }}
+          title="Đổi dấu ngoặc và cỡ chữ"
+          aria-label="Công cụ dấu ngoặc và cỡ chữ"
+          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
+            toolsMenuOpen
+              ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+              : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <SlidersHorizontal className="w-3.5 h-3.5" />
+        </button>
       </div>
     </div>
   )
@@ -3347,8 +4011,8 @@ export function ProofreadTab({
               className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
             >
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch min-h-full">
-                {/* LEFT COLUMN: BẢN GỐC */}
-                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 shadow-xs overflow-hidden">
+                {/* LEFT COLUMN: BẢN GỐC (NO overflow-hidden so CM6 & sharedScrollRef stay 100% consistent) */}
+                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 shadow-xs overflow-visible">
                   {rawTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -3378,8 +4042,8 @@ export function ProofreadTab({
                   )}
                 </section>
 
-                {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT */}
-                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-hidden">
+                {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT (NO overflow-hidden so CM6 resolves sharedScrollRef as scrollAncestor!) */}
+                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-visible">
                   {trTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -3548,6 +4212,120 @@ export function ProofreadTab({
           {toastMsg}
         </div>
       )}
+
+      {/* Portal Dropdown: Change Case (Aa) */}
+      {caseMenuOpen &&
+        caseMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={casePortalRef}
+            role="menu"
+            data-proofread-case-menu="1"
+            aria-label="Chọn kiểu chữ"
+            style={{
+              position: 'fixed',
+              left: `${caseMenuPos.left}px`,
+              top: `${caseMenuPos.top}px`,
+              transform: caseMenuPos.openUp ? 'translateY(-100%)' : undefined,
+              width: '240px',
+              zIndex: 60,
+            }}
+            className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl py-1.5 text-xs whitespace-normal"
+          >
+            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              Đổi kiểu chữ (bôi đen / từ hiện tại)
+            </div>
+            {CHANGE_CASE_OPTIONS.map((opt) => (
+              <button
+                key={opt.mode}
+                type="button"
+                role="menuitem"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyChangeCase(opt.mode)}
+                className="w-full !min-h-0 flex items-center gap-2.5 px-3 py-1.5 text-left text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer"
+              >
+                <span className="w-7 text-center font-mono text-[11px] font-bold px-1 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-indigo-600 dark:text-indigo-300 shrink-0">
+                  {opt.badge}
+                </span>
+                <span className="font-medium truncate">{opt.label}</span>
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+
+      {/* Portal Dropdown: Quotes & Font Size */}
+      {toolsMenuOpen &&
+        toolsMenuPos &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={toolsPortalRef}
+            role="menu"
+            data-proofread-tools-menu="1"
+            aria-label="Công cụ dấu ngoặc và cỡ chữ"
+            style={{
+              position: 'fixed',
+              left: `${toolsMenuPos.left}px`,
+              top: `${toolsMenuPos.top}px`,
+              transform: toolsMenuPos.openUp ? 'translateY(-100%)' : undefined,
+              width: '250px',
+              zIndex: 60,
+            }}
+            className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl py-2 text-xs whitespace-normal"
+          >
+            <div className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold text-slate-600 dark:text-zinc-300">
+                Cỡ chữ ({fontSize}px)
+              </span>
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setFontSize((s) => Math.max(13, s - 1))}
+                  className="!min-h-0 px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer text-slate-700 dark:text-zinc-200"
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+                  className="!min-h-0 px-2 py-0.5 rounded border border-slate-200 dark:border-zinc-700 hover:bg-slate-100 dark:hover:bg-zinc-800 font-semibold cursor-pointer text-slate-700 dark:text-zinc-200"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+              <Quote className="w-3 h-3" />
+              Đổi dấu ngoặc (bôi đen / toàn chương)
+            </div>
+            {(
+              [
+                ['double_to_curly', '"" → “” (Ngoặc kép cong)'],
+                ['curly_to_double', '“” → "" (Ngoặc kép thẳng)'],
+                ['single_to_curly', "'' → ‘’ (Ngoặc đơn cong)"],
+                ['curly_to_single', "‘’ → '' (Ngoặc đơn thẳng)"],
+                ['jp_to_curly', '「」 → “” (Ngoặc Nhật sang cong)'],
+              ] as Array<[QuoteTransformKind, string]>
+            ).map(([kind, label]) => (
+              <button
+                key={kind}
+                type="button"
+                role="menuitem"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => handleApplyQuoteTransform(kind, label)}
+                className="w-full !min-h-0 text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+              >
+                {label}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
 
       {/* Smart Portal Glossary Popover (auto-flips above/below, hoverable + pinnable, deep-link to Glossary) */}
       {hoveredTerm &&
