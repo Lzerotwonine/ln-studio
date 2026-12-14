@@ -7,6 +7,7 @@ import {
   BookMarked,
   Check,
   CheckCheck,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -39,6 +40,7 @@ import {
   TableLoadingBar,
   TableSkeletonRows,
 } from '../components/TableLoadingBar'
+import { useViewportLayout } from '../lib/useViewportLayout'
 import {
   bulkDeleteGlossaryTerms,
   bulkUpdateGlossaryStatus,
@@ -215,6 +217,9 @@ export function GlossaryTab({
   const [savingTermId, setSavingTermId] = useState<number | null>(null)
 
   // Virtual scroll state (active when terms.length > VIRTUAL_THRESHOLD)
+  const viewport = useViewportLayout()
+  const isCardMode = viewport.width < 768
+  const [expandedCardId, setExpandedCardId] = useState<number | null>(null)
   const tableContainerRef = useRef<HTMLDivElement | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(520)
@@ -1290,7 +1295,13 @@ export function GlossaryTab({
     : 0
 
   return (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
+    <div
+      className={
+        viewport.unlockViewportHeight
+          ? 'min-h-full flex flex-col p-3 gap-2.5'
+          : 'h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3'
+      }
+    >
       {hasReturnToProofread && onReturnToProofread && (
         <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 text-xs">
           <span className="text-indigo-800 dark:text-indigo-200 font-medium">
@@ -1657,9 +1668,231 @@ export function GlossaryTab({
         </div>
       </div>
 
-      {/* Spreadsheet Table (Viewport-locked, Virtual List when >200 rows) */}
-      <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+      {/* Spreadsheet Table (Desktop/Tablet) or Card List (<768px) */}
+      <div
+        className={
+          viewport.unlockViewportHeight
+            ? 'flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+            : 'flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+        }
+      >
         <TableLoadingBar active={loading} />
+        {isCardMode ? (
+          <div
+            data-glossary-card-list="1"
+            className="divide-y divide-slate-100 dark:divide-zinc-800"
+          >
+            {!hasLoaded && loading && terms.length === 0 ? (
+              <div className="p-4 space-y-2.5">
+                {Array.from({ length: 6 }).map((_, i) => (
+                  <div
+                    key={i}
+                    className="h-20 rounded-xl bg-slate-100 dark:bg-zinc-800/70 animate-pulse"
+                  />
+                ))}
+              </div>
+            ) : terms.length === 0 ? (
+              <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400">
+                {effectiveVolumeId
+                  ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn Series”.'
+                  : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ” hoặc “Nhập / Xuất → Nhập tệp TSV / CSV”.'}
+              </div>
+            ) : (
+              terms.map((term, rowIdx) => {
+                const globalIndex =
+                  (pageSize > 0 ? (page - 1) * pageSize : 0) + rowIdx + 1
+                const checked = isRowSelected(term.id)
+                const expanded = expandedCardId === term.id
+                const freqValue =
+                  effectiveVolumeId !== null && term.volume_freq !== null
+                    ? term.volume_freq
+                    : term.total_freq
+                return (
+                  <div
+                    key={term.id}
+                    className={`p-3 space-y-2 text-xs transition-colors ${
+                      checked ? 'bg-indigo-50/75 dark:bg-indigo-500/15' : ''
+                    } ${savingTermId === term.id ? 'opacity-70' : ''}`}
+                  >
+                    <div className="flex items-start justify-between gap-2 min-w-0">
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <input
+                          type="checkbox"
+                          aria-label={`Chọn ${term.source_term}`}
+                          checked={checked}
+                          onChange={() => {}}
+                          onClick={(e) =>
+                            handleCheckboxClick(e, rowIdx, term.id)
+                          }
+                          className="rounded border-slate-300 text-indigo-600 cursor-pointer shrink-0"
+                        />
+                        <span className="font-mono text-[11px] font-semibold text-slate-400 shrink-0">
+                          #{globalIndex}
+                        </span>
+                        <span className="font-bold text-sm text-slate-900 dark:text-zinc-100 break-words select-text min-w-0">
+                          {term.source_term}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={(e) => void handleCopySourceTerm(e, term)}
+                          title={`Sao chép “${term.source_term}”`}
+                          className="!min-h-0 p-1 rounded text-slate-400 hover:text-indigo-600 shrink-0 cursor-pointer"
+                        >
+                          {copiedTermId === term.id ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400">
+                          {formatFirstSeenVol(term.first_seen_vol)}
+                        </span>
+                        <span className="px-1.5 py-0.5 rounded-md font-mono text-[10px] font-semibold bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                          ×{freqValue}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedCardId(expanded ? null : term.id)
+                          }
+                          aria-label={expanded ? 'Thu gọn' : 'Xem thêm'}
+                          className="!min-h-0 p-1 rounded-md text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                        >
+                          <ChevronDown
+                            className={`w-4 h-4 transition-transform ${
+                              expanded ? 'rotate-180' : ''
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/60">
+                        <InlineCellInput
+                          value={term.vi_term}
+                          placeholder="Nhập nghĩa Việt..."
+                          onCommit={(v) =>
+                            void handleInlinePatch(term, { vi_term: v })
+                          }
+                        />
+                      </div>
+                      <select
+                        aria-label={`Trạng thái của ${term.source_term}`}
+                        value={term.status}
+                        onChange={(e) =>
+                          void handleInlinePatch(term, {
+                            status: e.target.value as GlossaryStatus,
+                          })
+                        }
+                        className={`!min-h-[34px] px-2.5 py-1 rounded-full text-[11px] font-medium border-0 cursor-pointer shrink-0 ${GLOSSARY_STATUS_META[term.status].badgeClass}`}
+                      >
+                        {(
+                          [
+                            'new',
+                            'translated',
+                            'approved',
+                            'ignored',
+                          ] as GlossaryStatus[]
+                        ).map((st) => (
+                          <option
+                            key={st}
+                            value={st}
+                            className="bg-white text-slate-900 dark:bg-zinc-900 dark:text-zinc-100"
+                          >
+                            {GLOSSARY_STATUS_META[st].label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {expanded && (
+                      <div className="pt-2 border-t border-slate-100 dark:border-zinc-800 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                            Loại thuật ngữ
+                          </div>
+                          <select
+                            aria-label={`Loại của ${term.source_term}`}
+                            value={term.term_type}
+                            onChange={(e) =>
+                              void handleInlinePatch(term, {
+                                term_type: e.target.value,
+                              })
+                            }
+                            className="w-full px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                          >
+                            {TERM_TYPES.map((t) => (
+                              <option key={t} value={t}>
+                                {t}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                            Phiên âm
+                          </div>
+                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                            <InlineCellInput
+                              value={term.reading}
+                              placeholder="Romaji/Pinyin..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, { reading: v })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                            Hán-Việt
+                          </div>
+                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                            <InlineCellInput
+                              value={term.han_viet}
+                              placeholder="Hán-Việt..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, { han_viet: v })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                            Nghĩa Anh
+                          </div>
+                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                            <InlineCellInput
+                              value={term.english_meaning}
+                              placeholder="English..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, {
+                                  english_meaning: v,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                        <div className="sm:col-span-2 flex justify-end pt-1">
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteOne(term)}
+                            className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            Xóa thuật ngữ
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
+          </div>
+        ) : (
         <div
           ref={tableContainerRef}
           onScroll={(e) => {
@@ -1670,12 +1903,16 @@ export function GlossaryTab({
               setScrollTop(top)
             }
           }}
-          className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]"
+          className={
+            viewport.unlockViewportHeight
+              ? 'overflow-x-auto'
+              : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
+          }
         >
           <table className="w-full text-left border-collapse text-xs">
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800 select-none">
               <tr>
-                <th className="w-9 px-3 py-2.5 text-center">
+                <th className="w-8 px-2 py-2.5 text-center">
                   <input
                     type="checkbox"
                     aria-label="Chọn tất cả trang này"
@@ -1684,10 +1921,10 @@ export function GlossaryTab({
                     className="rounded border-slate-300 text-indigo-600 cursor-pointer"
                   />
                 </th>
-                <th className="w-12 px-2 py-2.5 text-center font-semibold">
+                <th className="w-10 px-1.5 py-2.5 text-center font-semibold">
                   #
                 </th>
-                <th className="px-3 py-2.5 font-semibold min-w-[155px]">
+                <th className="px-2 py-2.5 font-semibold min-w-[110px]">
                   <button
                     type="button"
                     onClick={() => handleSortClick('source_term')}
@@ -1696,25 +1933,25 @@ export function GlossaryTab({
                     Từ gốc {renderSortIcon('source_term')}
                   </button>
                 </th>
-                <th className="px-2 py-2.5 font-semibold text-center w-20">
+                <th className="px-1.5 py-2.5 font-semibold text-center w-16 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSortClick('first_seen_vol')}
                     className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-zinc-100 cursor-pointer uppercase"
                   >
-                    Tập đầu {renderSortIcon('first_seen_vol')}
+                    Tập {renderSortIcon('first_seen_vol')}
                   </button>
                 </th>
-                <th className="px-2 py-2.5 font-semibold text-center w-20">
+                <th className="px-1.5 py-2.5 font-semibold text-center w-14 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSortClick('freq')}
                     className="inline-flex items-center gap-1 hover:text-slate-900 dark:hover:text-zinc-100 cursor-pointer uppercase"
                   >
-                    Tần suất {renderSortIcon('freq')}
+                    SL {renderSortIcon('freq')}
                   </button>
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold min-w-[175px]">
+                <th className="px-2 py-2.5 font-semibold min-w-[125px]">
                   <button
                     type="button"
                     onClick={() => handleSortClick('vi_term')}
@@ -1723,16 +1960,16 @@ export function GlossaryTab({
                     Bản dịch Việt {renderSortIcon('vi_term')}
                   </button>
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold min-w-[130px]">
+                <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[90px]">
                   Phiên âm
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold min-w-[115px]">
+                <th className="hidden lg:table-cell px-2 py-2.5 font-semibold min-w-[85px]">
                   Hán-Việt
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold min-w-[135px]">
+                <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[95px]">
                   Nghĩa Anh
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold w-32">
+                <th className="px-1.5 py-2.5 font-semibold w-24 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSortClick('term_type')}
@@ -1741,7 +1978,7 @@ export function GlossaryTab({
                     Loại {renderSortIcon('term_type')}
                   </button>
                 </th>
-                <th className="px-2.5 py-2.5 font-semibold w-32">
+                <th className="px-1.5 py-2.5 font-semibold w-24 whitespace-nowrap">
                   <button
                     type="button"
                     onClick={() => handleSortClick('status')}
@@ -1750,7 +1987,7 @@ export function GlossaryTab({
                     Trạng thái {renderSortIcon('status')}
                   </button>
                 </th>
-                <th className="w-9 px-2 py-2.5 text-center" />
+                <th className="w-8 px-1.5 py-2.5 text-center" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
@@ -1871,7 +2108,7 @@ export function GlossaryTab({
                           />
                         </td>
 
-                        <td className="px-1.5 py-1">
+                        <td className="hidden xl:table-cell px-1.5 py-1">
                           <InlineCellInput
                             value={term.reading}
                             placeholder="Romaji/Pinyin..."
@@ -1881,7 +2118,7 @@ export function GlossaryTab({
                           />
                         </td>
 
-                        <td className="px-1.5 py-1">
+                        <td className="hidden lg:table-cell px-1.5 py-1">
                           <InlineCellInput
                             value={term.han_viet}
                             placeholder="Hán-Việt..."
@@ -1891,7 +2128,7 @@ export function GlossaryTab({
                           />
                         </td>
 
-                        <td className="px-1.5 py-1">
+                        <td className="hidden xl:table-cell px-1.5 py-1">
                           <InlineCellInput
                             value={term.english_meaning}
                             placeholder="English..."
@@ -1982,6 +2219,7 @@ export function GlossaryTab({
             </tbody>
           </table>
         </div>
+        )}
 
         {/* Unified Footer Bar: Left swaps smoothly between Selection Bulk Actions (themed, no black floating bar) & Showing info; Right holds Pagination */}
         <div
@@ -2177,7 +2415,10 @@ export function GlossaryTab({
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
-                <span className="pl-1 text-slate-600 dark:text-zinc-400">
+                <span className="sm:hidden px-1.5 font-mono font-semibold text-slate-700 dark:text-zinc-300 whitespace-nowrap">
+                  Trang {page}/{totalPages}
+                </span>
+                <span className="hidden sm:inline pl-1 text-slate-600 dark:text-zinc-400">
                   Trang
                 </span>
                 <input
@@ -2187,14 +2428,14 @@ export function GlossaryTab({
                   aria-label="Nhập số trang"
                   value={pageInput}
                   onChange={(e) => setPageInput(e.target.value)}
-                  className="w-14 px-1.5 py-1 text-center font-mono font-semibold text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100"
+                  className="hidden sm:block w-14 px-1.5 py-1 text-center font-mono font-semibold text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100"
                 />
-                <span className="pr-1 font-mono font-semibold text-slate-700 dark:text-zinc-300">
+                <span className="hidden sm:inline pr-1 font-mono font-semibold text-slate-700 dark:text-zinc-300">
                   / {totalPages}
                 </span>
                 <button
                   type="submit"
-                  className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold text-xs cursor-pointer"
+                  className="hidden sm:inline-flex px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 font-semibold text-xs cursor-pointer"
                 >
                   Đi
                 </button>

@@ -16,6 +16,7 @@ import { useState } from 'react'
 import type { NavSection } from '../types'
 
 interface MobileBottomNavProps {
+  visible: boolean
   activeSection: NavSection
   onSelectSection: (section: NavSection) => void
   onOpenSearch: () => void
@@ -68,6 +69,7 @@ const MORE_SECTIONS: Array<{
 ]
 
 export function MobileBottomNav({
+  visible,
   activeSection,
   onSelectSection,
   onOpenSearch,
@@ -76,6 +78,8 @@ export function MobileBottomNav({
   runningJobsCount,
 }: MobileBottomNavProps) {
   const [moreOpen, setMoreOpen] = useState(false)
+
+  if (!visible) return null
 
   const isMoreActive = MORE_SECTIONS.some((s) => s.id === activeSection)
 
@@ -86,11 +90,11 @@ export function MobileBottomNav({
 
   return (
     <>
-      {/* Material Design 3 Bottom Navigation Bar (phones < 768px only) */}
+      {/* Material Design 3 Bottom Navigation Bar (Compact portrait phones < 600px only) */}
       <nav
         data-mobile-bottom-nav="1"
         aria-label="Điều hướng nhanh di động"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
+        className="fixed bottom-0 inset-x-0 z-40 border-t border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md pb-[env(safe-area-inset-bottom)] shadow-[0_-4px_16px_rgba(15,23,42,0.06)]"
       >
         <div className="grid grid-cols-5 h-16 px-1">
           {PRIMARY_ITEMS.map((item) => {
@@ -158,7 +162,7 @@ export function MobileBottomNav({
 
       {/* MD3 Bottom Sheet for secondary navigation & utilities */}
       {moreOpen && (
-        <div className="md:hidden fixed inset-0 z-50 flex flex-col justify-end">
+        <div className="fixed inset-0 z-50 flex flex-col justify-end">
           <div
             onClick={() => setMoreOpen(false)}
             aria-hidden="true"

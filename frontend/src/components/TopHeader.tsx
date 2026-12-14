@@ -37,6 +37,9 @@ interface TopHeaderProps {
   onClearNotifications: () => void
   onOpenHelp: () => void
   onOpenMobileMenu: () => void
+  showMenuButton?: boolean
+  compactHeight?: boolean
+  hideUtilityButtonsOnCompact?: boolean
   isDark: boolean
   onToggleTheme: () => void
   backendOnline: boolean
@@ -58,6 +61,9 @@ export function TopHeader({
   onClearNotifications,
   onOpenHelp,
   onOpenMobileMenu,
+  showMenuButton = false,
+  compactHeight = false,
+  hideUtilityButtonsOnCompact = false,
   isDark,
   onToggleTheme,
   backendOnline,
@@ -131,26 +137,32 @@ export function TopHeader({
   return (
     <header
       data-app-top-header="1"
-      className="h-14 shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs px-3 sm:px-5 flex items-center justify-between gap-3 z-20"
+      className={`${
+        compactHeight ? 'h-11 px-2.5 sm:px-3.5' : 'h-14 px-3 sm:px-5'
+      } shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-xs flex items-center justify-between gap-2.5 z-20`}
     >
-      {/* Left: Mobile Drawer Button + Current Tab Title & 1-line Subtitle */}
-      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        <button
-          type="button"
-          onClick={onOpenMobileMenu}
-          aria-label="Mở trình đơn điều hướng"
-          className="lg:hidden !min-h-0 inline-flex items-center justify-center p-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
-        >
-          <Menu className="w-4 h-4" />
-        </button>
+      {/* Left: Mobile Drawer Button (when no persistent sidebar/rail) + Current Tab Title & Subtitle */}
+      <div className="flex items-center gap-2 min-w-0 flex-1">
+        {showMenuButton && (
+          <button
+            type="button"
+            onClick={onOpenMobileMenu}
+            aria-label="Mở trình đơn chọn truyện và tập"
+            className="!min-h-0 inline-flex items-center justify-center p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800 shrink-0 cursor-pointer"
+          >
+            <Menu className="w-4 h-4" />
+          </button>
+        )}
 
         <div className="min-w-0 flex-1">
           <h2 className="text-sm sm:text-base font-bold tracking-tight text-slate-900 dark:text-zinc-100 leading-tight truncate">
             {headerMeta.title}
           </h2>
-          <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight truncate mt-0.5 hidden sm:block">
-            {headerMeta.subtitle}
-          </p>
+          {!compactHeight && (
+            <p className="text-[11px] text-slate-500 dark:text-zinc-400 leading-tight truncate mt-0.5 hidden sm:block">
+              {headerMeta.subtitle}
+            </p>
+          )}
         </div>
       </div>
 
@@ -168,50 +180,54 @@ export function TopHeader({
           </span>
         )}
 
-        {/* Tìm trong truyện (VS Code-style Search Sidebar toggle — desktop/tablet; mobile uses Bottom Nav More sheet) */}
-        <button
-          type="button"
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={onToggleGlobalSearch}
-          disabled={!hasActiveVolume && !globalSearchOpen}
-          aria-pressed={globalSearchOpen}
-          title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
-          className={`hidden md:inline-flex !min-h-0 items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
-            globalSearchOpen
-              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-              : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
-          }`}
-        >
-          <Search className="w-4 h-4 shrink-0" />
-          <span className="hidden xl:inline">Tìm trong truyện</span>
-        </button>
-
-        {/* Nhật ký AI (Right Overlay Side Drawer toggle — desktop/tablet; mobile uses Bottom Nav More sheet) */}
-        <button
-          type="button"
-          onClick={onToggleAiLog}
-          aria-pressed={aiLogOpen}
-          title="Mở ngăn Nhật ký AI theo thời gian thực"
-          className={`hidden md:inline-flex relative !min-h-0 items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-            aiLogOpen
-              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-              : runningJobs.length > 0
-                ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25'
+        {/* Tìm trong truyện (visible when not hidden on compact portrait phone) */}
+        {!hideUtilityButtonsOnCompact && (
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={onToggleGlobalSearch}
+            disabled={!hasActiveVolume && !globalSearchOpen}
+            aria-pressed={globalSearchOpen}
+            title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
+            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+              globalSearchOpen
+                ? 'bg-indigo-600 text-white shadow-xs font-semibold'
                 : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
-          }`}
-        >
-          {runningJobs.length > 0 ? (
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-          ) : (
-            <Terminal className="w-4 h-4 shrink-0" />
-          )}
-          <span className="hidden xl:inline">Nhật ký AI</span>
-          {runningJobs.length > 0 && (
-            <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold leading-none">
-              {runningJobs.length}
-            </span>
-          )}
-        </button>
+            }`}
+          >
+            <Search className="w-4 h-4 shrink-0" />
+            <span className="hidden xl:inline">Tìm trong truyện</span>
+          </button>
+        )}
+
+        {/* Nhật ký AI */}
+        {!hideUtilityButtonsOnCompact && (
+          <button
+            type="button"
+            onClick={onToggleAiLog}
+            aria-pressed={aiLogOpen}
+            title="Mở ngăn Nhật ký AI theo thời gian thực"
+            className={`relative !min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              aiLogOpen
+                ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+                : runningJobs.length > 0
+                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25'
+                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {runningJobs.length > 0 ? (
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+            ) : (
+              <Terminal className="w-4 h-4 shrink-0" />
+            )}
+            <span className="hidden xl:inline">Nhật ký AI</span>
+            {runningJobs.length > 0 && (
+              <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold leading-none">
+                {runningJobs.length}
+              </span>
+            )}
+          </button>
+        )}
 
         {/* Trung tâm Thông báo */}
         <NotificationPopover

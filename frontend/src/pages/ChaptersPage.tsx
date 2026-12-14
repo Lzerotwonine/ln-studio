@@ -1,6 +1,7 @@
 import { BookOpen, FileStack, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { ChapterManagerPanel } from '../components/ChapterManagerPanel'
+import { useViewportLayout } from '../lib/useViewportLayout'
 import type { Series, Volume } from '../types'
 
 interface ChaptersPageProps {
@@ -18,6 +19,7 @@ export function ChaptersPage({
   selectedVolume,
   onBackToDashboard,
 }: ChaptersPageProps) {
+  const viewport = useViewportLayout()
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
@@ -56,7 +58,13 @@ export function ChaptersPage({
   }
 
   return (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
+    <div
+      className={
+        viewport.unlockViewportHeight
+          ? 'min-h-full flex flex-col p-3 gap-2.5'
+          : 'h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3'
+      }
+    >
       {/* Banners */}
       {errorMsg && (
         <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">

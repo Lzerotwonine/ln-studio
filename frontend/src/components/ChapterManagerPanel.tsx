@@ -25,6 +25,7 @@ import {
   isDataEqual,
   setCached,
 } from '../lib/viewCache'
+import { useViewportLayout } from '../lib/useViewportLayout'
 import { TableLoadingBar, TableSkeletonRows } from './TableLoadingBar'
 import type {
   ChapterDetail,
@@ -51,6 +52,8 @@ export function ChapterManagerPanel({
   onNotify,
   onError,
 }: ChapterManagerPanelProps) {
+  const viewport = useViewportLayout()
+  const isCardMode = viewport.width < 768
   const cacheKey = `chapters:${volume.id}`
   const [chapters, setChapters] = useState<ChapterSummary[]>(
     () => getCached<ChapterSummary[]>(cacheKey) ?? [],
@@ -249,12 +252,20 @@ export function ChapterManagerPanel({
   )
 
   return (
-    <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-      <div className="shrink-0 px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-        <div>
+    <div
+      className={
+        viewport.unlockViewportHeight
+          ? 'flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+          : 'flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+      }
+    >
+      <div className="shrink-0 px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2.5">
+        <div className="min-w-0">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
-            <FileText className="w-4 h-4 text-indigo-500" />
-            Danh sách chương — {formatVolumeLabel(volume)} ({chapters.length})
+            <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
+            <span className="truncate">
+              Danh sách chương — {formatVolumeLabel(volume)} ({chapters.length})
+            </span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
             Tổng {totalRawChars.toLocaleString('vi-VN')} ký tự bản gốc · Đổi tên
@@ -281,7 +292,7 @@ export function ChapterManagerPanel({
       <TableLoadingBar active={loading} />
 
       {!hasLoaded && loading && chapters.length === 0 ? (
-        <div className="flex-1 min-h-0 overflow-hidden">
+        <div className="flex-1 min-h-[240px] overflow-hidden">
           <table className="w-full text-left text-xs border-collapse">
             <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
               <TableSkeletonRows rows={8} cols={5} />
@@ -296,20 +307,97 @@ export function ChapterManagerPanel({
             <strong>Dán thêm chương</strong> ngay tại đây.
           </p>
         </div>
+      ) : isCardMode ? (
+        <div
+          data-chapters-card-list="1"
+          className="divide-y divide-slate-100 dark:divide-zinc-800"
+        >
+          {chapters.map((ch, idx) => {
+            const stMeta =
+              CHAPTER_STATUS_META[ch.status as ChapterStatus] ??
+              CHAPTER_STATUS_META.pending
+            const isLast = idx === chapters.length - 1
+            return (
+              <div key={ch.id} className="p-3 space-y-2 text-xs">
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                    <span className="shrink-0 font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                      #{ch.chapter_index}
+                    </span>
+                    <div className="flex-1 min-w-0">
+                      <InlineChapterTitle
+                        value={ch.title || `Chương ${ch.chapter_index}`}
+                        onSave={(v) => void handleRename(ch, v)}
+                      />
+                    </div>
+                  </div>
+                  <span
+                    className={`shrink-0 inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
+                  >
+                    {stMeta.label}
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
+                  <span className="font-mono">
+                    Gốc {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}{' '}
+                    · Dịch {(ch.translated_chars || 0).toLocaleString('vi-VN')}
+                  </span>
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void openInspectAndSplit(ch)}
+                      className="!min-h-[34px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium border border-indigo-200 dark:border-indigo-500/35 text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                    >
+                      <Eye className="w-3.5 h-3.5" />
+                      Xem / Tách
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isLast}
+                      title="Gộp với chương kế tiếp"
+                      onClick={() => void handleMergeNext(ch)}
+                      className="!min-h-[34px] inline-flex items-center justify-center px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
+                    >
+                      <Merge className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Xóa chương này"
+                      onClick={() => void handleDeleteOne(ch)}
+                      className="!min-h-[34px] inline-flex items-center justify-center px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
       ) : (
-        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
+        <div
+          className={
+            viewport.unlockViewportHeight
+              ? 'overflow-x-auto'
+              : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
+          }
+        >
           <table className="w-full text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
               <tr>
-                <th className="px-3 py-2.5 font-semibold min-w-[240px]">
+                <th className="px-3 py-2.5 font-semibold min-w-[180px]">
                   Chương & Tiêu đề
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-semibold">
+                <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
                   Bản gốc
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-semibold">Dịch</th>
-                <th className="px-2.5 py-2.5 font-semibold">Trạng thái</th>
-                <th className="px-3 py-2.5 text-right font-semibold">
+                <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
+                  Dịch
+                </th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
+                  Trạng thái
+                </th>
+                <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
                   Thao tác
                 </th>
               </tr>
@@ -342,13 +430,13 @@ export function ChapterManagerPanel({
                         </div>
                       </div>
                     </td>
-                    <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300">
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                       {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}
                     </td>
-                    <td className="px-2.5 py-2 text-right font-mono text-slate-500 dark:text-zinc-400">
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
                       {(ch.translated_chars || 0).toLocaleString('vi-VN')}
                     </td>
-                    <td className="px-2.5 py-2">
+                    <td className="px-2.5 py-2 whitespace-nowrap">
                       <span
                         className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.badgeClass}`}
                       >

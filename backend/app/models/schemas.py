@@ -1320,7 +1320,7 @@ class AiSourcesConfig(BaseModel):
     web_file_threshold_chars: int = Field(default=18000, ge=2000, le=200000)
     web_file_attach_instruction: str = (
         "Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, "
-        "sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===."
+        "sau đó dịch đầy đủ sang tiếng Việt theo đúng yêu cầu trình bày ở cuối tệp."
     )
 
 

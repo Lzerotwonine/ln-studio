@@ -55,6 +55,7 @@ import {
   isDataEqual,
   setCached,
 } from '../lib/viewCache'
+import { useViewportLayout } from '../lib/useViewportLayout'
 import type {
   AppNotification,
   BackgroundJobItem,
@@ -154,6 +155,8 @@ export function ContinuityTab({
   onSaveStateChange,
   onProgressChange,
 }: ContinuityTabProps) {
+  const viewport = useViewportLayout()
+  const isCardMode = viewport.width < 768
   const [subTab, setSubTab] = useState<ContinuitySubTab>(
     loadSavedContinuitySubTab,
   )
@@ -1089,7 +1092,13 @@ export function ContinuityTab({
   }
 
   return (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
+    <div
+      className={
+        viewport.unlockViewportHeight
+          ? 'min-h-full flex flex-col p-3 gap-2.5'
+          : 'h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3'
+      }
+    >
       {/* Unified 1-Row Sub-Tabs + Pipeline Actions Bar (@container responsive — 0px overflow even at 125%) */}
       <div
         data-continuity-unified-header="1"
@@ -1283,7 +1292,13 @@ export function ContinuityTab({
 
       {/* SUB-TAB 1: ROSTER & SUB-ARC */}
       {subTab === 'roster' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-3">
+        <div
+          className={
+            viewport.unlockViewportHeight
+              ? 'flex flex-col gap-2.5'
+              : 'flex-1 min-h-0 flex flex-col overflow-hidden gap-3'
+          }
+        >
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1380,12 +1395,245 @@ export function ContinuityTab({
             </div>
           </div>
 
-          <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+          <div
+            className={
+              viewport.unlockViewportHeight
+                ? 'flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+                : 'flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+            }
+          >
             <TableLoadingBar active={revalidating} />
-            <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
-              <div className="min-w-[880px]">
+            {isCardMode ? (
+              <div
+                data-continuity-card-list="1"
+                className="divide-y divide-slate-100 dark:divide-zinc-800"
+              >
+                {!hasLoaded && revalidating && filteredCharacters.length === 0 ? (
+                  <div className="p-4 space-y-2.5">
+                    {Array.from({ length: 5 }).map((_, i) => (
+                      <div
+                        key={i}
+                        className="h-24 rounded-xl bg-slate-100 dark:bg-zinc-800/70 animate-pulse"
+                      />
+                    ))}
+                  </div>
+                ) : filteredCharacters.length === 0 ? (
+                  <div className="p-8 text-center text-xs text-slate-400">
+                    {characters.length === 0
+                      ? 'Chưa có nhân vật nào. Hãy chạy Phân tích từng chương → Tổng hợp cả tập hoặc bấm “Thêm nhân vật”.'
+                      : `Không tìm thấy nhân vật nào khớp “${rosterSearch.trim()}”.`}
+                  </div>
+                ) : (
+                  filteredCharacters.map((c, idx) => {
+                    const isNewInVol =
+                      (c.first_seen_vol || 1) === currentVolNum
+                    const aiDisp = (c.ai_display_name || '').trim()
+                    const aiCanon = (c.ai_canonical_name || '').trim()
+                    const canRestoreAi =
+                      (Boolean(aiDisp) && aiDisp !== c.display_name.trim()) ||
+                      (Boolean(aiCanon) && aiCanon !== c.canonical_name.trim())
+                    const archetypeOptions: string[] = (
+                      CHARACTER_ARCHETYPES as readonly string[]
+                    ).includes(c.archetype)
+                      ? [...CHARACTER_ARCHETYPES]
+                      : [c.archetype, ...CHARACTER_ARCHETYPES]
+
+                    return (
+                      <div
+                        key={c.id}
+                        data-roster-char-row={c.id}
+                        className="p-3 space-y-2 text-xs"
+                      >
+                        <div className="flex items-start justify-between gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0 flex-1 flex-wrap">
+                            <span className="font-mono text-[11px] font-semibold text-slate-400">
+                              #{idx + 1}
+                            </span>
+                            {isNewInVol ? (
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                Mới
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 rounded-md text-[10px] font-medium bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400">
+                                Tập {c.first_seen_vol || 1}
+                              </span>
+                            )}
+                            <span className="font-mono text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                              RTAS {c.rtas_baseline.toFixed(1)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <select
+                              aria-label={`Xuất hiện của ${c.display_name}`}
+                              value={c.appearance}
+                              onChange={(e) =>
+                                void handlePatchCharState(c.id, {
+                                  appearance: e.target
+                                    .value as CharacterAppearance,
+                                })
+                              }
+                              className={`!min-h-0 px-2 py-0.5 rounded-full text-[10px] font-semibold border-0 cursor-pointer ${
+                                c.appearance === 'ACTUAL'
+                                  ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'bg-slate-100 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400'
+                              }`}
+                            >
+                              <option value="ACTUAL">ACTUAL</option>
+                              <option value="MENTIONED">MENTIONED</option>
+                            </select>
+                            {canRestoreAi && (
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreAiName(c)}
+                                title="Hoàn lại tên AI"
+                                className="!min-h-0 p-1 rounded-md text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-500/15 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="Xóa nhân vật"
+                              onClick={() => void handleDeleteCharacter(c)}
+                              className="!min-h-0 p-1 rounded-md text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/60">
+                            <EditableInlineText
+                              value={c.display_name}
+                              placeholder="Tên hiển thị..."
+                              className="px-2 py-1 font-semibold text-slate-900 dark:text-zinc-100"
+                              onSave={(val) => {
+                                const trimmed = val.trim()
+                                if (trimmed && trimmed !== c.display_name) {
+                                  void handlePatchCharacter(c.id, {
+                                    display_name: trimmed,
+                                  })
+                                }
+                              }}
+                            />
+                          </div>
+                          <div className="rounded-lg bg-slate-100/80 dark:bg-zinc-800/75">
+                            <EditableInlineText
+                              value={c.canonical_name}
+                              placeholder="Tên gốc..."
+                              className="px-2 py-1 text-[11px] font-mono text-slate-600 dark:text-zinc-300"
+                              onSave={(val) => {
+                                const trimmed = val.trim()
+                                if (trimmed && trimmed !== c.canonical_name) {
+                                  void handlePatchCharacter(c.id, {
+                                    canonical_name: trimmed,
+                                  })
+                                }
+                              }}
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <select
+                            aria-label={`Tính cách của ${c.display_name}`}
+                            value={c.archetype}
+                            onChange={(e) =>
+                              void handlePatchCharacter(c.id, {
+                                archetype: e.target.value,
+                              })
+                            }
+                            className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                          >
+                            {archetypeOptions.map((arch) => (
+                              <option key={arch} value={arch}>
+                                {ARCHETYPE_LABELS[arch] ?? arch}
+                              </option>
+                            ))}
+                          </select>
+                          <PronounCombobox
+                            value={charPairDrafts[c.id] ?? c.default_pair}
+                            placeholder="Tôi-Cậu"
+                            ariaLabel={`Xưng hô mặc định của ${c.display_name}`}
+                            onChange={(val) =>
+                              setCharPairDrafts((prev) => ({
+                                ...prev,
+                                [c.id]: val,
+                              }))
+                            }
+                            onCommit={(val) => {
+                              const trimmed = val.trim()
+                              if (trimmed && trimmed !== c.default_pair) {
+                                void handlePatchCharacter(c.id, {
+                                  default_pair: trimmed,
+                                })
+                              } else {
+                                setCharPairDrafts((prev) => ({
+                                  ...prev,
+                                  [c.id]: c.default_pair,
+                                }))
+                              }
+                            }}
+                            inputClassName="px-2 py-1 text-xs font-medium"
+                          />
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+                          <div className="flex items-center gap-1 rounded-md bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-zinc-800/80 px-2 py-0.5">
+                            <span className="shrink-0 text-[10px] font-semibold text-slate-400">
+                              Biệt danh:
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <EditableInlineText
+                                value={c.aliases.join(' | ')}
+                                placeholder="—"
+                                className="px-1 py-0 text-[11px]"
+                                onSave={(val) =>
+                                  void handlePatchCharacter(c.id, {
+                                    aliases: val
+                                      .split(/[|,]/)
+                                      .map((x) => x.trim())
+                                      .filter(Boolean),
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 rounded-md bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-zinc-800/80 px-2 py-0.5">
+                            <span className="shrink-0 text-[10px] font-semibold text-slate-400">
+                              Trạng thái:
+                            </span>
+                            <div className="flex-1 min-w-0">
+                              <EditableInlineText
+                                value={c.current_state}
+                                placeholder="—"
+                                className="px-1 py-0 text-[11px]"
+                                onSave={(val) =>
+                                  void handlePatchCharState(c.id, {
+                                    current_state: val,
+                                  })
+                                }
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })
+                )}
+              </div>
+            ) : (
+            <div
+              className={
+                viewport.unlockViewportHeight
+                  ? 'overflow-x-auto'
+                  : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
+              }
+            >
+              <div className="min-w-[650px]">
                 {/* Sticky Header Row matching Row 1 columns */}
-                <div className="sticky top-0 z-10 grid grid-cols-[38px_60px_minmax(250px,1.5fr)_110px_175px_140px_46px_34px] items-center gap-2 px-3 py-2 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] font-semibold border-b border-slate-200 dark:border-zinc-800 select-none">
+                <div className="sticky top-0 z-10 grid grid-cols-[32px_52px_minmax(175px,1.4fr)_96px_135px_118px_42px_30px] items-center gap-1.5 px-3 py-2 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] font-semibold border-b border-slate-200 dark:border-zinc-800 select-none">
                   <div className="text-center">#</div>
                   <div className="text-center">Mốc</div>
                   <div>Tên hiển thị · Tên gốc</div>
@@ -1436,7 +1684,7 @@ export function ContinuityTab({
                           className="px-3 py-2 space-y-1.5 hover:bg-slate-50/75 dark:hover:bg-zinc-800/35 transition-colors text-xs"
                         >
                           {/* Row 1: # | Badge Mới/Tập X | Display Name + Canonical Name + Restore AI | Appearance | Archetype | Pronoun | RTAS | Delete */}
-                          <div className="grid grid-cols-[38px_60px_minmax(250px,1.5fr)_110px_175px_140px_46px_34px] items-center gap-2">
+                          <div className="grid grid-cols-[32px_52px_minmax(175px,1.4fr)_96px_135px_118px_42px_30px] items-center gap-1.5">
                             <div className="text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
                               #{idx + 1}
                             </div>
@@ -1608,7 +1856,7 @@ export function ContinuityTab({
                           </div>
 
                           {/* Row 2: Full-width readable Aliases | Sub-arc | Current State | Volume Notes */}
-                          <div className="pl-[106px] pr-2 grid grid-cols-4 gap-2 text-[11px]">
+                          <div className="pl-[92px] pr-2 grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                             <div className="flex items-center gap-1 min-w-0 rounded-md bg-slate-50/90 dark:bg-zinc-950/60 border border-slate-200/70 dark:border-zinc-800/80 px-2 py-0.5">
                               <span className="shrink-0 text-[10px] font-semibold text-slate-400 dark:text-zinc-500">
                                 Biệt danh:
@@ -1691,13 +1939,20 @@ export function ContinuityTab({
                 )}
               </div>
             </div>
+            )}
           </div>
         </div>
       )}
 
       {/* SUB-TAB 2: PRONOUN REVIEW QUEUE */}
       {subTab === 'review' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-3">
+        <div
+          className={
+            viewport.unlockViewportHeight
+              ? 'flex flex-col gap-2.5'
+              : 'flex-1 min-h-0 flex flex-col overflow-hidden gap-3'
+          }
+        >
           <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
@@ -1788,28 +2043,211 @@ export function ContinuityTab({
                   ? `Không có cặp quan hệ nào khớp “${reviewSearch.trim()}” trong bộ lọc hiện tại.`
                   : 'Không có cặp quan hệ nào khớp bộ lọc hiện tại.'}
             </div>
+          ) : isCardMode ? (
+            <div
+              data-continuity-review-cards="1"
+              className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs divide-y divide-slate-100 dark:divide-zinc-800"
+            >
+              {filteredRelationships.map((rel, idx) => {
+                const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
+                const currentNotes = noteDrafts[rel.id] ?? rel.notes
+                const currentRtasStr =
+                  rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
+                return (
+                  <div
+                    key={rel.id}
+                    className={`p-3 space-y-2 text-xs ${
+                      rel.is_missing_reverse && rel.needs_review
+                        ? 'bg-rose-50/45 dark:bg-rose-500/5'
+                        : rel.needs_review
+                          ? 'bg-amber-50/35 dark:bg-amber-500/5'
+                          : ''
+                    }`}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 flex-wrap font-semibold text-slate-900 dark:text-zinc-100">
+                          <span className="font-mono text-[11px] text-slate-400">
+                            #{idx + 1}
+                          </span>
+                          <span>{rel.source_name}</span>
+                          <ArrowRight className="w-3 h-3 text-slate-400 shrink-0" />
+                          <span>{rel.target_name}</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] font-medium text-slate-500">
+                            Tập {rel.valid_from_vol || 1}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="Duyệt"
+                          onClick={() => void handleApproveRel(rel, false)}
+                          className="!min-h-0 p-1.5 rounded-lg bg-indigo-600 text-white cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={rel.is_locked ? 'Mở khóa' : 'Duyệt & Khóa'}
+                          onClick={() =>
+                            rel.is_locked
+                              ? void handleToggleLock(rel)
+                              : void handleApproveRel(rel, true)
+                          }
+                          className={`!min-h-0 p-1.5 rounded-lg border cursor-pointer ${
+                            rel.is_locked
+                              ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                              : 'border-emerald-600 bg-emerald-600 text-white'
+                          }`}
+                        >
+                          {rel.is_locked ? (
+                            <Unlock className="w-3.5 h-3.5" />
+                          ) : (
+                            <Lock className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          title="Xóa"
+                          onClick={() => void handleDeleteRel(rel)}
+                          className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <div className="flex-1 min-w-0">
+                        <PronounCombobox
+                          value={currentPair}
+                          placeholder="Tôi-Cậu"
+                          ariaLabel={`Xưng hô ${rel.source_name} tới ${rel.target_name}`}
+                          onChange={(val) =>
+                            setPairDrafts((prev) => ({
+                              ...prev,
+                              [rel.id]: val,
+                            }))
+                          }
+                          onCommit={(val) =>
+                            void handleAutoSaveRel(rel, {
+                              pair_pronoun: val.trim(),
+                            })
+                          }
+                          inputClassName="px-2 py-1 text-xs font-semibold"
+                        />
+                      </div>
+                      <input
+                        type="number"
+                        step="0.1"
+                        min={1}
+                        max={5}
+                        value={currentRtasStr}
+                        aria-label={`Điểm RTAS ${rel.source_name} tới ${rel.target_name}`}
+                        onChange={(e) =>
+                          setRtasDrafts((prev) => ({
+                            ...prev,
+                            [rel.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={(e) =>
+                          void handleCommitRtas(rel, e.target.value)
+                        }
+                        className="w-16 px-2 py-1 text-center font-mono text-xs font-bold rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                      />
+                    </div>
+
+                    <input
+                      type="text"
+                      value={currentNotes}
+                      placeholder="Ghi chú xưng hô..."
+                      onChange={(e) =>
+                        setNoteDrafts((prev) => ({
+                          ...prev,
+                          [rel.id]: e.target.value,
+                        }))
+                      }
+                      onBlur={(e) =>
+                        void handleAutoSaveRel(rel, { notes: e.target.value })
+                      }
+                      className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/60 text-xs"
+                    />
+                    {rel.evidence_quote && (
+                      <p className="text-[11px] italic text-slate-500 dark:text-zinc-400">
+                        “{rel.evidence_quote}”
+                      </p>
+                    )}
+                    {rel.proposed_vol != null && (
+                      <div className="p-2 rounded-xl border border-violet-200 dark:border-violet-500/35 bg-violet-50/75 dark:bg-violet-500/10 space-y-1.5">
+                        <div className="text-[11px] font-semibold text-violet-800 dark:text-violet-200">
+                          Đề xuất Tập {rel.proposed_vol}:{' '}
+                          <span className="font-mono">
+                            {rel.proposed_pair || rel.pair_pronoun}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          <button
+                            type="button"
+                            disabled={resolvingProposalId === rel.id}
+                            onClick={() =>
+                              void handleResolveProposal(rel, 'apply_from_vol')
+                            }
+                            className="!min-h-0 px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 text-white cursor-pointer"
+                          >
+                            Áp dụng từ Tập {rel.proposed_vol}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={resolvingProposalId === rel.id}
+                            onClick={() =>
+                              void handleResolveProposal(rel, 'keep_old')
+                            }
+                            className="!min-h-0 px-2 py-1 rounded-lg text-[11px] border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 cursor-pointer"
+                          >
+                            Giữ cũ
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )
+              })}
+            </div>
           ) : (
-            <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-              <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]">
+            <div
+              className={
+                viewport.unlockViewportHeight
+                  ? 'flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+                  : 'flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
+              }
+            >
+              <div
+                className={
+                  viewport.unlockViewportHeight
+                    ? 'overflow-x-auto'
+                    : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
+                }
+              >
                 <table className="w-full text-left text-xs border-collapse">
                   <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
                     <tr>
-                      <th className="w-11 min-w-[44px] px-2 py-2.5 text-center font-semibold">
+                      <th className="w-9 px-2 py-2.5 text-center font-semibold">
                         #
                       </th>
-                      <th className="px-2.5 py-2.5 font-semibold min-w-[195px]">
+                      <th className="px-2 py-2.5 font-semibold min-w-[140px]">
                         Người nói → Người nghe
                       </th>
-                      <th className="px-2.5 py-2.5 font-semibold min-w-[155px] w-44 whitespace-nowrap">
+                      <th className="px-2 py-2.5 font-semibold min-w-[125px] w-36 whitespace-nowrap">
                         Xưng hô
                       </th>
-                      <th className="px-2 py-2.5 font-semibold text-center min-w-[82px] w-20 whitespace-nowrap">
-                        Điểm (1–5)
+                      <th className="px-1.5 py-2.5 font-semibold text-center w-16 whitespace-nowrap">
+                        Điểm
                       </th>
-                      <th className="px-2.5 py-2.5 font-semibold min-w-[200px]">
+                      <th className="px-2 py-2.5 font-semibold min-w-[145px]">
                         Ghi chú & Trích thoại
                       </th>
-                      <th className="min-w-[112px] w-28 px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
+                      <th className="w-24 px-2 py-2.5 text-right font-semibold whitespace-nowrap">
                         Thao tác
                       </th>
                     </tr>
@@ -2135,7 +2573,13 @@ export function ContinuityTab({
 
       {/* SUB-TAB 3: XML PREVIEW & DOWNLOAD */}
       {subTab === 'xml' && (
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden gap-2.5">
+        <div
+          className={
+            viewport.unlockViewportHeight
+              ? 'flex flex-col gap-2.5'
+              : 'flex-1 min-h-0 flex flex-col overflow-hidden gap-2.5'
+          }
+        >
           {statusInfo && (
             <div className="shrink-0 grid grid-cols-1 lg:grid-cols-3 gap-2.5">
               <div className="lg:col-span-2 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3 space-y-1.5">

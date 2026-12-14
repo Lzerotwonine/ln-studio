@@ -4,8 +4,10 @@ import { GlobalSearchSidebar } from './components/GlobalSearchSidebar'
 import { HelpDrawer } from './components/HelpDrawer'
 import { LanPinGate } from './components/LanPinGate'
 import { MobileBottomNav } from './components/MobileBottomNav'
+import { NavigationRail } from './components/NavigationRail'
 import { Sidebar } from './components/Sidebar'
 import { TopHeader } from './components/TopHeader'
+import { useViewportLayout } from './lib/useViewportLayout'
 import {
   fetchActiveJobs,
   fetchHealth,
@@ -199,6 +201,33 @@ export function App() {
   const prevBackendOnlineRef = useRef(true)
   const [helpOpen, setHelpOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const viewport = useViewportLayout()
+  const [sidebarCollapsedPref, setSidebarCollapsedPref] = useState<boolean | null>(() => {
+    try {
+      const saved = window.localStorage.getItem('ln-studio-sidebar-collapsed')
+      if (saved === '1') return true
+      if (saved === '0') return false
+    } catch {
+      // ignore
+    }
+    return null
+  })
+  const sidebarCollapsed =
+    sidebarCollapsedPref !== null
+      ? sidebarCollapsedPref
+      : viewport.width < 1100
+  const handleToggleSidebarCollapse = useCallback(() => {
+    setSidebarCollapsedPref((prev) => {
+      const current = prev !== null ? prev : viewport.width < 1100
+      const next = !current
+      try {
+        window.localStorage.setItem('ln-studio-sidebar-collapsed', next ? '1' : '0')
+      } catch {
+        // ignore
+      }
+      return next
+    })
+  }, [viewport.width])
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
   const [globalSearchSeed, setGlobalSearchSeed] =
     useState<ProofreadGlobalSearchSeed | null>(null)
@@ -942,11 +971,12 @@ export function App() {
   }, [])
 
   const isViewportLockedTab =
-    activeSection === 'chapters' ||
-    activeSection === 'glossary' ||
-    activeSection === 'characters' ||
-    activeSection === 'translate' ||
-    activeSection === 'proofread'
+    !viewport.unlockViewportHeight &&
+    (activeSection === 'chapters' ||
+      activeSection === 'glossary' ||
+      activeSection === 'characters' ||
+      activeSection === 'translate' ||
+      activeSection === 'proofread')
 
   if (lanRequiresPin) {
     return (
@@ -961,12 +991,27 @@ export function App() {
   }
 
   return (
-    <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
+    <div
+      data-md3-window-class={viewport.windowClass}
+      className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100"
+    >
+      {viewport.showNavRail && (
+        <NavigationRail
+          activeSection={activeSection}
+          onSelectSection={navigateToSection}
+          onOpenDrawer={() => setMobileMenuOpen(true)}
+          compactVertical={viewport.isLandscapePhone}
+        />
+      )}
+
       <Sidebar
         activeSection={activeSection}
         onSelectSection={navigateToSection}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
+        showPersistent={viewport.showPersistentSidebar}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={handleToggleSidebarCollapse}
         seriesList={seriesList}
         volumes={volumes}
         selectedSeries={selectedSeries}
@@ -996,6 +1041,9 @@ export function App() {
           onClearNotifications={clearNotifications}
           onOpenHelp={() => setHelpOpen(true)}
           onOpenMobileMenu={() => setMobileMenuOpen(true)}
+          showMenuButton={viewport.showBottomNav}
+          compactHeight={viewport.isCompactHeader}
+          hideUtilityButtonsOnCompact={viewport.showBottomNav}
           isDark={isDark}
           onToggleTheme={handleToggleDarkQuick}
           backendOnline={backendOnline}
@@ -1027,8 +1075,10 @@ export function App() {
             data-viewport-locked={isViewportLockedTab ? '1' : '0'}
             className={
               isViewportLockedTab
-                ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden pb-16 md:pb-0'
-                : 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] pb-20 md:pb-0'
+                ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
+                : `flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] ${
+                    viewport.showBottomNav ? 'pb-20' : 'pb-4'
+                  }`
             }
           >
             {activeSection === 'dashboard' && (
@@ -1161,6 +1211,7 @@ export function App() {
       />
 
       <MobileBottomNav
+        visible={viewport.showBottomNav}
         activeSection={activeSection}
         onSelectSection={navigateToSection}
         onOpenSearch={() => openOrToggleGlobalSearch(true)}

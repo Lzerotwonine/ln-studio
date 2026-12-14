@@ -159,7 +159,7 @@ export function SettingsPage({
     web_ai_url: 'https://gemini.google.com/app',
     web_file_threshold_chars: 18000,
     web_file_attach_instruction:
-      'Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===.',
+      'Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, sau đó dịch đầy đủ sang tiếng Việt theo đúng yêu cầu trình bày ở cuối tệp.',
   })
   const [savingAiSources, setSavingAiSources] = useState(false)
   const [agyStatus, setAgyStatus] = useState<AgyStatusResponse | null>(null)
@@ -1956,7 +1956,7 @@ export function SettingsPage({
                 </div>
                 <div className="md:col-span-12">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Câu lệnh ngắn gửi kèm khi đính kèm tệp prompt.md
+                    Câu lệnh kèm tệp prompt.md
                   </label>
                   <textarea
                     rows={3}

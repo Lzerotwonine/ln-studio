@@ -22,6 +22,7 @@ import {
   Loader2,
   Plus,
   Quote,
+  Rows3,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -66,6 +67,7 @@ import {
   isDataEqual,
   setCached,
 } from '../lib/viewCache'
+import { useViewportLayout } from '../lib/useViewportLayout'
 import {
   type RawAlignmentSpacer,
   alignmentSpacersEqual,
@@ -122,7 +124,7 @@ interface ProofreadTabProps {
 }
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
-type LayoutMode = 'split' | 'raw' | 'translated'
+type LayoutMode = 'split' | 'raw' | 'translated' | 'interleaved'
 type RawViewMode = 'reader' | 'markdown'
 type QuoteTransformKind =
   | 'double_to_curly'
@@ -642,14 +644,24 @@ export function ProofreadTab({
   const chapterAbortRef = useRef<AbortController | null>(null)
   const prevVolumeIdRef = useRef<number | null>(selectedVolume?.id ?? null)
 
-  // Layout & View modes — auto-default to single-pane on narrow screens (< 768px)
+  const viewport = useViewportLayout()
+  // Layout & View modes — open Song song from >= 640px (Foldables, Landscape phones, Tablets, Desktop); single-pane on portrait phones (< 640px)
   const [layoutMode, setLayoutMode] = useState<LayoutMode>(() =>
     restoreContext
       ? restoreContext.layoutMode
-      : typeof window !== 'undefined' && window.innerWidth < 768
+      : typeof window !== 'undefined' && window.innerWidth < 640
         ? 'translated'
         : 'split',
   )
+
+  // Keep layoutMode compatible with viewport width transitions (e.g. phone rotation / DevTools resize)
+  useEffect(() => {
+    if (!viewport.canSideBySideProofread && layoutMode === 'split') {
+      setLayoutMode('interleaved')
+    } else if (viewport.canSideBySideProofread && layoutMode === 'interleaved') {
+      setLayoutMode('split')
+    }
+  }, [viewport.canSideBySideProofread, layoutMode])
   const [showDiffMarkers, setShowDiffMarkers] = useState(true)
   const [diffIssueCursor, setDiffIssueCursor] = useState(-1)
   const [rawViewMode, setRawViewMode] = useState<RawViewMode>(
@@ -3601,6 +3613,52 @@ export function ProofreadTab({
     )
   }
 
+  const interleavedRawLines = useMemo(
+    () =>
+      (chapterData?.raw_text || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .split('\n'),
+    [chapterData?.raw_text],
+  )
+  const interleavedTrLines = useMemo(
+    () =>
+      (draftText || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .split('\n'),
+    [draftText],
+  )
+
+  const handleInterleavedEdit = useCallback(
+    (
+      trLine: number | null,
+      prevTrLine: number | null,
+      nextValue: string,
+    ) => {
+      const cleaned = nextValue.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+      const lines = (draftTextRef.current || '')
+        .replace(/\r\n/g, '\n')
+        .replace(/\r/g, '\n')
+        .split('\n')
+      if (trLine !== null && trLine >= 1 && trLine <= lines.length) {
+        lines[trLine - 1] = cleaned
+      } else if (cleaned.trim().length > 0) {
+        if (prevTrLine !== null && prevTrLine >= 1 && prevTrLine <= lines.length) {
+          lines.splice(prevTrLine, 0, '', cleaned)
+        } else if (lines.length === 1 && lines[0] === '') {
+          lines[0] = cleaned
+        } else {
+          lines.push('', cleaned)
+        }
+      } else {
+        return
+      }
+      setDraftText(lines.join('\n'))
+    },
+    [],
+  )
+
   if (!selectedSeries || !selectedVolume) {
     return (
       <div className="max-w-3xl mx-auto py-12 px-6">
@@ -3635,13 +3693,13 @@ export function ProofreadTab({
     layoutMode === 'split' || layoutMode === 'translated'
 
   const rawHeaderBar = (
-    <div className="h-11 shrink-0 px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs bg-white/80 dark:bg-zinc-900/80 whitespace-nowrap">
-      <div className="min-w-0 flex items-center gap-2 overflow-hidden">
+    <div className="@container h-11 shrink-0 px-2.5 @[420px]:px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-1.5 text-xs bg-white/80 dark:bg-zinc-900/80 whitespace-nowrap">
+      <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
         <span className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0">
           Bản gốc
         </span>
         {chapterData && (
-          <span className="font-normal text-slate-400 truncate text-[11px]">
+          <span className="hidden @[360px]:inline font-normal text-slate-400 truncate text-[11px]">
             {chapterData.raw_text.length.toLocaleString('vi-VN')} ký tự ·{' '}
             <span className="text-amber-600 dark:text-amber-400 font-medium">
               {chapterData.glossary_highlights.length} thuật ngữ
@@ -3650,47 +3708,49 @@ export function ProofreadTab({
         )}
       </div>
 
-      <div className="shrink-0 flex items-center gap-1.5 text-[11px]">
+      <div className="shrink-0 flex items-center gap-1 text-[11px]">
         <button
           type="button"
           onClick={() => setRawSearchOpen((o) => !o)}
           title="Tìm trong Bản gốc"
           aria-label="Mở hộp tìm kiếm trong Bản gốc"
-          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-1.5 @[380px]:px-2 py-1 rounded-lg border cursor-pointer ${
             rawSearchOpen
               ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
               : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
           }`}
         >
           <Search className="w-3 h-3" />
-          <span>Tìm</span>
+          <span className="hidden @[400px]:inline">Tìm</span>
         </button>
 
         {/* Reader vs Markdown switcher */}
         <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 font-medium">
           <button
             type="button"
+            title="Bản đọc"
             onClick={() => handleChangeRawViewMode('reader')}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-1.5 @[360px]:px-2 py-0.5 rounded-md cursor-pointer ${
               rawViewMode === 'reader'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
                 : 'text-slate-500 dark:text-zinc-400'
             }`}
           >
             <BookOpen className="w-3 h-3" />
-            Bản đọc
+            <span className="hidden @[340px]:inline">Bản đọc</span>
           </button>
           <button
             type="button"
+            title="Markdown"
             onClick={() => handleChangeRawViewMode('markdown')}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-1.5 @[360px]:px-2 py-0.5 rounded-md cursor-pointer ${
               rawViewMode === 'markdown'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
                 : 'text-slate-500 dark:text-zinc-400'
             }`}
           >
             <Code2 className="w-3 h-3" />
-            Markdown
+            <span className="hidden @[340px]:inline">Markdown</span>
           </button>
         </div>
       </div>
@@ -3825,12 +3885,13 @@ export function ProofreadTab({
   ) : null
 
   const trHeaderBar = (
-    <div className="h-11 shrink-0 px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2 text-xs whitespace-nowrap bg-white dark:bg-zinc-900">
-      <div className="min-w-0 flex items-center gap-2 overflow-hidden">
+    <div className="@container h-11 shrink-0 px-2.5 @[420px]:px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-1.5 text-xs whitespace-nowrap bg-white dark:bg-zinc-900">
+      <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
         <span className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0">
-          Bản dịch tiếng Việt
+          <span className="hidden @[440px]:inline">Bản dịch tiếng Việt</span>
+          <span className="@[440px]:hidden">Bản dịch</span>
         </span>
-        <span className="font-mono font-normal text-slate-400 truncate text-[11px]">
+        <span className="hidden @[480px]:inline font-mono font-normal text-slate-400 truncate text-[11px]">
           {draftText.length.toLocaleString('vi-VN')} ký tự ·{' '}
           {liveRatio.toFixed(2)}x
         </span>
@@ -3843,20 +3904,20 @@ export function ProofreadTab({
           onClick={() => setTrSearchOpen((o) => !o)}
           title="Tìm và thay thế trong chương (Ctrl+F / Ctrl+H)"
           aria-label="Mở hộp tìm và thay thế trong Bản dịch"
-          className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg border cursor-pointer ${
+          className={`inline-flex items-center gap-1 px-1.5 @[440px]:px-2 py-1 rounded-lg border cursor-pointer ${
             trSearchOpen
               ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold'
               : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
           }`}
         >
           <Search className="w-3 h-3" />
-          <span className="hidden 2xl:inline">Tìm</span>
+          <span className="hidden @[560px]:inline">Tìm</span>
         </button>
 
         {/* Bold / Italic + Change Case (Aa ▾) */}
         {viewMode === 'edit' && (
           <>
-            <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 overflow-hidden">
+            <div className="hidden @[350px]:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 overflow-hidden">
               <button
                 type="button"
                 title="In đậm (**...**) — Ctrl+B"
@@ -3889,7 +3950,7 @@ export function ProofreadTab({
                 setToolsMenuOpen(false)
                 setCaseMenuOpen((o) => !o)
               }}
-              className={`inline-flex items-center gap-0.5 px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
+              className={`inline-flex items-center gap-0.5 px-1.5 @[420px]:px-2 py-1 rounded-lg border font-semibold cursor-pointer ${
                 caseMenuOpen
                   ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
                   : 'border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
@@ -3905,27 +3966,29 @@ export function ProofreadTab({
         <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 font-medium">
           <button
             type="button"
+            title="Soạn thảo"
             onClick={() => handleChangeViewMode('edit')}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-1.5 @[440px]:px-2 py-0.5 rounded-md cursor-pointer ${
               viewMode === 'edit'
                 ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
                 : 'text-slate-500 dark:text-zinc-400'
             }`}
           >
             <Edit3 className="w-3 h-3" />
-            Soạn thảo
+            <span className="hidden @[440px]:inline">Soạn thảo</span>
           </button>
           <button
             type="button"
+            title="Xem trước"
             onClick={() => handleChangeViewMode('preview')}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md cursor-pointer ${
+            className={`inline-flex items-center gap-1 px-1.5 @[440px]:px-2 py-0.5 rounded-md cursor-pointer ${
               viewMode === 'preview'
                 ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
                 : 'text-slate-500 dark:text-zinc-400'
             }`}
           >
             <Eye className="w-3 h-3" />
-            Xem trước
+            <span className="hidden @[440px]:inline">Xem trước</span>
           </button>
         </div>
 
@@ -4173,17 +4236,23 @@ export function ProofreadTab({
   ) : null
 
   return (
-    <div className="h-full min-h-0 flex flex-col overflow-hidden">
+    <div
+      className={
+        viewport.unlockViewportHeight
+          ? 'min-h-full flex flex-col'
+          : 'h-full min-h-0 flex flex-col overflow-hidden'
+      }
+    >
       {/* Compact 1-Row @container Toolbar: Left (Chapter Nav + Layout + Sync + Diff) | Right (Retranslate + Export) — NEVER wraps onto 2nd row */}
       <header className="@container shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 space-y-1.5">
         <div
           data-proofread-toolbar-row="1"
-          className="flex flex-nowrap items-center justify-between gap-1.5 text-xs min-w-0"
+          className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 text-xs min-w-0"
         >
           {/* Left Group */}
-          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 min-w-0 flex-1 sm:overflow-hidden">
             {chapters.length > 0 && (
-              <div className="inline-flex items-center gap-1 min-w-0 shrink">
+              <div className="inline-flex items-center gap-1 min-w-0 flex-1 sm:flex-initial shrink">
                 <button
                   type="button"
                   disabled={activeIndexInList <= 0}
@@ -4202,7 +4271,7 @@ export function ProofreadTab({
                   onChange={(e) =>
                     void handleSwitchChapter(Number(e.target.value))
                   }
-                  className="!min-h-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium min-w-[74px] max-w-[110px] @[680px]:max-w-[138px] @[860px]:max-w-[175px] @[1040px]:max-w-[220px] truncate"
+                  className="!min-h-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium flex-1 sm:flex-initial min-w-[90px] sm:max-w-[120px] @[680px]:max-w-[138px] @[860px]:max-w-[175px] @[1040px]:max-w-[220px] truncate"
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
@@ -4228,12 +4297,12 @@ export function ProofreadTab({
               </div>
             )}
 
-            <div className="inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
+            <div className="order-3 sm:order-none w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
               <button
                 type="button"
                 onClick={() => setLayoutMode('split')}
                 title="Chế độ xem song song Bản gốc và Bản dịch"
-                className={`hidden md:inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`hidden sm:inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'split'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -4264,6 +4333,20 @@ export function ProofreadTab({
               >
                 Bản dịch
               </button>
+              <button
+                type="button"
+                data-proofread-interleaved-btn="1"
+                onClick={() => setLayoutMode('interleaved')}
+                title="Xem Bản gốc phía trên và sửa Bản dịch ngay phía dưới từng đoạn"
+                className={`sm:hidden inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                  layoutMode === 'interleaved'
+                    ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                    : 'text-slate-600 dark:text-zinc-400'
+                }`}
+              >
+                <Rows3 className="w-3.5 h-3.5 shrink-0" />
+                Đan xen
+              </button>
             </div>
 
             {layoutMode === 'split' && (
@@ -4282,7 +4365,7 @@ export function ProofreadTab({
                     ? 'Đồng bộ cuộn đang BẬT — đối chiếu thẳng hàng từng đoạn (bấm để tắt và cuộn 2 khung độc lập)'
                     : 'Đồng bộ cuộn đang TẮT — hai khung cuộn độc lập (bấm để bật đối chiếu thẳng hàng và cuộn cứng)'
                 }
-                className={`hidden md:inline-flex !min-h-0 items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer shrink-0 ${
+                className={`hidden sm:inline-flex !min-h-0 items-center justify-center w-8 h-8 rounded-lg border transition-colors cursor-pointer shrink-0 ${
                   syncScroll
                     ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-500 dark:text-zinc-400 hover:bg-slate-50 dark:hover:bg-zinc-800'
@@ -4297,7 +4380,7 @@ export function ProofreadTab({
             )}
 
             {layoutMode === 'split' && chapterData && (
-              <div className="hidden md:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px] shrink-0">
+              <div className="hidden sm:inline-flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 overflow-hidden text-[11px] shrink-0">
                 <button
                   type="button"
                   onClick={() => setShowDiffMarkers((v) => !v)}
@@ -4423,11 +4506,181 @@ export function ProofreadTab({
             </p>
           </div>
         </div>
+      ) : layoutMode === 'interleaved' ? (
+        /* INTERLEAVED PARAGRAPH-BY-PARAGRAPH MODE (Portrait Phones < 640px) */
+        <div
+          data-proofread-interleaved="1"
+          className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5 bg-slate-50/40 dark:bg-zinc-950/30"
+        >
+          <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-zinc-400">
+            <span>
+              Đan xen từng đoạn · Gốc{' '}
+              <strong className="text-slate-700 dark:text-zinc-200">
+                {diffAnalysis.rawCount}
+              </strong>{' '}
+              · Dịch{' '}
+              <strong className="text-slate-700 dark:text-zinc-200">
+                {diffAnalysis.trCount}
+              </strong>
+            </span>
+            <div className="inline-flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.max(13, s - 1))}
+                className="!min-h-0 px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
+              >
+                A-
+              </button>
+              <span className="font-mono w-7 text-center">{fontSize}</span>
+              <button
+                type="button"
+                onClick={() => setFontSize((s) => Math.min(24, s + 1))}
+                className="!min-h-0 px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
+              >
+                A+
+              </button>
+            </div>
+          </div>
+
+          {loadingChapter && !chapterData ? (
+            <div className="space-y-2.5">
+              {Array.from({ length: 5 }).map((_, i) => (
+                <div
+                  key={i}
+                  className="h-28 rounded-2xl bg-slate-100 dark:bg-zinc-800/70 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : (
+            (() => {
+              let lastSeenTrLine: number | null = null
+              return diffAnalysis.alignedRows.map((row, rowIdx) => {
+                const rawTextLine =
+                  row.rawLine !== null
+                    ? (interleavedRawLines[row.rawLine - 1] ?? '')
+                    : ''
+                const trTextLine =
+                  row.trLine !== null
+                    ? (interleavedTrLines[row.trLine - 1] ?? '')
+                    : ''
+                const prevTrLine = lastSeenTrLine
+                if (row.trLine !== null) {
+                  lastSeenTrLine = row.trLine
+                }
+                const segments =
+                  rawTextLine && chapterData
+                    ? tokenizeRawWithGlossary(
+                        rawTextLine,
+                        chapterData.glossary_highlights,
+                      )
+                    : []
+                const cardKey =
+                  row.rawLine !== null
+                    ? `raw-${row.rawLine}`
+                    : `tr-${row.trLine ?? rowIdx}`
+                const estRows = Math.max(
+                  2,
+                  Math.min(12, Math.ceil((trTextLine.length || 30) / 36)),
+                )
+                return (
+                  <div
+                    key={cardKey}
+                    data-interleaved-pair={rowIdx + 1}
+                    className={`rounded-2xl border bg-white dark:bg-zinc-900 overflow-hidden shadow-xs ${
+                      row.severity === 'error'
+                        ? 'border-rose-300 dark:border-rose-500/40'
+                        : row.severity === 'warning'
+                          ? 'border-amber-300 dark:border-amber-500/40'
+                          : 'border-slate-200 dark:border-zinc-800'
+                    }`}
+                  >
+                    <div className="px-3 py-2 bg-slate-50/90 dark:bg-zinc-950/70 border-b border-slate-100 dark:border-zinc-800/90 space-y-1">
+                      <div className="flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                        <span className="font-mono text-indigo-600 dark:text-indigo-400">
+                          Đoạn #{row.rawParaIdx !== null ? row.rawParaIdx + 1 : rowIdx + 1}
+                        </span>
+                        {row.reason && (
+                          <span className="text-amber-600 dark:text-amber-400 truncate">
+                            {row.reason}
+                          </span>
+                        )}
+                      </div>
+                      {rawTextLine ? (
+                        <div
+                          style={{
+                            fontSize: `${Math.max(13, fontSize - 1)}px`,
+                            lineHeight: 1.65,
+                            fontFamily: 'var(--app-font-family)',
+                          }}
+                          className="text-slate-700 dark:text-zinc-300 break-words select-text"
+                        >
+                          {segments.map((seg, sIdx) =>
+                            seg.term ? (
+                              <mark
+                                key={sIdx}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  handleHoverTerm(
+                                    seg.term!,
+                                    e.currentTarget.getBoundingClientRect(),
+                                    true,
+                                  )
+                                }}
+                                className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer"
+                              >
+                                {seg.text}
+                              </mark>
+                            ) : (
+                              <span key={sIdx}>{seg.text}</span>
+                            ),
+                          )}
+                        </div>
+                      ) : (
+                        <div className="text-[11px] italic text-amber-700/80 dark:text-amber-300/80">
+                          Bản dịch tách thêm đoạn so với bản gốc
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="p-2.5">
+                      <textarea
+                        data-interleaved-tr-input={rowIdx + 1}
+                        aria-label={`Bản dịch đoạn ${rowIdx + 1}`}
+                        rows={estRows}
+                        value={trTextLine}
+                        onChange={(e) =>
+                          handleInterleavedEdit(
+                            row.trLine,
+                            prevTrLine,
+                            e.target.value,
+                          )
+                        }
+                        placeholder="Nhập bản dịch tiếng Việt cho đoạn này..."
+                        style={{
+                          fontSize: `${fontSize}px`,
+                          lineHeight: 1.65,
+                          fontFamily: 'var(--app-font-family)',
+                        }}
+                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/50 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-y"
+                      />
+                    </div>
+                  </div>
+                )
+              })
+            })()
+          )}
+        </div>
       ) : unifiedScrollActive ? (
         /* UNIFIED SINGLE-SCROLL DIFF ARCHITECTURE (Split + Đồng bộ cuộn ON + Markdown + Edit) */
-        <div className="flex-1 min-h-0 p-3 flex flex-col overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30">
+        <div
+          className={
+            viewport.unlockViewportHeight
+              ? 'flex-1 min-h-[280px] p-2.5 flex flex-col bg-slate-50/40 dark:bg-zinc-950/30'
+              : 'flex-1 min-h-0 p-3 flex flex-col overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30'
+          }
+        >
           {/* Fixed 2-column rounded card headers */}
-          <div className="shrink-0 grid grid-cols-1 lg:grid-cols-2 gap-3 lg:pr-[10px]">
+          <div className="shrink-0 grid grid-cols-2 gap-3 pr-[10px]">
             <div className="rounded-t-2xl border border-b-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
               {rawHeaderBar}
             </div>
@@ -4437,9 +4690,9 @@ export function ProofreadTab({
           </div>
 
           {/* Relative wrapper keeps floating Find/Replace boxes pinned while sharedScrollRef scrolls */}
-          <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div className="relative flex-1 min-h-[240px] flex flex-col overflow-hidden">
             {(rawSearchOpen || trSearchOpen) && (
-              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 grid grid-cols-1 lg:grid-cols-2 gap-3 lg:pr-[10px]">
+              <div className="pointer-events-none absolute inset-x-0 top-0 z-30 grid grid-cols-2 gap-3 pr-[10px]">
                 <div className="relative">{rawSearchOverlay}</div>
                 <div className="relative">{trSearchOverlay}</div>
               </div>
@@ -4451,7 +4704,7 @@ export function ProofreadTab({
               onScroll={handleSharedPaneScroll}
               className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
             >
-              <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch min-h-full">
+              <div className="grid grid-cols-2 gap-3 items-stretch min-h-full">
                 {/* LEFT COLUMN: BẢN GỐC (NO overflow-hidden so CM6 & sharedScrollRef stay 100% consistent) */}
                 <section
                   data-proofread-side="raw"
@@ -4533,9 +4786,13 @@ export function ProofreadTab({
       ) : (
         /* INDEPENDENT-PANE ARCHITECTURE (Sync OFF, Single-pane, Reader or Preview mode) */
         <div
-          className={`flex-1 min-h-0 p-3 grid gap-3 overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30 ${
+          className={`${
+            viewport.unlockViewportHeight
+              ? 'flex-1 min-h-[280px] p-2.5 grid gap-3 bg-slate-50/40 dark:bg-zinc-950/30'
+              : 'flex-1 min-h-0 p-3 grid gap-3 overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30'
+          } ${
             layoutMode === 'split'
-              ? 'grid-cols-1 lg:grid-cols-2'
+              ? 'grid-cols-2'
               : 'grid-cols-1'
           }`}
         >

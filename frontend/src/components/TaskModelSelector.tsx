@@ -4,7 +4,6 @@ import { createPortal } from 'react-dom'
 import { fetchTaskModels } from '../lib/api'
 import { getCached, setCached } from '../lib/viewCache'
 import {
-  formatModelOptionLabel,
   getSupportedThinkingLevels,
   RECOMMENDED_MODEL_IDS,
   RECOMMENDED_MODELS,
@@ -13,6 +12,15 @@ import {
   type TaskModelsResponse,
   type ThinkingLevel,
 } from '../types'
+
+const POPOVER_THINKING_SHORT_LABEL: Record<ThinkingLevel, string> = {
+  auto: 'Tự động',
+  minimal: 'Tối thiểu',
+  low: 'Thấp',
+  medium: 'Vừa',
+  high: 'Cao',
+  xhigh: 'Rất cao',
+}
 
 interface TaskModelSelectorProps {
   taskKey: TaskModelKey
@@ -119,7 +127,7 @@ export function TaskModelSelector({
       const el = triggerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const popWidth = Math.min(312, window.innerWidth - 24)
+      const popWidth = Math.min(316, window.innerWidth - 24)
       const left = Math.max(
         12,
         Math.min(rect.left, window.innerWidth - popWidth - 12),
@@ -251,10 +259,12 @@ export function TaskModelSelector({
             {allOptions.map((m) => {
               const selected = value === m
               const supportsThink = getSupportedThinkingLevels(m).length > 1
+              const cleanName = getCompactModelName(m)
               return (
                 <button
                   key={m}
                   type="button"
+                  title={m}
                   onClick={() => handleSelectModel(m)}
                   className={`!min-h-0 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
                     selected
@@ -262,7 +272,7 @@ export function TaskModelSelector({
                       : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
                   }`}
                 >
-                  <span className="truncate">{formatModelOptionLabel(m)}</span>
+                  <span className="truncate">{cleanName}</span>
                   <span className="flex items-center gap-1 shrink-0">
                     {supportsThink && (
                       <Brain
@@ -334,7 +344,16 @@ export function TaskModelSelector({
                 </span>
               </div>
               {supportedLevels.length > 1 ? (
-                <div className="flex flex-wrap gap-1">
+                <div
+                  data-thinking-level-grid="1"
+                  style={{
+                    gridTemplateColumns:
+                      supportedLevels.length <= 5
+                        ? `repeat(${supportedLevels.length}, minmax(0, 1fr))`
+                        : 'repeat(3, minmax(0, 1fr))',
+                  }}
+                  className="grid gap-1"
+                >
                   {supportedLevels.map((lvl) => {
                     const active = effectiveThinking === lvl
                     const meta = THINKING_LEVEL_META[lvl]
@@ -342,17 +361,17 @@ export function TaskModelSelector({
                       <button
                         key={lvl}
                         type="button"
-                        title={meta.desc}
+                        title={`${meta.label}: ${meta.desc}`}
                         onClick={() =>
                           onChangeThinkingLevel(lvl === defaultThinking ? '' : lvl)
                         }
-                        className={`!min-h-0 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                        className={`!min-h-0 px-1 py-1 rounded-lg text-[11px] font-medium border text-center whitespace-nowrap truncate transition-colors cursor-pointer ${
                           active
                             ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
                             : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-violet-300 dark:hover:border-violet-500/50'
                         }`}
                       >
-                        {meta.label}
+                        {POPOVER_THINKING_SHORT_LABEL[lvl]}
                       </button>
                     )
                   })}

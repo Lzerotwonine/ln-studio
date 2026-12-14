@@ -758,7 +758,7 @@ export interface ProofreadSearchSnapshot {
 export interface ProofreadReturnContext {
   volumeId: number
   chapterId: number | null
-  layoutMode: 'split' | 'raw' | 'translated'
+  layoutMode: 'split' | 'raw' | 'translated' | 'interleaved'
   rawViewMode: 'reader' | 'markdown'
   viewMode?: 'edit' | 'preview'
   rawScrollTop: number

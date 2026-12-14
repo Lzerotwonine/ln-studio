@@ -6,12 +6,14 @@ import {
   HelpCircle,
   Languages,
   Layers,
+  PanelLeftClose,
   Settings,
   Users,
   X,
 } from 'lucide-react'
 import type { NavSection, Series, TaskModelKey, ThinkingLevel, Volume } from '../types'
 import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
+import { NavigationRail } from './NavigationRail'
 import { TaskModelSelector } from './TaskModelSelector'
 
 interface SidebarProps {
@@ -19,6 +21,9 @@ interface SidebarProps {
   onSelectSection: (section: NavSection) => void
   mobileOpen: boolean
   onCloseMobile: () => void
+  showPersistent: boolean
+  collapsed: boolean
+  onToggleCollapse: () => void
   seriesList: Series[]
   volumes: Volume[]
   selectedSeries: Series | null
@@ -65,6 +70,9 @@ export function Sidebar({
   onSelectSection,
   mobileOpen,
   onCloseMobile,
+  showPersistent,
+  collapsed,
+  onToggleCollapse,
   seriesList,
   volumes,
   selectedSeries,
@@ -135,14 +143,27 @@ export function Sidebar({
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={onCloseMobile}
-            aria-label="Đóng thanh điều hướng"
-            className="lg:hidden !min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1 shrink-0">
+            {showPersistent && !mobileOpen && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title="Thu gọn thanh bên thành thanh biểu tượng"
+                aria-label="Thu gọn thanh bên"
+                className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200 cursor-pointer shrink-0"
+              >
+                <PanelLeftClose className="w-4 h-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onCloseMobile}
+              aria-label="Đóng thanh điều hướng"
+              className={`${showPersistent && !mobileOpen ? 'hidden' : 'inline-flex'} !min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0`}
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Series & Volume Context Switcher + Language/Mode badges (above Quản lý truyện) */}
@@ -279,12 +300,25 @@ export function Sidebar({
 
   return (
     <>
-      {/* Desktop persistent sidebar (>= 1024px) */}
-      <div className="hidden lg:flex h-full shrink-0">{content}</div>
+      {/* Expanded / Desktop persistent sidebar (collapsible to icon rail!) */}
+      {showPersistent && (
+        <div className="flex h-full shrink-0">
+          {collapsed ? (
+            <NavigationRail
+              activeSection={activeSection}
+              onSelectSection={onSelectSection}
+              onOpenDrawer={onToggleCollapse}
+              expandLabel="Mở rộng thanh bên đầy đủ"
+            />
+          ) : (
+            content
+          )}
+        </div>
+      )}
 
-      {/* Mobile / Tablet Slide-over Drawer (< 1024px) */}
+      {/* Slide-over Drawer for Compact Portrait, Mobile Landscape & Medium (Foldable/iPad Mini) */}
       {mobileOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-50 flex">
           <div
             onClick={onCloseMobile}
             aria-hidden="true"
