@@ -34,10 +34,10 @@ def client(isolated_db: Path) -> TestClient:
 def test_default_presets_have_freeform_name_and_legacy_migration(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    # Ensure default presets contain the 6 curated Batch G prompts and no legacy name
+    # Ensure default presets contain the 8 curated Batch S prompts and no legacy name
     preset_names = [p["name"] for p in DEFAULT_PROMPT_PRESETS]
     assert "Light Novel Nhật hiện đại" in preset_names
-    assert len(preset_names) == 6
+    assert len(preset_names) == 8
     legacy_token = "ai" + "ko"
     for preset in DEFAULT_PROMPT_PRESETS:
         assert legacy_token not in preset["name"].lower()

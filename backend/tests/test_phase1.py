@@ -67,7 +67,7 @@ def test_init_db_enables_wal_fk_and_seeds_presets(isolated_db: Path) -> None:
 
     assert str(journal).lower() == "wal"
     assert fk == 1
-    assert len(presets) == 6
+    assert len(presets) == 8
     expected_names = {p["name"] for p in DEFAULT_PROMPT_PRESETS}
     assert {row["name"] for row in presets} == expected_names
 
@@ -355,7 +355,7 @@ def test_presets_crud_and_seed_defaults(client: TestClient) -> None:
     res = client.get("/api/presets")
     assert res.status_code == 200
     initial = res.json()
-    assert len(initial) == 6
+    assert len(initial) == 8
 
     created = client.post(
         "/api/presets",

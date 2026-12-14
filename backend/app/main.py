@@ -8,7 +8,7 @@ from typing import AsyncIterator
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.api.chapters import router as chapters_router
@@ -21,9 +21,11 @@ from app.api.presets import router as presets_router
 from app.api.proofread import router as proofread_router
 from app.api.references import router as references_router
 from app.api.series import router as series_router
-from app.api.settings import router as settings_router
+from app.api.settings import lan_auth_router, router as settings_router
 from app.api.translate import router as translate_router
 from app.core.database import PROJECT_ROOT, db_session, get_db_path, init_db
+from app.core.event_bus import event_bus
+from app.core.lan_auth import LanGuardMiddleware
 
 FRONTEND_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
 
@@ -42,7 +44,10 @@ def create_app(dist_dir: Path | None = None) -> FastAPI:
         lifespan=lifespan,
     )
 
-    # CORS for Vite dev server and local development
+    # LAN Guard runs inside CORS so 401/403 responses still carry CORS headers
+    app.add_middleware(LanGuardMiddleware)
+
+    # CORS for Vite dev server, localhost, and private RFC1918 LAN clients
     app.add_middleware(
         CORSMiddleware,
         allow_origins=[
@@ -53,6 +58,7 @@ def create_app(dist_dir: Path | None = None) -> FastAPI:
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         ],
+        allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+)(:\d+)?$",
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
@@ -70,8 +76,21 @@ def create_app(dist_dir: Path | None = None) -> FastAPI:
             "foreign_keys": "ON" if fk_enabled else "OFF",
         }
 
+    @app.get("/api/events/stream", tags=["system"])
+    async def stream_global_events() -> StreamingResponse:
+        return StreamingResponse(
+            event_bus.subscribe(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     app.include_router(series_router)
     app.include_router(settings_router)
+    app.include_router(lan_auth_router)
     app.include_router(presets_router)
     app.include_router(chapters_router)
     app.include_router(glossary_router)

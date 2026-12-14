@@ -2,13 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { AiLogDrawer } from './components/AiLogDrawer'
 import { GlobalSearchSidebar } from './components/GlobalSearchSidebar'
 import { HelpDrawer } from './components/HelpDrawer'
+import { LanPinGate } from './components/LanPinGate'
+import { MobileBottomNav } from './components/MobileBottomNav'
 import { Sidebar } from './components/Sidebar'
 import { TopHeader } from './components/TopHeader'
 import {
   fetchActiveJobs,
   fetchHealth,
+  fetchLanAuthStatus,
   fetchSeriesList,
   fetchVolumes,
+  getGlobalEventsUrl,
+  http,
 } from './lib/api'
 import { getCached, invalidateCachePrefix, setCached } from './lib/viewCache'
 import {
@@ -36,6 +41,7 @@ import type {
   ProofreadReturnContext,
   Series,
   TaskModelKey,
+  ThinkingLevel,
   Volume,
 } from './types'
 
@@ -242,8 +248,12 @@ export function App() {
     [readLiveProofreadSelection],
   )
   const [aiLogOpen, setAiLogOpen] = useState(false)
+  const [lanRequiresPin, setLanRequiresPin] = useState(false)
   const [modelOverrides, setModelOverrides] = useState<
     Partial<Record<TaskModelKey, string>>
+  >({})
+  const [thinkingOverrides, setThinkingOverrides] = useState<
+    Partial<Record<TaskModelKey, ThinkingLevel | ''>>
   >({})
   const [globalSaveState, setGlobalSaveState] = useState<GlobalSaveState>({
     status: 'idle',
@@ -269,6 +279,76 @@ export function App() {
     },
     [],
   )
+
+  const handleChangeThinkingOverride = useCallback(
+    (taskKey: TaskModelKey, level: ThinkingLevel | '') => {
+      setThinkingOverrides((prev) => ({ ...prev, [taskKey]: level }))
+    },
+    [],
+  )
+
+  // LAN PIN gate check + axios 401 LAN_PIN_REQUIRED interceptor
+  useEffect(() => {
+    let active = true
+    fetchLanAuthStatus()
+      .then((res) => {
+        if (active && res.requires_pin) {
+          setLanRequiresPin(true)
+        }
+      })
+      .catch(() => {})
+
+    const interceptorId = http.interceptors.response.use(
+      (res) => res,
+      (err) => {
+        if (
+          err?.response?.status === 401 &&
+          err?.response?.data?.detail === 'LAN_PIN_REQUIRED'
+        ) {
+          setLanRequiresPin(true)
+        }
+        return Promise.reject(err)
+      },
+    )
+    return () => {
+      active = false
+      http.interceptors.response.eject(interceptorId)
+    }
+  }, [])
+
+  // Real-time SSE sync across devices on the same LAN
+  useEffect(() => {
+    if (lanRequiresPin) return
+    let es: EventSource | null = null
+    try {
+      es = new EventSource(getGlobalEventsUrl())
+      es.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data) as { type?: string }
+          const t = data?.type
+          if (!t || t === 'connected') return
+          if (t === 'chapter_saved' || t === 'chapter_translated' || t === 'quotes_transformed') {
+            invalidateCachePrefix('proofread:')
+            invalidateCachePrefix('chapters:')
+            invalidateCachePrefix('translate:')
+            setProofreadSilentReloadToken((n) => n + 1)
+          } else if (t === 'glossary_updated') {
+            invalidateCachePrefix('glossary:')
+            invalidateCachePrefix('proofread:')
+          } else if (t === 'continuity_updated') {
+            invalidateCachePrefix('continuity:')
+          }
+        } catch {
+          // ignore malformed SSE payloads
+        }
+      }
+    } catch {
+      // ignore if EventSource unavailable
+    }
+    return () => {
+      es?.close()
+    }
+  }, [lanRequiresPin])
 
   const pushNotification = useCallback(
     (
@@ -868,6 +948,18 @@ export function App() {
     activeSection === 'translate' ||
     activeSection === 'proofread'
 
+  if (lanRequiresPin) {
+    return (
+      <LanPinGate
+        onUnlocked={() => {
+          setLanRequiresPin(false)
+          refreshSeries()
+          refreshActiveJobs()
+        }}
+      />
+    )
+  }
+
   return (
     <div className="h-screen flex overflow-hidden bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100">
       <Sidebar
@@ -883,6 +975,8 @@ export function App() {
         onSelectVolume={setSelectedVolume}
         modelOverrides={modelOverrides}
         onChangeModelOverride={handleChangeModelOverride}
+        thinkingOverrides={thinkingOverrides}
+        onChangeThinkingOverride={handleChangeThinkingOverride}
       />
 
       <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
@@ -933,8 +1027,8 @@ export function App() {
             data-viewport-locked={isViewportLockedTab ? '1' : '0'}
             className={
               isViewportLockedTab
-                ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden'
-                : 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable]'
+                ? 'flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden pb-16 md:pb-0'
+                : 'flex-1 min-w-0 min-h-0 overflow-y-auto overflow-x-hidden [scrollbar-gutter:stable] pb-20 md:pb-0'
             }
           >
             {activeSection === 'dashboard' && (
@@ -972,6 +1066,7 @@ export function App() {
                 hasReturnToProofread={proofreadReturnCtx !== null}
                 onReturnToProofread={handleReturnToProofread}
                 modelOverride={modelOverrides.glossary_translate ?? ''}
+                thinkingLevelOverride={thinkingOverrides.glossary_translate || null}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
               />
@@ -986,6 +1081,7 @@ export function App() {
                 recentJobs={recentJobs}
                 onRefreshJobs={refreshActiveJobs}
                 modelOverride={modelOverrides.continuity_map ?? ''}
+                thinkingLevelOverride={thinkingOverrides.continuity_map || null}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
                 onProgressChange={setContinuityProgress}
@@ -1001,6 +1097,7 @@ export function App() {
                 runningJobs={runningJobs}
                 onRefreshJobs={refreshActiveJobs}
                 modelOverride={modelOverrides.translate_main ?? ''}
+                thinkingLevelOverride={thinkingOverrides.translate_main || null}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
                 onOpenAiLog={() => setAiLogOpen(true)}
@@ -1018,6 +1115,7 @@ export function App() {
                 restoreContext={pendingProofreadRestore}
                 onRestoreConsumed={handleConsumeProofreadRestore}
                 modelOverride={modelOverrides.proofread_retranslate ?? ''}
+                thinkingLevelOverride={thinkingOverrides.proofread_retranslate || null}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
                 jumpTarget={proofreadJumpTarget}
@@ -1060,6 +1158,15 @@ export function App() {
         activeSection={activeSection}
         onClose={() => setHelpOpen(false)}
         onOpenFullGuide={() => navigateToSection('guide')}
+      />
+
+      <MobileBottomNav
+        activeSection={activeSection}
+        onSelectSection={navigateToSection}
+        onOpenSearch={() => openOrToggleGlobalSearch(true)}
+        onOpenAiLog={() => setAiLogOpen(true)}
+        hasActiveVolume={selectedVolume !== null}
+        runningJobsCount={runningJobs.length}
       />
     </div>
   )

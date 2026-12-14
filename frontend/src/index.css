@@ -58,6 +58,14 @@
     min-height: 36px;
   }
 
+  /* Android Material Design 3 touch target floor (>= 44px) on phones < 768px */
+  @media (max-width: 767px) {
+    button:not(.\!min-h-0),
+    select:not(.\!min-h-0) {
+      min-height: 44px;
+    }
+  }
+
   :root[data-density="compact"] main .p-6 {
     padding: 1rem;
   }
@@ -231,6 +239,13 @@
 .cm-editor .cm-placeholder,
 .app-reader-font {
   font-family: var(--app-font-family) !important;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @keyframes ln-bar-slide {

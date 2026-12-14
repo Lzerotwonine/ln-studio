@@ -14,6 +14,7 @@ from typing import Any, Callable, Iterable
 
 from pydantic import BaseModel, Field
 
+from app.core.ai_router import ai_router
 from app.core.database import db_session
 from app.core.gemini_pool import GeminiPool, NoAvailableSlotsError, gemini_pool
 from app.services.languages.base import (
@@ -476,12 +477,12 @@ def run_map_phase(
     force_rerun: bool = False,
     chapter_ids: list[int] | None = None,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
-    """Run MAP PHASE per chapter using GeminiPool + structured JSON response_schema, caching in chapters.summary_json."""
-    active_pool = pool or gemini_pool
+    """Run MAP PHASE per chapter using GeminiPool/AIRouter + structured JSON response_schema, caching in chapters.summary_json."""
 
     with db_session(db_path) as conn:
         vol_row = conn.execute(
@@ -616,15 +617,29 @@ def run_map_phase(
         map_system = f"{_MAP_SYSTEM_PROMPT}\n\n{_build_scoring_rubric(translation_mode)}"
 
         try:
-            resp = active_pool.generate_content(
-                prompt,
-                system_instruction=map_system,
-                temperature=0.2,
-                response_mime_type="application/json",
-                response_schema=ChapterMapSchema,
-                task_type="continuity_map",
-                models=[model_override] if model_override and model_override.strip() else None,
-            )
+            if pool is not None:
+                resp = pool.generate_content(
+                    prompt,
+                    system_instruction=map_system,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=ChapterMapSchema,
+                    task_type="continuity_map",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                )
+            else:
+                resp = ai_router.generate_content(
+                    prompt,
+                    system_instruction=map_system,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=ChapterMapSchema,
+                    task_type="continuity_map",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                    db_path=db_path,
+                )
             if resp.slot_id not in used_slots:
                 used_slots.append(resp.slot_id)
 
@@ -767,12 +782,12 @@ def run_reduce_and_merge(
     *,
     skip_ai_summary: bool = False,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Reconcile MAP PHASE results in Python (characters, relationships, lock protection, symmetry check) + 1 compact AI summary call."""
-    active_pool = pool or gemini_pool
     if progress_cb:
         progress_cb(0, 2, "Đang tổng hợp nhân vật và kiểm tra xưng hô hai chiều...")
 
@@ -1348,15 +1363,29 @@ def run_reduce_and_merge(
         )
         reduce_system = f"{_REDUCE_SYSTEM_PROMPT}\n\n{_build_scoring_rubric(translation_mode)}"
 
-        resp = active_pool.generate_content(
-            reduce_prompt,
-            system_instruction=reduce_system,
-            temperature=0.3,
-            response_mime_type="application/json",
-            response_schema=VolumeReduceSchema,
-            task_type="continuity_reduce",
-            models=[model_override] if model_override and model_override.strip() else None,
-        )
+        if pool is not None:
+            resp = pool.generate_content(
+                reduce_prompt,
+                system_instruction=reduce_system,
+                temperature=0.3,
+                response_mime_type="application/json",
+                response_schema=VolumeReduceSchema,
+                task_type="continuity_reduce",
+                models=[model_override] if model_override and model_override.strip() else None,
+                thinking_level=thinking_level,
+            )
+        else:
+            resp = ai_router.generate_content(
+                reduce_prompt,
+                system_instruction=reduce_system,
+                temperature=0.3,
+                response_mime_type="application/json",
+                response_schema=VolumeReduceSchema,
+                task_type="continuity_reduce",
+                models=[model_override] if model_override and model_override.strip() else None,
+                thinking_level=thinking_level,
+                db_path=db_path,
+            )
         ai_used_slot = resp.slot_id
         raw_reduce = _parse_json_object(resp.text)
         reduce_obj = VolumeReduceSchema.model_validate(raw_reduce)
@@ -1511,7 +1540,8 @@ def run_reduce_and_merge(
         relationships_repaired = _repair_non_vietnamese_relationships(
             series_id,
             model_override=model_override,
-            pool=active_pool,
+            thinking_level=thinking_level,
+            pool=pool,
             db_path=db_path,
         )
 
@@ -1613,11 +1643,11 @@ def _repair_non_vietnamese_relationships(
     rel_ids: list[int] | None = None,
     *,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
 ) -> int:
     """Detect Hangul/Kana/Hanzi in unlocked relationships (pair_pronoun or notes outside [Raw: ...]) and batch-repair to Vietnamese."""
-    active_pool = pool or gemini_pool
 
     with db_session(db_path) as conn:
         if rel_ids is not None:
@@ -1691,15 +1721,29 @@ def _repair_non_vietnamese_relationships(
             + json.dumps(batch, ensure_ascii=False, indent=2)
         )
         try:
-            resp = active_pool.generate_content(
-                prompt,
-                system_instruction=_REPAIR_VI_SYSTEM_PROMPT,
-                temperature=0.2,
-                response_mime_type="application/json",
-                response_schema=RepairRelationshipsSchema,
-                task_type="continuity_repair",
-                models=[model_override] if model_override and model_override.strip() else None,
-            )
+            if pool is not None:
+                resp = pool.generate_content(
+                    prompt,
+                    system_instruction=_REPAIR_VI_SYSTEM_PROMPT,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=RepairRelationshipsSchema,
+                    task_type="continuity_repair",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                )
+            else:
+                resp = ai_router.generate_content(
+                    prompt,
+                    system_instruction=_REPAIR_VI_SYSTEM_PROMPT,
+                    temperature=0.2,
+                    response_mime_type="application/json",
+                    response_schema=RepairRelationshipsSchema,
+                    task_type="continuity_repair",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                    db_path=db_path,
+                )
             parsed = RepairRelationshipsSchema.model_validate(_parse_json_object(resp.text))
         except Exception as exc:
             logger.warning("Vietnamese post-repair skipped for batch due to error: %s", exc)

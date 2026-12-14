@@ -9,6 +9,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, File, Form, HTTPException, Query, Response, UploadFile, status
 
 from app.core.database import db_session
+from app.core.event_bus import event_bus
 from app.core.gemini_pool import NoAvailableSlotsError
 from app.core.job_manager import DuplicateJobError, background_job_manager
 from app.models.schemas import (
@@ -92,14 +93,17 @@ def translate_new_terms(
     title = f"Dịch thuật ngữ mới · {series_title}"
 
     def _worker(progress_cb):
-        return translate_new_glossary_terms(
+        res = translate_new_glossary_terms(
             series_id=series_id,
             volume_id=req.volume_id,
             batch_size=req.batch_size,
             max_rounds=req.max_rounds,
             model_override=req.model_override,
+            thinking_level=req.thinking_level,
             progress_cb=progress_cb,
         )
+        event_bus.publish("glossary_updated", {"series_id": series_id, "volume_id": req.volume_id})
+        return res
 
     try:
         if background:
@@ -157,7 +161,7 @@ def translate_selected_terms(
     title = f"Dịch lại thuật ngữ · {series_title}"
 
     def _worker(progress_cb):
-        return translate_selected_glossary_terms(
+        res = translate_selected_glossary_terms(
             series_id=series_id,
             term_ids=payload.term_ids,
             apply_to_filter=payload.apply_to_filter,
@@ -166,8 +170,11 @@ def translate_selected_terms(
             batch_size=payload.batch_size,
             max_rounds=payload.max_rounds,
             model_override=payload.model_override,
+            thinking_level=payload.thinking_level,
             progress_cb=progress_cb,
         )
+        event_bus.publish("glossary_updated", {"series_id": series_id, "volume_id": vol_id})
+        return res
 
     try:
         if background:
@@ -227,11 +234,14 @@ def fix_glossary_han_viet(
     title = f"Chuẩn hóa Hán-Việt · {series_title}"
 
     def _worker(progress_cb):
-        return fix_series_han_viet(
+        res = fix_series_han_viet(
             series_id=series_id,
             model_override=req.model_override,
+            thinking_level=req.thinking_level,
             progress_cb=progress_cb,
         )
+        event_bus.publish("glossary_updated", {"series_id": series_id})
+        return res
 
     try:
         if background:

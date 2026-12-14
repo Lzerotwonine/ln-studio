@@ -2,24 +2,30 @@ import {
   Activity,
   ArrowDown,
   ArrowUp,
+  Brain,
   CheckCircle2,
   Cpu,
   Edit3,
   FileCode2,
   FlaskConical,
+  Globe,
   KeyRound,
   Palette,
   Plus,
   Radar,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
   Sparkles,
+  Terminal,
   Trash2,
+  Wifi,
   X,
   XCircle,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { LanSettingsPanel } from '../components/LanSettingsPanel'
 import { ModelCombobox } from '../components/ModelCombobox'
 import { ReferencePacksManager } from '../components/ReferencePacksManager'
 import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
@@ -40,6 +46,8 @@ import {
   deleteTaskModelProfile,
   discoverLiveModels,
   extractErrorMessage,
+  fetchAgyStatus,
+  fetchAiSources,
   fetchApiKeys,
   fetchModelConfig,
   fetchPresets,
@@ -48,12 +56,17 @@ import {
   resetQuota,
   seedDefaultPresets,
   testLiveModel,
+  updateAiSources,
   updateApiKey,
   updateModelConfig,
   updatePreset,
   updateTaskModelProfile,
 } from '../lib/api'
+import { invalidateCachePrefix } from '../lib/viewCache'
 import type {
+  AgyStatusResponse,
+  AiProviderChoice,
+  AiSourcesConfig,
   ApiKeyItem,
   DiscoveredModelItem,
   GlobalSaveState,
@@ -69,24 +82,28 @@ import type {
   TaskModelAssignment,
   TaskModelKey,
   TaskModelProfile,
+  ThinkingLevel,
   TranslationMode,
 } from '../types'
 import {
   formatModelOptionLabel,
+  getSupportedThinkingLevels,
   MODE_META,
   RECOMMENDED_MODEL_IDS,
   RECOMMENDED_MODELS,
   TASK_MODEL_META,
+  THINKING_LEVEL_META,
 } from '../types'
 
 type SettingsTab =
   | 'appearance'
-  | 'keys'
-  | 'models'
-  | 'quota'
+  | 'ai_sources'
+  | 'lan'
   | 'presets'
   | 'masks'
   | 'references'
+
+type AiSourceSubTab = 'gemini_api' | 'agy_cli' | 'web_translate'
 
 const QUOTA_BADGE: Record<QuotaSlotState, { label: string; cls: string }> = {
   ready: {
@@ -127,8 +144,27 @@ export function SettingsPage({
   onChangeAppearance,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
+  const [aiSourceSubTab, setAiSourceSubTab] = useState<AiSourceSubTab>('gemini_api')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
+
+  // AI Sources state (Gemini API options + Antigravity CLI + Web Translate)
+  const [aiSources, setAiSources] = useState<AiSourcesConfig>({
+    default_provider: 'gemini_api',
+    gemini_max_output_tokens: 65536,
+    agy_path: '',
+    agy_reasoning: 'auto',
+    agy_timeout_sec: 600,
+    agy_retries: 2,
+    web_ai_url: 'https://gemini.google.com/app',
+    web_file_threshold_chars: 18000,
+    web_file_attach_instruction:
+      'Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===.',
+  })
+  const [savingAiSources, setSavingAiSources] = useState(false)
+  const [agyStatus, setAgyStatus] = useState<AgyStatusResponse | null>(null)
+  const [probingAgy, setProbingAgy] = useState(false)
+  const [agyAutoProbed, setAgyAutoProbed] = useState(false)
 
   // API keys state
   const [apiKeys, setApiKeys] = useState<ApiKeyItem[]>([])
@@ -269,13 +305,14 @@ export function SettingsPage({
   const loadAll = useCallback(async () => {
     setErrorMsg(null)
     try {
-      const [keysData, modelsData, profilesData, quotaData, presetsData] =
+      const [keysData, modelsData, profilesData, quotaData, presetsData, sourcesData] =
         await Promise.all([
           fetchApiKeys(),
           fetchModelConfig(),
           fetchTaskModelProfiles(),
           fetchQuotaStatus(),
           fetchPresets(),
+          fetchAiSources(),
         ])
       setApiKeys(keysData)
       setModels(modelsData.models)
@@ -284,23 +321,64 @@ export function SettingsPage({
       setQuotaSlots(quotaData.slots)
       setQuotaSummary(quotaData.summary)
       setPresets(presetsData)
+      setAiSources(sourcesData)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     }
   }, [applyProfilesResponse])
 
+  const handleProbeAgy = useCallback(async (customPath?: string) => {
+    setProbingAgy(true)
+    try {
+      const res = await fetchAgyStatus(customPath)
+      setAgyStatus(res)
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setProbingAgy(false)
+    }
+  }, [])
+
+  const handleSaveAiSources = async (nextOverride?: AiSourcesConfig) => {
+    const payload = nextOverride ?? aiSources
+    setSavingAiSources(true)
+    setErrorMsg(null)
+    try {
+      const saved = await updateAiSources(payload)
+      setAiSources(saved)
+      invalidateCachePrefix('ai-sources')
+      notify('Đã lưu cấu hình Nguồn AI.')
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSavingAiSources(false)
+    }
+  }
+
   useEffect(() => {
     void loadAll()
   }, [loadAll])
 
-  // Real-time polling when on Quota tab
   useEffect(() => {
-    if (activeTab !== 'quota' || !autoRefresh) return
+    if (
+      activeTab === 'ai_sources' &&
+      aiSourceSubTab === 'agy_cli' &&
+      !agyAutoProbed &&
+      !probingAgy
+    ) {
+      setAgyAutoProbed(true)
+      void handleProbeAgy(aiSources.agy_path)
+    }
+  }, [activeTab, aiSourceSubTab, agyAutoProbed, probingAgy, handleProbeAgy, aiSources.agy_path])
+
+  // Real-time polling when on Nguồn AI -> Gemini API sub-tab
+  useEffect(() => {
+    if (activeTab !== 'ai_sources' || aiSourceSubTab !== 'gemini_api' || !autoRefresh) return
     const timer = window.setInterval(() => {
       void refreshQuota()
     }, 5000)
     return () => window.clearInterval(timer)
-  }, [activeTab, autoRefresh, refreshQuota])
+  }, [activeTab, aiSourceSubTab, autoRefresh, refreshQuota])
 
   // ---------- API Key Handlers ----------
 
@@ -445,6 +523,7 @@ export function SettingsPage({
         tasks: taskModels,
       })
       applyProfilesResponse(res)
+      invalidateCachePrefix('task-models:')
       notify(`Đã lưu hồ sơ phân bổ Model “${activeTaskProfile.name}”.`)
       void refreshQuota()
     } catch (err) {
@@ -694,7 +773,7 @@ export function SettingsPage({
       notify(
         res.inserted > 0
           ? `Đã khôi phục ${res.inserted} Prompt mẫu mặc định.`
-          : 'Tất cả 6 Prompt mẫu mặc định đều đã có sẵn.',
+          : 'Tất cả 8 Prompt mẫu mặc định đều đã có sẵn.',
       )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -704,9 +783,8 @@ export function SettingsPage({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof KeyRound }> =
     [
       { id: 'appearance', label: 'Giao diện hiển thị', icon: Palette },
-      { id: 'keys', label: 'Khóa API', icon: KeyRound },
-      { id: 'models', label: 'Model ưu tiên', icon: Cpu },
-      { id: 'quota', label: 'Hạn mức gọi API', icon: Activity },
+      { id: 'ai_sources', label: 'Nguồn AI', icon: Cpu },
+      { id: 'lan', label: 'Điện thoại (LAN)', icon: Wifi },
       { id: 'presets', label: 'Prompt mẫu', icon: Sparkles },
       { id: 'masks', label: 'Kho từ nhạy cảm', icon: ShieldAlert },
       { id: 'references', label: 'Tài liệu tham chiếu', icon: FileCode2 },
@@ -762,7 +840,7 @@ export function SettingsPage({
             >
               <Icon className="w-4 h-4" />
               {tab.label}
-              {tab.id === 'quota' && quotaSummary.active > 0 && (
+              {tab.id === 'ai_sources' && quotaSummary.active > 0 && (
                 <span
                   className={`text-[11px] px-1.5 py-0.5 rounded-full ${
                     active
@@ -1011,122 +1089,220 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* TAB 1: API KEYS */}
-      {activeTab === 'keys' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          <form
-            onSubmit={handleAddKey}
-            className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-4 shadow-xs"
-          >
-            <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-              Thêm khóa API Gemini mới
-            </h3>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                Tên gợi nhớ *
-              </label>
-              <input
-                type="text"
-                required
-                value={newKeyName}
-                onChange={(e) => setNewKeyName(e.target.value)}
-                placeholder="Nhập tên gợi nhớ cho khóa API..."
-                className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                Google Gemini API Key *
-              </label>
-              <input
-                type="password"
-                required
-                value={newKeyValue}
-                onChange={(e) => setNewKeyValue(e.target.value)}
-                placeholder="AIzaSy..."
-                className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={addingKey}
-              className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              {addingKey ? 'Đang thêm...' : 'Thêm vào xoay vòng API'}
-            </button>
-          </form>
-
-          <div className="lg:col-span-7 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Danh sách khóa API ({apiKeys.length})
-              </h3>
-              <span className="text-xs text-slate-500 dark:text-zinc-400">
-                Đang bật: {apiKeys.filter((k) => k.is_active).length}
-              </span>
-            </div>
-
-            {apiKeys.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500 dark:text-zinc-400">
-                Chưa có khóa API nào. Thêm ít nhất 1 khóa để bắt đầu gọi AI.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-zinc-800">
-                {apiKeys.map((item) => (
-                  <div
-                    key={item.id}
-                    className="px-5 py-3.5 flex items-center justify-between gap-4"
+      {/* TAB 1: NGUỒN AI (Gemini API · Antigravity CLI · Dịch qua Web + Phân bổ 6 tác vụ) */}
+      {activeTab === 'ai_sources' && (
+        <div className="space-y-6">
+          {/* Sub-tabs bar + default active provider selector */}
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3 shadow-xs">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  { id: 'gemini_api', label: 'Gemini API', icon: KeyRound },
+                  { id: 'agy_cli', label: 'Antigravity CLI', icon: Terminal },
+                  { id: 'web_translate', label: 'Dịch qua Web', icon: Globe },
+                ] as const
+              ).map((sub) => {
+                const SubIcon = sub.icon
+                const active = aiSourceSubTab === sub.id
+                return (
+                  <button
+                    key={sub.id}
+                    type="button"
+                    data-ai-subtab={sub.id}
+                    onClick={() => setAiSourceSubTab(sub.id)}
+                    className={`!min-h-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-indigo-600 text-white shadow-xs'
+                        : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                    }`}
                   >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                          {item.name}
-                        </span>
-                        <span
-                          className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
-                            item.is_active
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
-                          }`}
-                        >
-                          {item.is_active ? 'Đang bật' : 'Tạm tắt'}
-                        </span>
-                      </div>
-                      <div className="text-xs font-mono text-slate-500 dark:text-zinc-400 mt-0.5">
-                        {item.masked_key}
-                      </div>
+                    <SubIcon className="w-3.5 h-3.5" />
+                    {sub.label}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-500 dark:text-zinc-400 font-medium">
+                Nguồn mặc định:
+              </span>
+              <select
+                aria-label="Nguồn AI mặc định"
+                value={aiSources.default_provider}
+                onChange={(e) => {
+                  const next: AiSourcesConfig = {
+                    ...aiSources,
+                    default_provider: e.target.value as 'gemini_api' | 'agy_cli',
+                  }
+                  setAiSources(next)
+                  void handleSaveAiSources(next)
+                }}
+                className="!min-h-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-800 dark:text-zinc-100 cursor-pointer"
+              >
+                <option value="gemini_api">Gemini API</option>
+                <option value="agy_cli">Antigravity CLI (agy)</option>
+              </select>
+            </div>
+          </div>
+
+          {/* SUB-TAB 1A: GEMINI API (Keys + Max Output Tokens + Model Priority + Quota 24/24) */}
+          {aiSourceSubTab === 'gemini_api' && (
+            <div className="space-y-6">
+              {/* API Keys + Max Output Tokens */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                <form
+                  onSubmit={handleAddKey}
+                  className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-4 shadow-xs"
+                >
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+                    Thêm khóa API Gemini mới
+                  </h3>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Tên gợi nhớ *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newKeyName}
+                      onChange={(e) => setNewKeyName(e.target.value)}
+                      placeholder="Nhập tên gợi nhớ cho khóa API..."
+                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Google Gemini API Key *
+                    </label>
+                    <input
+                      type="password"
+                      required
+                      value={newKeyValue}
+                      onChange={(e) => setNewKeyValue(e.target.value)}
+                      placeholder="AIzaSy..."
+                      className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={addingKey}
+                    className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
+                  >
+                    <Plus className="w-4 h-4" />
+                    {addingKey ? 'Đang thêm...' : 'Thêm vào xoay vòng API'}
+                  </button>
+                </form>
+
+                <div className="lg:col-span-7 space-y-4">
+                  <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+                    <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+                      <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+                        Danh sách khóa API ({apiKeys.length})
+                      </h3>
+                      <span className="text-xs text-slate-500 dark:text-zinc-400">
+                        Đang bật: {apiKeys.filter((k) => k.is_active).length}
+                      </span>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    {apiKeys.length === 0 ? (
+                      <div className="p-8 text-center text-sm text-slate-500 dark:text-zinc-400">
+                        Chưa có khóa API nào. Thêm ít nhất 1 khóa để bắt đầu gọi Gemini API.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-100 dark:divide-zinc-800">
+                        {apiKeys.map((item) => (
+                          <div
+                            key={item.id}
+                            className="px-5 py-3 flex items-center justify-between gap-4"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                                  {item.name}
+                                </span>
+                                <span
+                                  className={`text-[11px] font-medium px-2 py-0.5 rounded-full ${
+                                    item.is_active
+                                      ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                      : 'bg-slate-100 text-slate-500 dark:bg-zinc-800 dark:text-zinc-400'
+                                  }`}
+                                >
+                                  {item.is_active ? 'Đang bật' : 'Tạm tắt'}
+                                </span>
+                              </div>
+                              <div className="text-xs font-mono text-slate-500 dark:text-zinc-400 mt-0.5">
+                                {item.masked_key}
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleKey(item)}
+                                className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                {item.is_active ? 'Tắt' : 'Bật'}
+                              </button>
+                              <button
+                                type="button"
+                                title="Xóa API Key"
+                                onClick={() => void handleDeleteKey(item)}
+                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Max output tokens */}
+                  <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+                    <div>
+                      <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                        Giới hạn token đầu ra tối đa
+                      </div>
+                      <div className="text-xs text-slate-500 dark:text-zinc-400">
+                        Mặc định 65.536 token để tránh bị cắt ngang chương dài khi dịch.
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={256}
+                        max={65536}
+                        step={1024}
+                        value={aiSources.gemini_max_output_tokens}
+                        onChange={(e) =>
+                          setAiSources((prev) => ({
+                            ...prev,
+                            gemini_max_output_tokens: Math.max(
+                              256,
+                              Math.min(65536, Number(e.target.value) || 65536),
+                            ),
+                          }))
+                        }
+                        className="w-28 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs text-slate-900 dark:text-zinc-100"
+                      />
                       <button
                         type="button"
-                        onClick={() => void handleToggleKey(item)}
-                        className="px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                        disabled={savingAiSources}
+                        onClick={() => void handleSaveAiSources()}
+                        className="!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
                       >
-                        {item.is_active ? 'Tắt' : 'Bật'}
-                      </button>
-                      <button
-                        type="button"
-                        title="Xóa API Key"
-                        onClick={() => void handleDeleteKey(item)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
+                        <Save className="w-3.5 h-3.5" />
+                        Lưu
                       </button>
                     </div>
                   </div>
-                ))}
+                </div>
               </div>
-            )}
-          </div>
-        </div>
-      )}
 
-      {/* TAB 2: MODELS */}
-      {activeTab === 'models' && (
-        <div className="space-y-6">
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+              {/* Priority Models Card */}
+              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
@@ -1430,7 +1606,373 @@ export function SettingsPage({
               })
             )}
           </div>
-        </div>
+              </div>
+
+          {/* Quota 24/24 inside Gemini API sub-tab */}
+          <div className="space-y-4">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+              {[
+                { label: 'Lượt gọi hoạt động', value: quotaSummary.active, tone: 'text-slate-900 dark:text-zinc-100' },
+                { label: 'Sẵn sàng', value: quotaSummary.ready, tone: 'text-emerald-600 dark:text-emerald-400' },
+                { label: 'Đang tạm nghỉ', value: quotaSummary.cooldown, tone: 'text-amber-600 dark:text-amber-400' },
+                { label: 'Hết hạn ngày', value: quotaSummary.daily_exhausted, tone: 'text-rose-600 dark:text-rose-400' },
+                { label: 'Tạm khóa phiên', value: quotaSummary.session_disabled, tone: 'text-zinc-500 dark:text-zinc-400' },
+              ].map((card) => (
+                <div
+                  key={card.label}
+                  className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4"
+                >
+                  <div className="text-xs text-slate-500 dark:text-zinc-400">
+                    {card.label}
+                  </div>
+                  <div className={`text-2xl font-bold mt-1 ${card.tone}`}>
+                    {card.value}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+              <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
+                    <Activity className="w-4 h-4 text-indigo-500" />
+                    Bảng theo dõi hạn mức gọi API 24/24
+                  </h3>
+                  <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={autoRefresh}
+                      onChange={(e) => setAutoRefresh(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600"
+                    />
+                    Tự làm mới mỗi 5s
+                  </label>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleResetQuota()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset tất cả
+                </button>
+              </div>
+
+              {quotaSlots.length === 0 ? (
+                <div className="p-8 text-center text-sm text-slate-500 dark:text-zinc-400">
+                  Chưa có lượt gọi nào. Hãy thêm ít nhất 1 khóa API Gemini ở trên.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="bg-slate-50 dark:bg-zinc-950/60 text-xs uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
+                      <tr>
+                        <th className="px-4 py-3 font-semibold">Slot</th>
+                        <th className="px-4 py-3 font-semibold">Trạng thái</th>
+                        <th className="px-4 py-3 font-semibold">RPM</th>
+                        <th className="px-4 py-3 font-semibold">RPD hôm nay</th>
+                        <th className="px-4 py-3 font-semibold">Ngày</th>
+                        <th className="px-4 py-3 font-semibold">Lỗi gần nhất</th>
+                        <th className="px-4 py-3 text-right font-semibold">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
+                      {quotaSlots.map((slot) => {
+                        const badge = QUOTA_BADGE[slot.status]
+                        return (
+                          <tr
+                            key={slot.slot_id}
+                            className={
+                              slot.is_active_slot
+                                ? ''
+                                : 'opacity-55 bg-slate-50/50 dark:bg-zinc-950/30'
+                            }
+                          >
+                            <td className="px-4 py-3 font-mono text-xs">
+                              <div className="font-semibold text-slate-900 dark:text-zinc-100">
+                                {slot.key_name}
+                              </div>
+                              <div className="text-slate-500 dark:text-zinc-400">
+                                {slot.model_id}
+                              </div>
+                            </td>
+                            <td className="px-4 py-3">
+                              <span
+                                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${badge.cls}`}
+                              >
+                                {badge.label}
+                                {slot.status === 'cooldown' &&
+                                slot.cooldown_remaining_sec > 0
+                                  ? ` (${Math.ceil(slot.cooldown_remaining_sec)}s)`
+                                  : ''}
+                              </span>
+                            </td>
+                            <td className="px-4 py-3 text-xs font-mono">
+                              {slot.rpm_used} / {slot.rpm_limit}
+                            </td>
+                            <td className="px-4 py-3 text-xs font-mono">
+                              {slot.requests_today} / {slot.rpd_limit}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-slate-500 dark:text-zinc-400">
+                              {slot.quota_date}
+                            </td>
+                            <td className="px-4 py-3 text-xs text-rose-600 dark:text-rose-400 max-w-xs truncate">
+                              {slot.last_error || '—'}
+                            </td>
+                            <td className="px-4 py-3 text-right">
+                              <button
+                                type="button"
+                                onClick={() => void handleResetQuota(slot.slot_id)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" /> Reset
+                              </button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 1B: ANTIGRAVITY CLI (agy) */}
+          {aiSourceSubTab === 'agy_cli' && (
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
+                    <Terminal className="w-4 h-4 text-indigo-500" />
+                    Antigravity CLI (agy)
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                    Chạy tác vụ dịch thuật qua công cụ dòng lệnh <code className="font-mono">agy</code> đã đăng nhập sẵn trên máy tính.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={probingAgy}
+                    onClick={() => void handleProbeAgy(aiSources.agy_path)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${probingAgy ? 'animate-spin' : ''}`} />
+                    Kiểm tra trạng thái
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingAiSources}
+                    onClick={() => void handleSaveAiSources()}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {savingAiSources ? 'Đang lưu...' : 'Lưu cấu hình CLI'}
+                  </button>
+                </div>
+              </div>
+
+              {/* Status Banner */}
+              <div
+                data-agy-status-card="1"
+                className={`rounded-xl border p-4 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                  agyStatus?.installed
+                    ? 'border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                    : 'border-amber-200 dark:border-amber-500/30 bg-amber-50/70 dark:bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="font-semibold flex items-center gap-1.5">
+                    {agyStatus?.installed ? (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                        Đã tìm thấy Antigravity CLI {agyStatus.version ? `(${agyStatus.version})` : ''}
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="w-4 h-4 text-amber-600" />
+                        {probingAgy
+                          ? 'Đang kiểm tra lệnh agy trên máy...'
+                          : agyStatus?.error || 'Chưa phát hiện lệnh agy trên máy tính.'}
+                      </>
+                    )}
+                  </div>
+                  {agyStatus?.binary_path && (
+                    <div className="font-mono text-[11px] opacity-80">
+                      Đường dẫn: {agyStatus.binary_path}
+                    </div>
+                  )}
+                  {agyStatus?.models && agyStatus.models.length > 0 && (
+                    <div className="text-[11px]">
+                      Model khả dụng: {agyStatus.models.join(', ')}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="md:col-span-2">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Đường dẫn tệp agy tùy chỉnh (để trống để tự dò trong PATH / ~/.gemini/bin)
+                  </label>
+                  <input
+                    type="text"
+                    value={aiSources.agy_path}
+                    onChange={(e) =>
+                      setAiSources((prev) => ({ ...prev, agy_path: e.target.value }))
+                    }
+                    placeholder="VD: C:\Users\TenBan\.gemini\bin\agy.exe"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Mức suy luận mặc định cho CLI (effort)
+                  </label>
+                  <select
+                    value={aiSources.agy_reasoning}
+                    onChange={(e) =>
+                      setAiSources((prev) => ({
+                        ...prev,
+                        agy_reasoning: e.target.value as 'auto' | 'low' | 'medium' | 'high',
+                      }))
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                  >
+                    <option value="auto">Tự động (theo tác vụ)</option>
+                    <option value="low">Thấp (low)</option>
+                    <option value="medium">Trung bình (medium)</option>
+                    <option value="high">Cao (high)</option>
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Thời gian chờ tối đa (giây)
+                    </label>
+                    <input
+                      type="number"
+                      min={30}
+                      max={3600}
+                      value={aiSources.agy_timeout_sec}
+                      onChange={(e) =>
+                        setAiSources((prev) => ({
+                          ...prev,
+                          agy_timeout_sec: Math.max(30, Math.min(3600, Number(e.target.value) || 600)),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Số lần thử lại (retries)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={5}
+                      value={aiSources.agy_retries}
+                      onChange={(e) =>
+                        setAiSources((prev) => ({
+                          ...prev,
+                          agy_retries: Math.max(0, Math.min(5, Number(e.target.value) || 0)),
+                        }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* SUB-TAB 1C: DỊCH QUA WEB */}
+          {aiSourceSubTab === 'web_translate' && (
+            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-indigo-500" />
+                    Cấu hình Dịch qua Web
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                    Tùy chỉnh liên kết mở nhanh Gemini Web / Gem cá nhân và ngưỡng tải tệp prompt.md khi gói dịch dài.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={savingAiSources}
+                  onClick={() => void handleSaveAiSources()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingAiSources ? 'Đang lưu...' : 'Lưu cấu hình Web'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+                <div className="md:col-span-8">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Đường dẫn Gemini Web hoặc Gem tùy chỉnh
+                  </label>
+                  <input
+                    type="url"
+                    value={aiSources.web_ai_url}
+                    onChange={(e) =>
+                      setAiSources((prev) => ({ ...prev, web_ai_url: e.target.value }))
+                    }
+                    placeholder="https://gemini.google.com/app"
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Ngưỡng gợi ý tải prompt.md (ký tự)
+                  </label>
+                  <input
+                    type="number"
+                    min={2000}
+                    max={200000}
+                    step={1000}
+                    value={aiSources.web_file_threshold_chars}
+                    onChange={(e) =>
+                      setAiSources((prev) => ({
+                        ...prev,
+                        web_file_threshold_chars: Math.max(
+                          2000,
+                          Math.min(200000, Number(e.target.value) || 18000),
+                        ),
+                      }))
+                    }
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                  />
+                </div>
+                <div className="md:col-span-12">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Câu lệnh ngắn gửi kèm khi đính kèm tệp prompt.md
+                  </label>
+                  <textarea
+                    rows={3}
+                    value={aiSources.web_file_attach_instruction}
+                    onChange={(e) =>
+                      setAiSources((prev) => ({
+                        ...prev,
+                        web_file_attach_instruction: e.target.value,
+                      }))
+                    }
+                    className="w-full px-3.5 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                  />
+                </div>
+              </div>
+            </div>
+          )}
 
         {/* Task-based Model Routing Profiles Card */}
         <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-xs">
@@ -1629,53 +2171,115 @@ export function SettingsPage({
               const cfg = taskModels[meta.key] ?? {
                 primary: 'gemini-3.8-flash',
                 fallbacks: [],
+                thinking_level: 'auto' as ThinkingLevel,
+                provider: 'auto' as AiProviderChoice,
               }
+              const supportedThink = getSupportedThinkingLevels(cfg.primary)
+              const currentThink: ThinkingLevel =
+                cfg.thinking_level && supportedThink.includes(cfg.thinking_level)
+                  ? cfg.thinking_level
+                  : 'auto'
               return (
                 <div
                   key={meta.key}
                   className="p-3.5 grid grid-cols-1 lg:grid-cols-12 gap-3 items-center bg-white dark:bg-zinc-900"
                 >
-                  <div className="lg:col-span-5">
+                  <div className="lg:col-span-3">
                     <div className="font-semibold text-xs text-slate-900 dark:text-zinc-100">
-                      {meta.label}{' '}
-                      <span className="font-mono text-[10px] text-slate-400">
-                        ({meta.key})
-                      </span>
+                      {meta.label}
                     </div>
                     <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                       {meta.desc}
                     </div>
                   </div>
 
+                  <div className="lg:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
+                      Nguồn AI
+                    </label>
+                    <select
+                      aria-label={`Nguồn AI cho ${meta.key}`}
+                      value={cfg.provider ?? 'auto'}
+                      onChange={(e) =>
+                        setTaskModels((prev) => ({
+                          ...prev,
+                          [meta.key]: {
+                            ...cfg,
+                            provider: e.target.value as AiProviderChoice,
+                          },
+                        }))
+                      }
+                      className="w-full !min-h-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-800 dark:text-zinc-100"
+                    >
+                      <option value="auto">Theo mặc định</option>
+                      <option value="gemini_api">Gemini API</option>
+                      <option value="agy_cli">Antigravity CLI</option>
+                    </select>
+                  </div>
+
                   <div className="lg:col-span-3">
                     <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
-                      Model ưu tiên (chọn hoặc gõ tự do)
+                      Model ưu tiên
                     </label>
                     <ModelCombobox
                       mode="single"
                       options={allModelChoices}
                       ariaLabel={`Model ưu tiên cho ${meta.key}`}
                       value={cfg.primary}
-                      onChange={(nextPrimary) =>
+                      onChange={(nextPrimary) => {
+                        const nextSupported = getSupportedThinkingLevels(nextPrimary)
+                        const nextThink =
+                          cfg.thinking_level && nextSupported.includes(cfg.thinking_level)
+                            ? cfg.thinking_level
+                            : 'auto'
                         setTaskModels((prev) => ({
                           ...prev,
                           [meta.key]: {
                             ...cfg,
                             primary: nextPrimary,
+                            thinking_level: nextThink,
                             fallbacks: cfg.fallbacks.filter(
                               (m) => m !== nextPrimary,
                             ),
                           },
                         }))
-                      }
+                      }}
                       placeholder="Chọn hoặc gõ mã model..."
                       inputClassName="px-2.5 py-1.5 text-xs"
                     />
                   </div>
 
-                  <div className="lg:col-span-4">
+                  <div className="lg:col-span-2">
+                    <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1 flex items-center gap-1">
+                      <Brain className="w-3 h-3 text-violet-500" />
+                      Mức suy nghĩ
+                    </label>
+                    <select
+                      aria-label={`Mức suy nghĩ cho ${meta.key}`}
+                      value={currentThink}
+                      disabled={supportedThink.length <= 1}
+                      onChange={(e) =>
+                        setTaskModels((prev) => ({
+                          ...prev,
+                          [meta.key]: {
+                            ...cfg,
+                            thinking_level: e.target.value as ThinkingLevel,
+                          },
+                        }))
+                      }
+                      className="w-full !min-h-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs text-slate-800 dark:text-zinc-100 disabled:opacity-55"
+                    >
+                      {supportedThink.map((lvl) => (
+                        <option key={lvl} value={lvl}>
+                          {THINKING_LEVEL_META[lvl].label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="lg:col-span-2">
                     <label className="block text-[10px] font-semibold uppercase text-slate-400 mb-1">
-                      Model dự phòng (chọn hoặc phân tách dấu phẩy)
+                      Model dự phòng
                     </label>
                     <ModelCombobox
                       mode="multi"
@@ -1695,7 +2299,7 @@ export function SettingsPage({
                           },
                         }))
                       }
-                      placeholder="Chọn hoặc nhập các mã model dự phòng..."
+                      placeholder="Model dự phòng..."
                       inputClassName="px-2.5 py-1.5 text-xs"
                     />
                   </div>
@@ -1705,6 +2309,11 @@ export function SettingsPage({
           </div>
         </div>
         </div>
+      )}
+
+      {/* TAB 2: ĐIỆN THOẠI (LAN) */}
+      {activeTab === 'lan' && (
+        <LanSettingsPanel onNotify={notify} onError={setErrorMsg} />
       )}
 
       {/* TAB 5: SENSITIVE MASKS */}
@@ -1721,145 +2330,6 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* TAB 3: QUOTA REAL-TIME */}
-      {activeTab === 'quota' && (
-        <div className="space-y-4">
-          {/* Summary cards */}
-          <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-            {[
-              { label: 'Lượt gọi hoạt động', value: quotaSummary.active, tone: 'text-slate-900 dark:text-zinc-100' },
-              { label: 'Sẵn sàng', value: quotaSummary.ready, tone: 'text-emerald-600 dark:text-emerald-400' },
-              { label: 'Đang tạm nghỉ', value: quotaSummary.cooldown, tone: 'text-amber-600 dark:text-amber-400' },
-              { label: 'Hết hạn ngày', value: quotaSummary.daily_exhausted, tone: 'text-rose-600 dark:text-rose-400' },
-              { label: 'Tạm khóa phiên', value: quotaSummary.session_disabled, tone: 'text-zinc-500 dark:text-zinc-400' },
-            ].map((card) => (
-              <div
-                key={card.label}
-                className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4"
-              >
-                <div className="text-xs text-slate-500 dark:text-zinc-400">
-                  {card.label}
-                </div>
-                <div className={`text-2xl font-bold mt-1 ${card.tone}`}>
-                  {card.value}
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
-            <div className="px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                  Bảng theo dõi hạn mức gọi API
-                </h3>
-                <label className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={autoRefresh}
-                    onChange={(e) => setAutoRefresh(e.target.checked)}
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  Tự làm mới mỗi 5s
-                </label>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleResetQuota()}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset tất cả
-                </button>
-              </div>
-            </div>
-
-            {quotaSlots.length === 0 ? (
-              <div className="p-10 text-center text-sm text-slate-500 dark:text-zinc-400">
-                Chưa có slot nào. Hãy thêm ít nhất 1 API Key ở tab "API Keys".
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left text-sm">
-                  <thead className="bg-slate-50 dark:bg-zinc-950/60 text-xs uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
-                    <tr>
-                      <th className="px-4 py-3 font-semibold">Slot</th>
-                      <th className="px-4 py-3 font-semibold">Trạng thái</th>
-                      <th className="px-4 py-3 font-semibold">RPM</th>
-                      <th className="px-4 py-3 font-semibold">RPD hôm nay</th>
-                      <th className="px-4 py-3 font-semibold">Ngày</th>
-                      <th className="px-4 py-3 font-semibold">Lỗi gần nhất</th>
-                      <th className="px-4 py-3 text-right font-semibold">
-                        Thao tác
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-                    {quotaSlots.map((slot) => {
-                      const badge = QUOTA_BADGE[slot.status]
-                      return (
-                        <tr
-                          key={slot.slot_id}
-                          className={
-                            slot.is_active_slot
-                              ? ''
-                              : 'opacity-55 bg-slate-50/50 dark:bg-zinc-950/30'
-                          }
-                        >
-                          <td className="px-4 py-3 font-mono text-xs">
-                            <div className="font-semibold text-slate-900 dark:text-zinc-100">
-                              {slot.key_name}
-                            </div>
-                            <div className="text-slate-500 dark:text-zinc-400">
-                              {slot.model_id}
-                            </div>
-                          </td>
-                          <td className="px-4 py-3">
-                            <span
-                              className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${badge.cls}`}
-                            >
-                              {badge.label}
-                              {slot.status === 'cooldown' &&
-                              slot.cooldown_remaining_sec > 0
-                                ? ` (${Math.ceil(slot.cooldown_remaining_sec)}s)`
-                                : ''}
-                            </span>
-                          </td>
-                          <td className="px-4 py-3 text-xs font-mono">
-                            {slot.rpm_used} / {slot.rpm_limit}
-                          </td>
-                          <td className="px-4 py-3 text-xs font-mono">
-                            {slot.requests_today} / {slot.rpd_limit}
-                          </td>
-                          <td className="px-4 py-3 text-xs text-slate-500 dark:text-zinc-400">
-                            {slot.quota_date}
-                          </td>
-                          <td className="px-4 py-3 text-xs text-rose-600 dark:text-rose-400 max-w-xs truncate">
-                            {slot.last_error || '—'}
-                          </td>
-                          <td className="px-4 py-3 text-right">
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handleResetQuota(slot.slot_id)
-                              }
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" /> Reset
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {/* TAB 4: PROMPT PRESETS */}
       {activeTab === 'presets' && (
         <div className="space-y-4">
@@ -1869,9 +2339,7 @@ export function SettingsPage({
                 Danh sách Prompt mẫu ({presets.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Nạp sẵn 6 Prompt mẫu (Sát nguyên tác, Cân bằng chuẩn mực, Văn
-                chương giàu cảm xúc, Light Novel Nhật hiện đại, Tiên hiệp /
-                Huyền huyễn Trung, Hunter / Hệ thống Hàn).
+                Nạp sẵn 8 Prompt mẫu cho tiếng Nhật, Trung, Hàn và nhiều sắc thái văn phong với rào chắn tiếng Việt chuẩn.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1880,7 +2348,7 @@ export function SettingsPage({
                 onClick={() => void handleRestoreDefaults()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục 6 mẫu mặc định
+                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục 8 mẫu mặc định
               </button>
               <button
                 type="button"

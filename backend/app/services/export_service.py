@@ -17,7 +17,9 @@ from docx.oxml.ns import qn
 from docx.shared import Cm, Pt
 from ebooklib import epub
 
+from app.core.ai_router import ai_router
 from app.core.database import db_session
+from app.core.event_bus import event_bus
 from app.core.gemini_pool import GeminiPool, gemini_pool
 from app.services.continuity_service import build_relevant_context
 from app.services.epub_service import get_volume_media_dir
@@ -774,21 +776,42 @@ def get_chapter_proofread_data(
     }
 
 
+class TranslationConflictError(Exception):
+    """Raised when optimistic concurrency check detects a newer chapter revision on the server."""
+
+    def __init__(self, server_updated_at: str, server_text: str) -> None:
+        super().__init__(
+            "Chương này vừa được chỉnh sửa từ thiết bị khác. Hãy tải bản mới nhất hoặc chọn ghi đè."
+        )
+        self.server_updated_at = server_updated_at
+        self.server_text = server_text
+
+
 def save_chapter_translation(
     chapter_id: int,
     translated_text: str,
     *,
+    expected_updated_at: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Persist edited translated_text (auto-save) and recalculate char_ratio."""
+    """Persist edited translated_text (auto-save) with optional optimistic concurrency check and SSE broadcast."""
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT id, raw_text, masked_raw_text, status FROM chapters WHERE id = ?",
+            "SELECT id, volume_id, raw_text, masked_raw_text, translated_text, status, updated_at FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
         if row is None:
             raise LookupError("Không tìm thấy chương.")
 
+        current_updated = str(row["updated_at"] or "")
+        if expected_updated_at and expected_updated_at.strip() and current_updated:
+            if expected_updated_at.strip() != current_updated:
+                raise TranslationConflictError(
+                    server_updated_at=current_updated,
+                    server_text=str(row["translated_text"] or ""),
+                )
+
+        volume_id = int(row["volume_id"])
         src_ref = str(row["masked_raw_text"] or row["raw_text"] or "")
         ratio = round(len(translated_text.strip()) / max(1, len(src_ref.strip())), 4)
         new_status = str(row["status"])
@@ -801,7 +824,7 @@ def save_chapter_translation(
             SET translated_text = ?,
                 char_ratio = ?,
                 status = ?,
-                updated_at = CURRENT_TIMESTAMP
+                updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
             WHERE id = ?
             """,
             (translated_text, ratio, new_status, chapter_id),
@@ -810,6 +833,15 @@ def save_chapter_translation(
             "SELECT id, status, char_ratio, updated_at FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
+
+    event_bus.publish(
+        "chapter_saved",
+        {
+            "chapter_id": int(updated["id"]),
+            "volume_id": volume_id,
+            "updated_at": str(updated["updated_at"]),
+        },
+    )
 
     return {
         "chapter_id": int(updated["id"]),
@@ -828,15 +860,14 @@ def retranslate_selection(
     instruction: str = "",
     temperature: float = 0.5,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Retranslate or refine a highlighted text snippet using Gemini Pool + chapter context."""
+    """Retranslate or refine a highlighted text snippet using Gemini Pool / AIRouter + chapter context."""
     snippet = (selected_text or "").strip()
     if not snippet:
         raise ValueError("Đoạn văn bản bôi đen không được để trống.")
-
-    active_pool = pool or gemini_pool
 
     with db_session(db_path) as conn:
         row = conn.execute(
@@ -896,13 +927,25 @@ def retranslate_selection(
     if (row["system_prompt"] or "").strip():
         system_inst += f"\n\nPhong cách riêng của bộ truyện:\n{row['system_prompt']}"
 
-    resp = active_pool.generate_content(
-        prompt,
-        system_instruction=system_inst,
-        temperature=temperature,
-        task_type="proofread_retranslate",
-        models=[model_override] if model_override and model_override.strip() else None,
-    )
+    if pool is not None:
+        resp = pool.generate_content(
+            prompt,
+            system_instruction=system_inst,
+            temperature=temperature,
+            task_type="proofread_retranslate",
+            models=[model_override] if model_override and model_override.strip() else None,
+            thinking_level=thinking_level,
+        )
+    else:
+        resp = ai_router.generate_content(
+            prompt,
+            system_instruction=system_inst,
+            temperature=temperature,
+            task_type="proofread_retranslate",
+            models=[model_override] if model_override and model_override.strip() else None,
+            thinking_level=thinking_level,
+            db_path=db_path,
+        )
     cleaned_out = (resp.text or "").strip()
     if cleaned_out.startswith("<<<") and cleaned_out.endswith(">>>"):
         cleaned_out = cleaned_out[3:-3].strip()

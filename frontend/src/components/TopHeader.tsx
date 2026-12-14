@@ -168,7 +168,7 @@ export function TopHeader({
           </span>
         )}
 
-        {/* Tìm trong truyện (VS Code-style Search Sidebar toggle) */}
+        {/* Tìm trong truyện (VS Code-style Search Sidebar toggle — desktop/tablet; mobile uses Bottom Nav More sheet) */}
         <button
           type="button"
           onMouseDown={(e) => e.preventDefault()}
@@ -176,23 +176,23 @@ export function TopHeader({
           disabled={!hasActiveVolume && !globalSearchOpen}
           aria-pressed={globalSearchOpen}
           title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
-          className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+          className={`hidden md:inline-flex !min-h-0 items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
             globalSearchOpen
               ? 'bg-indigo-600 text-white shadow-xs font-semibold'
               : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
           }`}
         >
           <Search className="w-4 h-4 shrink-0" />
-          <span className="hidden md:inline">Tìm trong truyện</span>
+          <span className="hidden xl:inline">Tìm trong truyện</span>
         </button>
 
-        {/* Nhật ký AI (Right Overlay Side Drawer toggle) */}
+        {/* Nhật ký AI (Right Overlay Side Drawer toggle — desktop/tablet; mobile uses Bottom Nav More sheet) */}
         <button
           type="button"
           onClick={onToggleAiLog}
           aria-pressed={aiLogOpen}
           title="Mở ngăn Nhật ký AI theo thời gian thực"
-          className={`relative !min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+          className={`hidden md:inline-flex relative !min-h-0 items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
             aiLogOpen
               ? 'bg-indigo-600 text-white shadow-xs font-semibold'
               : runningJobs.length > 0
@@ -205,7 +205,7 @@ export function TopHeader({
           ) : (
             <Terminal className="w-4 h-4 shrink-0" />
           )}
-          <span className="hidden md:inline">Nhật ký AI</span>
+          <span className="hidden xl:inline">Nhật ký AI</span>
           {runningJobs.length > 0 && (
             <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold leading-none">
               {runningJobs.length}
@@ -233,7 +233,7 @@ export function TopHeader({
           onClick={onOpenHelp}
           title="Hướng dẫn nhanh theo màn hình hiện tại"
           aria-label="Hướng dẫn nhanh"
-          className="!min-h-0 inline-flex items-center justify-center w-8 h-8 rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors shrink-0 cursor-pointer"
+          className="hidden sm:inline-flex !min-h-0 items-center justify-center w-8 h-8 rounded-full text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 hover:text-indigo-600 dark:hover:text-indigo-400 transition-colors shrink-0 cursor-pointer"
         >
           <HelpCircle className="w-[18px] h-[18px]" />
         </button>

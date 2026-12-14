@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query, Response, status
 
 from app.core.database import db_session
+from app.core.event_bus import event_bus
 from app.core.gemini_pool import NoAvailableSlotsError
 from app.core.job_manager import DuplicateJobError, background_job_manager
 from app.models.schemas import (
@@ -160,13 +161,16 @@ def trigger_map_phase(
     title = f"Phân tích từng chương · {label}"
 
     def _worker(progress_cb):
-        return run_map_phase(
+        res = run_map_phase(
             volume_id,
             force_rerun=req.force_rerun,
             chapter_ids=req.chapter_ids,
             model_override=req.model_override,
+            thinking_level=req.thinking_level,
             progress_cb=progress_cb,
         )
+        event_bus.publish("continuity_updated", {"series_id": series_id, "volume_id": volume_id})
+        return res
 
     try:
         if background:
@@ -226,12 +230,15 @@ def trigger_reduce_phase(
     title = f"Tổng hợp nhân vật & xưng hô · {label}"
 
     def _worker(progress_cb):
-        return run_reduce_and_merge(
+        res = run_reduce_and_merge(
             volume_id,
             skip_ai_summary=req.skip_ai_summary,
             model_override=req.model_override,
+            thinking_level=req.thinking_level,
             progress_cb=progress_cb,
         )
+        event_bus.publish("continuity_updated", {"series_id": series_id, "volume_id": volume_id})
+        return res
 
     try:
         if background:

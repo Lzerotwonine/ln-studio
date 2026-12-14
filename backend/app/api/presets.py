@@ -13,13 +13,17 @@ from app.core.database import (
     seed_default_presets,
     split_legacy_prompt_to_parts,
 )
+from app.core.gemini_pool import NoAvailableSlotsError
 from app.models.schemas import (
     PresetSourceLang,
     PromptPresetCreate,
     PromptPresetResponse,
     PromptPresetUpdate,
+    PromptSuggestRequest,
+    PromptSuggestResponse,
     TranslationMode,
 )
+from app.services.translator_service import suggest_prompt_from_sample
 
 router = APIRouter(prefix="/api/presets", tags=["prompt presets"])
 
@@ -224,3 +228,27 @@ def restore_default_presets() -> dict[str, Any]:
         "inserted": inserted,
         "presets": [_row_to_preset(row).model_dump() for row in rows],
     }
+
+
+@router.post("/suggest", response_model=PromptSuggestResponse)
+def suggest_prompt_preset(payload: PromptSuggestRequest) -> PromptSuggestResponse:
+    """Analyze 1–2 early chapter snippets (or pasted text) and return Role/Task/Style prompt suggestions."""
+    try:
+        res = suggest_prompt_from_sample(
+            volume_id=payload.volume_id,
+            sample_text=payload.sample_text,
+            source_lang=payload.source_lang,
+            genre_hint=payload.genre_hint,
+            model_override=payload.model_override,
+            thinking_level=payload.thinking_level,
+            provider_override=payload.provider_override,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except NoAvailableSlotsError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Không thể gợi ý Prompt từ AI: {exc}")
+    return PromptSuggestResponse(**res)

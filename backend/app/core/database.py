@@ -43,6 +43,77 @@ RETIRED_MODEL_MIGRATION_MAP: dict[str, str] = {
     "gemini-3.1-pro-preview": "gemini-3.8-flash",
 }
 
+VALID_THINKING_LEVELS: tuple[str, ...] = (
+    "auto",
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+)
+
+VALID_AI_PROVIDERS: tuple[str, ...] = ("auto", "gemini_api", "agy_cli")
+
+# Per-model supported thinking levels and recommended default (empty list => only 'auto', never send ThinkingConfig)
+MODEL_THINKING_SUPPORT: dict[str, dict[str, Any]] = {
+    "gemini-4-hydrogen": {
+        "levels": ["low", "medium", "high", "xhigh"],
+        "default": "high",
+    },
+    "gemini-3.8-flash": {
+        "levels": ["low", "medium", "high"],
+        "default": "medium",
+    },
+    "gemini-3.6-flash": {
+        "levels": ["minimal", "low", "medium", "high"],
+        "default": "medium",
+    },
+}
+
+
+def resolve_thinking_level_for_model(
+    model_id: str,
+    requested: str | None = None,
+) -> str | None:
+    """Resolve effective SDK thinking_level string for `model_id`, or None if it should not be sent.
+
+    Returns uppercase SDK level ('MINIMAL'|'LOW'|'MEDIUM'|'HIGH'|'XHIGH') only when supported
+    by `model_id` and not 'auto'; otherwise returns None to avoid HTTP 400 on unsupported models.
+    """
+    spec = MODEL_THINKING_SUPPORT.get((model_id or "").strip().lower())
+    if not spec:
+        return None
+    req = (requested or "auto").strip().lower()
+    if req == "auto":
+        return None
+    allowed = spec.get("levels") or []
+    if req in allowed:
+        return req.upper()
+    return None
+
+
+DEFAULT_AI_SOURCES_CONFIG: dict[str, Any] = {
+    "default_provider": "gemini_api",  # gemini_api | agy_cli
+    "gemini_max_output_tokens": 65536,
+    "agy_path": "",
+    "agy_reasoning": "auto",  # auto | low | medium | high
+    "agy_timeout_sec": 600,
+    "agy_retries": 2,
+    "web_ai_url": "https://gemini.google.com/app",
+    "web_file_threshold_chars": 18000,
+    "web_file_attach_instruction": (
+        "Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, "
+        "sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===."
+    ),
+}
+
+DEFAULT_LAN_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "pin": "",
+    "session_secret": "",
+    "port": 8000,
+}
+
 TASK_MODEL_KEYS: tuple[str, ...] = (
     "glossary_translate",
     "continuity_map",
@@ -56,26 +127,38 @@ DEFAULT_TASK_MODELS: dict[str, dict[str, Any]] = {
     "glossary_translate": {
         "primary": "gemini-3.5-flash-lite",
         "fallbacks": ["gemini-3.1-flash-lite", "gemini-3-flash", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "continuity_map": {
         "primary": "gemini-3.5-flash-lite",
         "fallbacks": ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "continuity_reduce": {
         "primary": "gemini-3.6-flash",
         "fallbacks": ["gemini-3.8-flash", "gemini-flash-latest"],
+        "thinking_level": "medium",
+        "provider": "auto",
     },
     "translate_main": {
         "primary": "gemini-3.8-flash",
         "fallbacks": ["gemini-3.6-flash", "gemini-4-hydrogen", "gemini-flash-latest"],
+        "thinking_level": "medium",
+        "provider": "auto",
     },
     "sensitive_scan": {
         "primary": "gemini-3.1-flash-lite",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "proofread_retranslate": {
         "primary": "gemini-3.8-flash",
         "fallbacks": ["gemini-3.6-flash", "gemini-flash-latest"],
+        "thinking_level": "medium",
+        "provider": "auto",
     },
 }
 
@@ -83,26 +166,38 @@ ECONOMY_TASK_MODELS: dict[str, dict[str, Any]] = {
     "translate_main": {
         "primary": "gemini-3.6-flash",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+        "thinking_level": "low",
+        "provider": "auto",
     },
     "glossary_translate": {
         "primary": "gemini-3.1-flash-lite",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "continuity_map": {
         "primary": "gemini-3.1-flash-lite",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "continuity_reduce": {
         "primary": "gemini-3.5-flash-lite",
         "fallbacks": ["gemini-3.6-flash", "gemini-flash-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "sensitive_scan": {
         "primary": "gemini-3.1-flash-lite",
         "fallbacks": ["gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "proofread_retranslate": {
         "primary": "gemini-3.6-flash",
         "fallbacks": ["gemini-3-flash", "gemini-flash-latest"],
+        "thinking_level": "low",
+        "provider": "auto",
     },
 }
 
@@ -110,26 +205,38 @@ QUALITY_TASK_MODELS: dict[str, dict[str, Any]] = {
     "translate_main": {
         "primary": "gemini-4-hydrogen",
         "fallbacks": ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-flash-latest"],
+        "thinking_level": "high",
+        "provider": "auto",
     },
     "glossary_translate": {
         "primary": "gemini-3.6-flash",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+        "thinking_level": "low",
+        "provider": "auto",
     },
     "continuity_map": {
         "primary": "gemini-3.6-flash",
         "fallbacks": ["gemini-3.5-flash-lite", "gemini-flash-latest"],
+        "thinking_level": "low",
+        "provider": "auto",
     },
     "continuity_reduce": {
         "primary": "gemini-3.8-flash",
         "fallbacks": ["gemini-4-hydrogen", "gemini-3.6-flash"],
+        "thinking_level": "high",
+        "provider": "auto",
     },
     "sensitive_scan": {
         "primary": "gemini-3.5-flash-lite",
         "fallbacks": ["gemini-3.1-flash-lite", "gemini-flash-lite-latest"],
+        "thinking_level": "auto",
+        "provider": "auto",
     },
     "proofread_retranslate": {
         "primary": "gemini-4-hydrogen",
         "fallbacks": ["gemini-3.8-flash", "gemini-flash-latest"],
+        "thinking_level": "high",
+        "provider": "auto",
     },
 }
 
@@ -142,6 +249,8 @@ def build_default_task_model_profiles(
         k: {
             "primary": str((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("primary") or DEFAULT_TASK_MODELS[k]["primary"]),
             "fallbacks": list((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("fallbacks") or DEFAULT_TASK_MODELS[k]["fallbacks"]),
+            "thinking_level": str((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("thinking_level") or DEFAULT_TASK_MODELS[k].get("thinking_level", "auto")),
+            "provider": str((custom_tasks or {}).get(k, DEFAULT_TASK_MODELS[k]).get("provider") or DEFAULT_TASK_MODELS[k].get("provider", "auto")),
         }
         for k in TASK_MODEL_KEYS
     }
@@ -158,14 +267,30 @@ def build_default_task_model_profiles(
             "name": "Tiết kiệm hạn mức",
             "is_builtin": True,
             "is_protected": True,
-            "tasks": {k: {"primary": v["primary"], "fallbacks": list(v["fallbacks"])} for k, v in ECONOMY_TASK_MODELS.items()},
+            "tasks": {
+                k: {
+                    "primary": v["primary"],
+                    "fallbacks": list(v["fallbacks"]),
+                    "thinking_level": v.get("thinking_level", "auto"),
+                    "provider": v.get("provider", "auto"),
+                }
+                for k, v in ECONOMY_TASK_MODELS.items()
+            },
         },
         {
             "id": "quality",
             "name": "Chất lượng tối đa",
             "is_builtin": True,
             "is_protected": True,
-            "tasks": {k: {"primary": v["primary"], "fallbacks": list(v["fallbacks"])} for k, v in QUALITY_TASK_MODELS.items()},
+            "tasks": {
+                k: {
+                    "primary": v["primary"],
+                    "fallbacks": list(v["fallbacks"]),
+                    "thinking_level": v.get("thinking_level", "auto"),
+                    "provider": v.get("provider", "auto"),
+                }
+                for k, v in QUALITY_TASK_MODELS.items()
+            },
         },
     ]
 
@@ -255,7 +380,110 @@ def _preset_entry(
     }
 
 
+_VIETNAMESE_GUARDRAIL = (
+    "- Giữ tiếng Việt chuẩn mực: cấm tự chế thành ngữ lạ hoặc lệch âm tiết; tránh lối dịch máy “một cách + tính từ” và hạn chế lạm dụng thể bị động.\n"
+    "- Dùng dấu ngoặc kép cong “...” thống nhất cho lời thoại trực tiếp."
+)
+
+# Legacy signatures of untouched built-in presets (used by safe upgrade migration so user edits are NEVER overwritten)
+_LEGACY_UNMODIFIED_PRESET_SIGNATURES: dict[str, set[tuple[str, str, str]]] = {
+    "LN-VN Nhật chuẩn": {
+        (
+            "Bạn là biên dịch viên Light Novel tiếng Nhật chuyên nghiệp sang tiếng Việt chuẩn xuất bản.",
+            "- Dịch đầy đủ 1:1 nguyên văn từng câu, tuyệt đối không tóm tắt hay bỏ sót ý.\n- Tuân thủ tuyệt đối bảng thuật ngữ, danh sách nhân vật và ma trận xưng hô hai chiều đã chốt.\n- Giữ nguyên tên riêng theo quy ước đã duyệt; không tự ý đổi cách gọi giữa chừng.",
+            "- Giữ nhịp văn mượt mà, giàu sắc thái nội tâm và dấu câu chuẩn tiểu thuyết Nhật.\n- Lời thoại tự nhiên đúng tính cách nhân vật và độ thân mật, phân biệt rõ lời thoại với suy nghĩ.",
+        ),
+    },
+    "Nhật Tự Do (Freeform)": {
+        (
+            "Bạn là dịch giả Light Novel và Web Novel tiếng Nhật giàu cảm xúc, dịch mượt mà tự nhiên như người Việt viết.",
+            "- Truyền tải trọn vẹn tình tiết, sắc thái cảm xúc, chơi chữ và từ tượng thanh/tượng hình của bản gốc.\n- Tuân thủ các thuật ngữ đã chốt và mạch câu nối tiếp từ chương trước.",
+            "- Ưu tiên văn phong sống động, uyển chuyển, thoát khỏi cấu trúc ngữ pháp dịch thô.\n- Chọn đại từ xưng hô linh hoạt theo cảm xúc, vai vế và hoàn cảnh hội thoại.",
+        ),
+    },
+    "Sát nguyên tác": {
+        (
+            "Bạn là biên dịch viên văn học đề cao tính trung thực học thuật và độ chính xác từng lớp nghĩa của bản gốc.",
+            "- Chuyển ngữ đầy đủ 1:1 toàn bộ câu chữ, mệnh đề và chi tiết nhỏ trong nguyên tác; không gộp ý, không thêm chi tiết suy diễn.\n- Giữ đúng thứ tự trình bày thông tin, phép lặp nhấn mạnh và mức độ mơ hồ có chủ ý của tác giả.\n- Bám sát bảng thuật ngữ, hồ sơ nhân vật và các cặp xưng hô đã khóa trong ngữ cảnh.",
+            "- Câu văn tiếng Việt sáng rõ, mạch lạc, không dịch word-by-word cứng nhắc nhưng hạn chế tối đa phóng tác.\n- Giữ nguyên sắc thái trang trọng, lạnh lùng hay hài hước vốn có của từng phân đoạn.",
+        ),
+    },
+    "Cân bằng chuẩn mực": {
+        (
+            "Bạn là dịch giả tiểu thuyết chuyên nghiệp, cân bằng hài hòa giữa độ trung thực nguyên tác và độ mượt mà của tiếng Việt chuẩn xuất bản.",
+            "- Dịch trọn vẹn mọi tình tiết, cảm xúc và ngụ ý của bản gốc mà không cắt bỏ hay tóm lược.\n- Chuyển đổi tự nhiên cấu trúc ngữ pháp ngoại ngữ sang câu tiếng Việt gọn gàng, dễ theo dõi.\n- Tuân thủ tuyệt đối bảng thuật ngữ và ma trận xưng hô đã khóa xuyên suốt tập truyện.",
+            "- Văn phong chuẩn mực, trôi chảy, giàu nhịp điệu khi đọc liền mạch nhiều chương.\n- Lời thoại phản ánh đúng tính cách, tuổi tác và khoảng cách tâm lý giữa các nhân vật.",
+        ),
+    },
+    "Văn chương giàu cảm xúc": {
+        (
+            "Bạn là dịch giả văn học giàu mỹ cảm ngôn từ, chuyên chuyển ngữ tiểu thuyết theo phong cách giàu hình ảnh và chiều sâu nội tâm.",
+            "- Chuyển tải trọn vẹn nội dung, bầu không khí và ẩn ý tinh tế của nguyên tác mà không làm sai lệch sự kiện.\n- Biến hóa linh hoạt từ tượng thanh, từ tượng hình, thành ngữ và chơi chữ sang cách diễn đạt tiếng Việt đắt giá.\n- Giữ chặt tên riêng, thuật ngữ và đại từ xưng hô nền đã khóa trong bộ nhớ tập.",
+            "- Câu văn uyển chuyển, chọn lọc động từ và tính từ gợi hình, có độ lắng ở các đoạn độc thoại nội tâm.\n- Tạo nhịp kéo-buông rõ rệt giữa cảnh trữ tình sâu lắng và cao trào đối đầu.",
+        ),
+    },
+    "Light Novel Nhật hiện đại": {
+        (
+            "Bạn là biên dịch viên Light Novel và Web Novel tiếng Nhật chuyên nghiệp sang tiếng Việt hiện đại.",
+            "- Dịch đầy đủ nguyên văn, truyền tải chính xác sắc thái kính ngữ, cách gọi tên, độc thoại hài hước và dòng suy nghĩ của nhân vật.\n- Phân tách rõ lời thoại trực tiếp với độc thoại nội tâm, giữ nguyên nhịp xuống dòng đặc trưng của Light Novel.\n- Tuân thủ tuyệt đối bảng thuật ngữ, nhân vật và các cặp xưng hô đã khóa.",
+            "- Văn phong trẻ trung, sống động, gần gũi với độc giả tiểu thuyết Nhật tại Việt Nam.\n- Xử lý tự nhiên các thán từ, câu bỏ lửng và từ láy tiếng Nhật mà không gây sượng.",
+        ),
+    },
+    "Tiên hiệp / Huyền huyễn Trung": {
+        (
+            "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong.",
+            "- Dịch trọn vẹn từng câu chữ, giữ chuẩn tên cảnh giới tu luyện, công pháp, pháp bảo, đan dược, tông môn và chiêu thức.\n- Giữ nhất quán xưng hô cổ trang (tại hạ, đạo hữu, tiền bối, vãn bối, bản tọa, sư tôn...) theo hồ sơ quan hệ đã chốt.\n- Bảo toàn các câu thơ, khẩu quyết và thành ngữ cổ điển với chú giải ngữ nghĩa tự nhiên trong câu.",
+            "- Sử dụng Hán-Việt chọn lọc, hào sảng ở các phân đoạn đại chiến, độ kiếp, ngộ đạo và tuyên ngôn khí thế.\n- Giữ hội thoại thường ngày gọn sáng, tránh lạm dụng Hán-Việt sống sượng hay khó hiểu.",
+        ),
+    },
+    "Hunter / Hệ thống Hàn": {
+        (
+            "Bạn là dịch giả Web Novel Hàn Quốc thể loại Hunter / Hầm ngục / Hệ thống sang tiếng Việt hiện đại.",
+            "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm và thứ hạng (Rank S/A/B/C/D/E).\n- Chuyển ngữ tự nhiên kính ngữ Hàn Quốc sang cách xưng hô tiếng Việt hợp bối cảnh đô thị và đồng đội.\n- Giữ nguyên cấu trúc khung thông báo Hệ thống [ ... ], chỉ số và tên kỹ năng theo bảng thuật ngữ.",
+            "- Nhịp câu dứt khoát, tốc độ nhanh, đẩy cao kịch tính trong các pha giao chiến và mở cổng hầm ngục.\n- Lời thoại gọn gàng, hiện đại, tránh kéo dài lê thê hay cổ trang hóa không phù hợp.",
+        ),
+    },
+}
+
 DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
+    # 2 mẫu chuyên biệt cho chế độ LN-VN chuẩn và Tự do tiếng Nhật
+    _preset_entry(
+        name="LN-VN Nhật chuẩn",
+        source_lang="ja",
+        mode="ln_vn",
+        description="Dành riêng cho chế độ Chuẩn xuất bản (ưu tiên bộ quy tắc master_prompt_vn.xml) với văn phong Light Novel chuẩn mực.",
+        role_prompt=(
+            "Bạn là biên dịch viên Light Novel tiếng Nhật chuyên nghiệp sang tiếng Việt chuẩn xuất bản."
+        ),
+        task_prompt=(
+            "- Dịch đầy đủ 1:1 nguyên văn từng câu, tuyệt đối không tóm tắt hay bỏ sót ý.\n"
+            "- Tuân thủ tuyệt đối bảng thuật ngữ, danh sách nhân vật và ma trận xưng hô hai chiều đã chốt.\n"
+            "- Giữ nguyên tên riêng theo quy ước đã duyệt; không tự ý đổi cách gọi giữa chừng."
+        ),
+        style_prompt=(
+            "- Giữ nhịp văn mượt mà, giàu sắc thái nội tâm, lược chủ ngữ tự nhiên khi văn cảnh đã rõ.\n"
+            "- Lời thoại đúng tính cách nhân vật và độ thân mật, phân biệt rõ lời thoại với suy nghĩ.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
+        ),
+    ),
+    _preset_entry(
+        name="Nhật Tự Do (Freeform)",
+        source_lang="ja",
+        mode="freeform",
+        description="Dịch linh hoạt, giàu cảm xúc cho Light Novel / Web Novel Nhật ở chế độ Dịch tự do gọn nhẹ.",
+        role_prompt=(
+            "Bạn là dịch giả Light Novel và Web Novel tiếng Nhật giàu cảm xúc, diễn đạt tự nhiên như văn xuôi tiếng Việt hiện đại."
+        ),
+        task_prompt=(
+            "- Truyền tải trọn vẹn tình tiết, sắc thái cảm xúc, chơi chữ và từ tượng thanh/tượng hình của bản gốc.\n"
+            "- Tuân thủ các thuật ngữ đã chốt và giữ liền mạch với đoạn cuối chương trước."
+        ),
+        style_prompt=(
+            "- Ưu tiên văn phong sống động, uyển chuyển, lược chủ ngữ hợp lý để thoát khỏi cấu trúc dịch thô.\n"
+            "- Chọn đại từ xưng hô linh hoạt theo cảm xúc, vai vế và hoàn cảnh hội thoại.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
+        ),
+    ),
     # 3 mẫu theo triết lý dịch (dùng được cho mọi ngôn ngữ)
     _preset_entry(
         name="Sát nguyên tác",
@@ -272,7 +500,8 @@ DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
         ),
         style_prompt=(
             "- Câu văn tiếng Việt sáng rõ, mạch lạc, không dịch word-by-word cứng nhắc nhưng hạn chế tối đa phóng tác.\n"
-            "- Giữ nguyên sắc thái trang trọng, lạnh lùng hay hài hước vốn có của từng phân đoạn."
+            "- Giữ nguyên sắc thái trang trọng, lạnh lùng hay hài hước vốn có của từng phân đoạn.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
     _preset_entry(
@@ -290,25 +519,27 @@ DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
         ),
         style_prompt=(
             "- Văn phong chuẩn mực, trôi chảy, giàu nhịp điệu khi đọc liền mạch nhiều chương.\n"
-            "- Lời thoại phản ánh đúng tính cách, tuổi tác và khoảng cách tâm lý giữa các nhân vật."
+            "- Lời thoại phản ánh đúng tính cách, tuổi tác và khoảng cách tâm lý giữa các nhân vật.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
     _preset_entry(
         name="Văn chương giàu cảm xúc",
         source_lang="any",
         mode="hybrid",
-        description="Trau chuốt nhịp điệu, hình ảnh và chiều sâu cảm xúc nhưng vẫn giữ trọn hồn câu chữ.",
+        description="Trau chuốt nhịp điệu, hình ảnh và chiều sâu cảm xúc nhưng tuyệt đối không thêm ý hay chế từ.",
         role_prompt=(
-            "Bạn là dịch giả văn học giàu mỹ cảm ngôn từ, chuyên chuyển ngữ tiểu thuyết theo phong cách giàu hình ảnh và chiều sâu nội tâm."
+            "Bạn là dịch giả văn học giàu mỹ cảm ngôn từ, chuyên chuyển ngữ tiểu thuyết giàu hình ảnh và chiều sâu nội tâm."
         ),
         task_prompt=(
-            "- Chuyển tải trọn vẹn nội dung, bầu không khí và ẩn ý tinh tế của nguyên tác mà không làm sai lệch sự kiện.\n"
-            "- Biến hóa linh hoạt từ tượng thanh, từ tượng hình, thành ngữ và chơi chữ sang cách diễn đạt tiếng Việt đắt giá.\n"
+            "- Chuyển tải trọn vẹn nội dung, bầu không khí và ẩn ý tinh tế của nguyên tác; trau chuốt câu chữ nhưng tuyệt đối không tự thêm ý, không phóng tác tình tiết hay chế từ.\n"
+            "- Chuyển hóa tự nhiên từ tượng thanh, từ tượng hình, thành ngữ và chơi chữ sang cách diễn đạt tiếng Việt tinh tế.\n"
             "- Giữ chặt tên riêng, thuật ngữ và đại từ xưng hô nền đã khóa trong bộ nhớ tập."
         ),
         style_prompt=(
             "- Câu văn uyển chuyển, chọn lọc động từ và tính từ gợi hình, có độ lắng ở các đoạn độc thoại nội tâm.\n"
-            "- Tạo nhịp kéo-buông rõ rệt giữa cảnh trữ tình sâu lắng và cao trào đối đầu."
+            "- Tạo nhịp kéo-buông rõ rệt giữa cảnh trữ tình sâu lắng và cao trào đối đầu.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
     # 3 mẫu chuyên theo thể loại / ngôn ngữ
@@ -316,7 +547,7 @@ DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
         name="Light Novel Nhật hiện đại",
         source_lang="ja",
         mode="hybrid",
-        description="Văn phong tiểu thuyết Nhật hiện đại giàu nội tâm, giữ trọn sắc thái kính ngữ và lời thoại tự nhiên.",
+        description="Văn phong Light Novel Nhật hiện đại giàu nội tâm, lược chủ ngữ tự nhiên và giữ trọn sắc thái kính ngữ.",
         role_prompt=(
             "Bạn là biên dịch viên Light Novel và Web Novel tiếng Nhật chuyên nghiệp sang tiếng Việt hiện đại."
         ),
@@ -326,44 +557,47 @@ DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
             "- Tuân thủ tuyệt đối bảng thuật ngữ, nhân vật và các cặp xưng hô đã khóa."
         ),
         style_prompt=(
-            "- Văn phong trẻ trung, sống động, gần gũi với độc giả tiểu thuyết Nhật tại Việt Nam.\n"
-            "- Xử lý tự nhiên các thán từ, câu bỏ lửng và từ láy tiếng Nhật mà không gây sượng."
+            "- Văn phong trẻ trung, sống động; lược chủ ngữ tự nhiên trong các câu kể liên tiếp thay vì lặp lại đại từ gượng gạo.\n"
+            "- Xử lý tự nhiên các thán từ, câu bỏ lửng và từ láy tiếng Nhật mà không gây sượng.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
     _preset_entry(
         name="Tiên hiệp / Huyền huyễn Trung",
         source_lang="zh",
         mode="hybrid",
-        description="Hán-Việt hào hùng chuẩn xác cho cảnh giới, công pháp và xưng hô cổ trang, tránh tối nghĩa.",
+        description="Hán-Việt hào hùng chuẩn xác cho cảnh giới và công pháp, xử lý tự nhiên thành ngữ 4 chữ, tuyệt đối tránh văn Convert.",
         role_prompt=(
-            "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong."
+            "Bạn là dịch giả tiểu thuyết Tiên hiệp / Huyền huyễn Trung Quốc sang tiếng Việt giàu khí chất cổ phong nhưng sáng nghĩa."
         ),
         task_prompt=(
             "- Dịch trọn vẹn từng câu chữ, giữ chuẩn tên cảnh giới tu luyện, công pháp, pháp bảo, đan dược, tông môn và chiêu thức.\n"
             "- Giữ nhất quán xưng hô cổ trang (tại hạ, đạo hữu, tiền bối, vãn bối, bản tọa, sư tôn...) theo hồ sơ quan hệ đã chốt.\n"
-            "- Bảo toàn các câu thơ, khẩu quyết và thành ngữ cổ điển với chú giải ngữ nghĩa tự nhiên trong câu."
+            "- Xử lý thành ngữ 4 chữ tiếng Trung sang thành ngữ tương đương hoặc diễn đạt tiếng Việt tự nhiên, tuyệt đối tránh lối văn Convert (đích, liễu, bất quá, cánh nhiên, nhất phiến...)."
         ),
         style_prompt=(
             "- Sử dụng Hán-Việt chọn lọc, hào sảng ở các phân đoạn đại chiến, độ kiếp, ngộ đạo và tuyên ngôn khí thế.\n"
-            "- Giữ hội thoại thường ngày gọn sáng, tránh lạm dụng Hán-Việt sống sượng hay khó hiểu."
+            "- Giữ hội thoại thường ngày gọn sáng, dễ hiểu, không lạm dụng Hán-Việt sống sượng.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
     _preset_entry(
         name="Hunter / Hệ thống Hàn",
         source_lang="ko",
         mode="hybrid",
-        description="Nhịp văn dứt khoát, kịch tính, trình bày gọn khung thông báo Hệ thống và cấp bậc hiện đại.",
+        description="Nhịp văn dứt khoát, kịch tính, giữ nguyên bố cục khung thông báo Hệ thống và thuật ngữ game tự nhiên.",
         role_prompt=(
             "Bạn là dịch giả Web Novel Hàn Quốc thể loại Hunter / Hầm ngục / Hệ thống sang tiếng Việt hiện đại."
         ),
         task_prompt=(
-            "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm và thứ hạng (Rank S/A/B/C/D/E).\n"
+            "- Dịch đầy đủ nguyên văn, giữ nhất quán tên bang hội, hầm ngục, kỹ năng, vật phẩm, chỉ số và thứ hạng (Rank S/A/B/C/D/E).\n"
             "- Chuyển ngữ tự nhiên kính ngữ Hàn Quốc sang cách xưng hô tiếng Việt hợp bối cảnh đô thị và đồng đội.\n"
-            "- Giữ nguyên cấu trúc khung thông báo Hệ thống [ ... ], chỉ số và tên kỹ năng theo bảng thuật ngữ."
+            "- Giữ nguyên bố cục khung thông báo Hệ thống [ ... ], xuống dòng bảng chỉ số và dùng thuật ngữ game tự nhiên, dễ đọc theo bảng thuật ngữ."
         ),
         style_prompt=(
             "- Nhịp câu dứt khoát, tốc độ nhanh, đẩy cao kịch tính trong các pha giao chiến và mở cổng hầm ngục.\n"
-            "- Lời thoại gọn gàng, hiện đại, tránh kéo dài lê thê hay cổ trang hóa không phù hợp."
+            "- Lời thoại gọn gàng, hiện đại, tránh kéo dài lê thê hay cổ trang hóa không phù hợp.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
 ]
@@ -408,7 +642,8 @@ def db_session(
 
 
 def seed_default_presets(conn: sqlite3.Connection) -> int:
-    """Insert built-in prompt presets (6 curated 3-part prompts with descriptions) if absent, and backfill fields."""
+    """Insert 8 built-in prompt presets if absent, and safely upgrade untouched legacy built-ins
+    without EVER overwriting user-customized presets."""
     inserted = 0
     for preset in DEFAULT_PROMPT_PRESETS:
         cur = conn.execute(
@@ -430,24 +665,48 @@ def seed_default_presets(conn: sqlite3.Connection) -> int:
             ),
         )
         inserted += cur.rowcount
-        # Backfill description & 3-part fields for matching built-in presets without overwriting customized ones
-        conn.execute(
-            """
-            UPDATE prompt_presets
-            SET description = CASE WHEN TRIM(COALESCE(description, '')) = '' THEN ? ELSE description END,
-                role_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE role_prompt END,
-                task_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE task_prompt END,
-                style_prompt = CASE WHEN TRIM(COALESCE(role_prompt, '')) = '' AND TRIM(COALESCE(task_prompt, '')) = '' AND TRIM(COALESCE(style_prompt, '')) = '' THEN ? ELSE style_prompt END
-            WHERE name = ?
-            """,
-            (
-                preset.get("description", ""),
-                preset.get("role_prompt", ""),
-                preset.get("task_prompt", ""),
-                preset.get("style_prompt", ""),
-                preset["name"],
-            ),
-        )
+
+        existing = conn.execute(
+            "SELECT id, description, role_prompt, task_prompt, style_prompt FROM prompt_presets WHERE name = ?",
+            (preset["name"],),
+        ).fetchone()
+        if existing is None:
+            continue
+
+        cur_desc = str(existing["description"] or "").strip()
+        cur_role = str(existing["role_prompt"] or "").strip()
+        cur_task = str(existing["task_prompt"] or "").strip()
+        cur_style = str(existing["style_prompt"] or "").strip()
+
+        is_empty_parts = not (cur_role or cur_task or cur_style)
+        legacy_sigs = _LEGACY_UNMODIFIED_PRESET_SIGNATURES.get(preset["name"], set())
+        is_untouched_legacy = (cur_role, cur_task, cur_style) in legacy_sigs
+
+        if is_empty_parts or is_untouched_legacy:
+            conn.execute(
+                """
+                UPDATE prompt_presets
+                SET description = ?,
+                    content = ?,
+                    role_prompt = ?,
+                    task_prompt = ?,
+                    style_prompt = ?
+                WHERE id = ?
+                """,
+                (
+                    preset.get("description", ""),
+                    preset["content"],
+                    preset.get("role_prompt", ""),
+                    preset.get("task_prompt", ""),
+                    preset.get("style_prompt", ""),
+                    int(existing["id"]),
+                ),
+            )
+        elif not cur_desc and preset.get("description"):
+            conn.execute(
+                "UPDATE prompt_presets SET description = ? WHERE id = ?",
+                (preset["description"], int(existing["id"])),
+            )
     return inserted
 
 

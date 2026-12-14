@@ -6,26 +6,49 @@ import sqlite3
 import time
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, status
+from fastapi import APIRouter, HTTPException, Request, Response, status
 from google import genai
 from google.genai import types
 
+from app.core.agy_provider import probe_agy_status
+from app.core.ai_router import load_ai_sources_config
 from app.core.database import (
+    DEFAULT_AI_SOURCES_CONFIG,
     DEFAULT_MODEL_LIMITS,
     DEFAULT_MODELS,
     DEFAULT_TASK_MODELS,
     TASK_MODEL_KEYS,
+    VALID_AI_PROVIDERS,
+    VALID_THINKING_LEVELS,
     build_default_task_model_profiles,
     db_session,
     get_setting,
     set_setting,
 )
 from app.core.gemini_pool import gemini_pool, sanitize_models
+from app.core.lan_auth import (
+    LAN_COOKIE_NAME,
+    LAN_SESSION_TTL_SEC,
+    get_lan_ipv4_addresses,
+    is_lan_session_valid,
+    is_loopback_host,
+    load_lan_config,
+    make_lan_session_token,
+    save_lan_config,
+    verify_lan_pin,
+)
+from app.core.qr_svg import generate_qr_svg
 from app.models.schemas import (
+    AgyStatusResponse,
+    AiSourcesConfig,
     ApiKeyCreate,
     ApiKeyResponse,
     ApiKeyUpdate,
     DiscoveredModelItem,
+    LanAuthStatusResponse,
+    LanPinVerifyRequest,
+    LanSettingsResponse,
+    LanSettingsUpdate,
     ModelConfigPayload,
     ModelConfigResponse,
     ModelDiscoverRequest,
@@ -48,6 +71,7 @@ from app.models.schemas import (
 )
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
+lan_auth_router = APIRouter(prefix="/api/auth/lan", tags=["lan auth"])
 
 
 def _build_genai_client(api_key: str) -> Any:
@@ -355,10 +379,21 @@ def _normalize_task_map(raw_tasks: dict[str, Any] | None) -> dict[str, dict[str,
         if isinstance(entry, dict):
             primary = str(entry.get("primary") or default_cfg["primary"]).strip() or default_cfg["primary"]
             fallbacks = [m for m in sanitize_models(entry.get("fallbacks")) if m != primary]
+            raw_tl = str(entry.get("thinking_level") or default_cfg.get("thinking_level", "auto")).strip().lower()
+            thinking_level = raw_tl if raw_tl in VALID_THINKING_LEVELS else "auto"
+            raw_prov = str(entry.get("provider") or default_cfg.get("provider", "auto")).strip().lower()
+            provider = raw_prov if raw_prov in VALID_AI_PROVIDERS else "auto"
         else:
             primary = default_cfg["primary"]
             fallbacks = list(default_cfg["fallbacks"])
-        normalized[key] = {"primary": primary, "fallbacks": fallbacks}
+            thinking_level = str(default_cfg.get("thinking_level", "auto"))
+            provider = str(default_cfg.get("provider", "auto"))
+        normalized[key] = {
+            "primary": primary,
+            "fallbacks": fallbacks,
+            "thinking_level": thinking_level,
+            "provider": provider,
+        }
     return normalized
 
 
@@ -423,7 +458,12 @@ def _profiles_to_response(
                 is_builtin=bool(p.get("is_builtin", False)),
                 is_protected=bool(p.get("is_protected", False)),
                 tasks={
-                    k: TaskModelAssignment(primary=v["primary"], fallbacks=list(v["fallbacks"]))
+                    k: TaskModelAssignment(
+                        primary=v["primary"],
+                        fallbacks=list(v["fallbacks"]),
+                        thinking_level=v.get("thinking_level", "auto"),
+                        provider=v.get("provider", "auto"),
+                    )
                     for k, v in p["tasks"].items()
                 },
             )
@@ -443,7 +483,12 @@ def get_task_models_config() -> TaskModelsResponse:
     tasks: dict[str, TaskModelAssignment] = {}
     all_available: list[str] = list(global_models)
     for key, cfg in normalized.items():
-        tasks[key] = TaskModelAssignment(primary=cfg["primary"], fallbacks=cfg["fallbacks"])
+        tasks[key] = TaskModelAssignment(
+            primary=cfg["primary"],
+            fallbacks=cfg["fallbacks"],
+            thinking_level=cfg.get("thinking_level", "auto"),
+            provider=cfg.get("provider", "auto"),
+        )
         all_available.append(cfg["primary"])
         all_available.extend(cfg["fallbacks"])
 
@@ -468,7 +513,12 @@ def update_task_models_config(payload: TaskModelsUpdatePayload) -> TaskModelsRes
                         detail=f"Model ưu tiên cho tác vụ '{key}' không được để trống.",
                     )
                 fallbacks = [m for m in sanitize_models(cfg.fallbacks) if m != primary]
-                next_map[key] = {"primary": primary, "fallbacks": fallbacks}
+                next_map[key] = {
+                    "primary": primary,
+                    "fallbacks": fallbacks,
+                    "thinking_level": cfg.thinking_level,
+                    "provider": cfg.provider,
+                }
             else:
                 prev = existing_raw.get(key) if isinstance(existing_raw, dict) else None
                 next_map[key] = prev if isinstance(prev, dict) else dict(DEFAULT_TASK_MODELS[key])
@@ -575,7 +625,12 @@ def update_task_model_profile(
                             detail=f"Model ưu tiên cho tác vụ '{key}' không được để trống.",
                         )
                     fallbacks = [m for m in sanitize_models(cfg.fallbacks) if m != primary]
-                    next_tasks[key] = {"primary": primary, "fallbacks": fallbacks}
+                    next_tasks[key] = {
+                        "primary": primary,
+                        "fallbacks": fallbacks,
+                        "thinking_level": cfg.thinking_level,
+                        "provider": cfg.provider,
+                    }
                 else:
                     next_tasks[key] = dict(target["tasks"].get(key, DEFAULT_TASK_MODELS[key]))
             target["tasks"] = next_tasks
@@ -655,3 +710,144 @@ def reset_quota_slots(payload: QuotaResetRequest | None = None) -> QuotaResetRes
     reset_count = gemini_pool.reset_quota(slot_id=slot_id)
     updated_slots = [QuotaSlotResponse(**item) for item in gemini_pool.get_quota_status()]
     return QuotaResetResponse(reset_count=reset_count, slots=updated_slots)
+
+
+# ---------- AI Sources (Gemini API, Antigravity CLI, Web Translate) ----------
+
+@router.get("/ai-sources", response_model=AiSourcesConfig)
+def get_ai_sources_config() -> AiSourcesConfig:
+    with db_session() as conn:
+        cfg = load_ai_sources_config(conn)
+    return AiSourcesConfig(**cfg)
+
+
+@router.put("/ai-sources", response_model=AiSourcesConfig)
+def update_ai_sources_config(payload: AiSourcesConfig) -> AiSourcesConfig:
+    data = payload.model_dump()
+    data["agy_path"] = (data.get("agy_path") or "").strip()
+    data["web_ai_url"] = (data.get("web_ai_url") or DEFAULT_AI_SOURCES_CONFIG["web_ai_url"]).strip()
+    data["web_file_attach_instruction"] = (
+        data.get("web_file_attach_instruction")
+        or DEFAULT_AI_SOURCES_CONFIG["web_file_attach_instruction"]
+    ).strip()
+    with db_session() as conn:
+        set_setting(conn, "ai_sources", data)
+        merged = load_ai_sources_config(conn)
+    return AiSourcesConfig(**merged)
+
+
+@router.get("/agy/status", response_model=AgyStatusResponse)
+def get_agy_cli_status(custom_path: str | None = None) -> AgyStatusResponse:
+    with db_session() as conn:
+        cfg = load_ai_sources_config(conn)
+    path_to_probe = custom_path if custom_path is not None else str(cfg.get("agy_path") or "")
+    info = probe_agy_status(custom_path=path_to_probe)
+    return AgyStatusResponse(**info)
+
+
+# ---------- LAN Access (Phone on Same Wi-Fi) ----------
+
+def _build_lan_settings_response(cfg: dict[str, Any], port: int) -> LanSettingsResponse:
+    ips = get_lan_ipv4_addresses()
+    urls = [f"http://{ip}:{port}" for ip in ips]
+    primary_url = urls[0] if urls else f"http://127.0.0.1:{port}"
+    qr_svg = generate_qr_svg(primary_url) if primary_url else ""
+    return LanSettingsResponse(
+        enabled=bool(cfg.get("enabled", False)),
+        pin=str(cfg.get("pin") or ""),
+        lan_urls=urls,
+        primary_url=primary_url,
+        qr_svg=qr_svg,
+        port=port,
+    )
+
+
+@router.get("/lan", response_model=LanSettingsResponse)
+def get_lan_settings(request: Request) -> LanSettingsResponse:
+    port = request.url.port or 8000
+    with db_session() as conn:
+        cfg = load_lan_config(conn)
+    return _build_lan_settings_response(cfg, port)
+
+
+@router.put("/lan", response_model=LanSettingsResponse)
+def update_lan_settings(request: Request, payload: LanSettingsUpdate) -> LanSettingsResponse:
+    port = request.url.port or 8000
+    with db_session() as conn:
+        try:
+            cfg = save_lan_config(
+                conn,
+                enabled=payload.enabled,
+                pin=payload.pin,
+                regenerate_pin=payload.regenerate_pin,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc))
+    return _build_lan_settings_response(cfg, port)
+
+
+# ---------- LAN PIN Authentication Routes ----------
+
+@lan_auth_router.get("/status", response_model=LanAuthStatusResponse)
+def get_lan_auth_status(request: Request) -> LanAuthStatusResponse:
+    client_host = request.client.host if request.client else None
+    loopback = is_loopback_host(client_host)
+    with db_session() as conn:
+        cfg = load_lan_config(conn)
+    lan_enabled = bool(cfg.get("enabled", False))
+    if loopback:
+        return LanAuthStatusResponse(
+            is_loopback=True,
+            lan_enabled=lan_enabled,
+            authenticated=True,
+            requires_pin=False,
+        )
+    token = request.cookies.get(LAN_COOKIE_NAME)
+    authed = bool(lan_enabled and is_lan_session_valid(token, cfg))
+    return LanAuthStatusResponse(
+        is_loopback=False,
+        lan_enabled=lan_enabled,
+        authenticated=authed,
+        requires_pin=bool(lan_enabled and not authed),
+    )
+
+
+@lan_auth_router.post("/verify", response_model=LanAuthStatusResponse)
+def verify_lan_pin_route(
+    request: Request, response: Response, payload: LanPinVerifyRequest
+) -> LanAuthStatusResponse:
+    with db_session() as conn:
+        cfg = load_lan_config(conn)
+    if not bool(cfg.get("enabled", False)):
+        raise HTTPException(
+            status_code=403,
+            detail="Truy cập qua mạng LAN đang tắt trên máy tính chủ.",
+        )
+    if not verify_lan_pin(payload.pin, cfg):
+        raise HTTPException(
+            status_code=401,
+            detail="Mã PIN không chính xác. Vui lòng kiểm tra lại mã PIN trên máy tính.",
+        )
+    token = make_lan_session_token(cfg)
+    response.set_cookie(
+        key=LAN_COOKIE_NAME,
+        value=token,
+        max_age=LAN_SESSION_TTL_SEC,
+        httponly=True,
+        samesite="lax",
+        secure=False,
+        path="/",
+    )
+    client_host = request.client.host if request.client else None
+    return LanAuthStatusResponse(
+        is_loopback=is_loopback_host(client_host),
+        lan_enabled=True,
+        authenticated=True,
+        requires_pin=False,
+    )
+
+
+@lan_auth_router.post("/logout")
+def logout_lan_session(response: Response) -> dict[str, bool]:
+    response.delete_cookie(key=LAN_COOKIE_NAME, path="/")
+    return {"ok": True}

@@ -199,9 +199,16 @@ TaskModelKey = Literal[
 ]
 
 
+ThinkingLevel = Literal["auto", "minimal", "low", "medium", "high", "xhigh"]
+AiProviderChoice = Literal["auto", "gemini_api", "agy_cli"]
+ActiveAiProvider = Literal["gemini_api", "agy_cli"]
+
+
 class TaskModelAssignment(BaseModel):
     primary: str = Field(..., min_length=1, max_length=100)
     fallbacks: list[str] = Field(default_factory=list)
+    thinking_level: ThinkingLevel = "auto"
+    provider: AiProviderChoice = "auto"
 
 
 class TaskModelsResponse(BaseModel):
@@ -562,6 +569,7 @@ class GlossaryTranslateRequest(BaseModel):
     batch_size: int = Field(default=400, ge=1, le=500)
     max_rounds: int = Field(default=3, ge=1, le=5)
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class GlossaryTranslateSelectedRequest(BaseModel):
@@ -572,6 +580,7 @@ class GlossaryTranslateSelectedRequest(BaseModel):
     batch_size: int = Field(default=400, ge=1, le=500)
     max_rounds: int = Field(default=3, ge=1, le=5)
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class GlossaryTranslateResponse(BaseModel):
@@ -655,6 +664,7 @@ class MapPhaseRequest(BaseModel):
     force_rerun: bool = False
     chapter_ids: list[int] | None = None
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class MapChapterSummaryItem(BaseModel):
@@ -678,6 +688,7 @@ class MapPhaseResponse(BaseModel):
 class ReducePhaseRequest(BaseModel):
     skip_ai_summary: bool = False
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class ReducePhaseResponse(BaseModel):
@@ -834,6 +845,8 @@ class TranslateStartRequest(BaseModel):
     pre_mask: bool = False
     mature_mode: bool = False
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
+    provider_override: ActiveAiProvider | None = None
     only_uncompleted: bool = True
     only_failed_or_blocked: bool = False
 
@@ -850,6 +863,8 @@ class RetranslateChapterRequest(BaseModel):
     pre_mask: bool = False
     mature_mode: bool = False
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
+    provider_override: ActiveAiProvider | None = None
 
 
 class TranslateChapterRow(BaseModel):
@@ -1064,6 +1079,7 @@ class ChapterProofreadResponse(BaseModel):
 
 class SaveTranslationRequest(BaseModel):
     translated_text: str
+    expected_updated_at: str | None = None
 
 
 class SaveTranslationResponse(BaseModel):
@@ -1150,6 +1166,7 @@ class RetranslateSelectionRequest(BaseModel):
     instruction: str = ""
     temperature: float = Field(default=0.5, ge=0.0, le=1.5)
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class RetranslateSelectionResponse(BaseModel):
@@ -1277,6 +1294,7 @@ class AiLogsResponse(BaseModel):
 
 class FixHanVietRequest(BaseModel):
     model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
 
 
 class FixHanVietResponse(BaseModel):
@@ -1287,3 +1305,74 @@ class FixHanVietResponse(BaseModel):
     cjk_fixed_count: int
     cjk_cleared_count: int
     used_slots: list[str] = Field(default_factory=list)
+
+
+# ---------- Batch S: AI Sources, Antigravity CLI, Prompt Suggest & LAN ----------
+
+class AiSourcesConfig(BaseModel):
+    default_provider: ActiveAiProvider = "gemini_api"
+    gemini_max_output_tokens: int = Field(default=65536, ge=0, le=65536)
+    agy_path: str = ""
+    agy_reasoning: Literal["auto", "low", "medium", "high"] = "auto"
+    agy_timeout_sec: int = Field(default=600, ge=30, le=3600)
+    agy_retries: int = Field(default=2, ge=0, le=5)
+    web_ai_url: str = "https://gemini.google.com/app"
+    web_file_threshold_chars: int = Field(default=18000, ge=2000, le=200000)
+    web_file_attach_instruction: str = (
+        "Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, "
+        "sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===."
+    )
+
+
+class AgyStatusResponse(BaseModel):
+    installed: bool
+    binary_path: str = ""
+    version: str = ""
+    authenticated: bool = False
+    models: list[str] = Field(default_factory=list)
+    error: str | None = None
+
+
+class PromptSuggestRequest(BaseModel):
+    volume_id: int | None = None
+    sample_text: str | None = None
+    source_lang: SourceLang | None = None
+    genre_hint: str = ""
+    model_override: str | None = None
+    thinking_level: ThinkingLevel | None = None
+    provider_override: ActiveAiProvider | None = None
+
+
+class PromptSuggestResponse(BaseModel):
+    suggested_name: str
+    description: str = ""
+    role_prompt: str
+    task_prompt: str
+    style_prompt: str
+    used_slot: str = ""
+
+
+class LanSettingsResponse(BaseModel):
+    enabled: bool
+    pin: str
+    lan_urls: list[str] = Field(default_factory=list)
+    primary_url: str = ""
+    qr_svg: str = ""
+    port: int = 8000
+
+
+class LanSettingsUpdate(BaseModel):
+    enabled: bool | None = None
+    pin: str | None = None
+    regenerate_pin: bool = False
+
+
+class LanAuthStatusResponse(BaseModel):
+    is_loopback: bool
+    lan_enabled: bool
+    authenticated: bool
+    requires_pin: bool
+
+
+class LanPinVerifyRequest(BaseModel):
+    pin: str = Field(..., min_length=4, max_length=20)

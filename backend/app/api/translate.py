@@ -52,6 +52,8 @@ def start_volume_translation(
         pre_mask=req.pre_mask,
         mature_mode=req.mature_mode,
         model_override=req.model_override,
+        thinking_level=req.thinking_level,
+        provider_override=req.provider_override,
     )
     try:
         data = translation_job_manager.start_job(
@@ -163,6 +165,8 @@ def retranslate_chapter(
         pre_mask=req.pre_mask,
         mature_mode=req.mature_mode,
         model_override=req.model_override,
+        thinking_level=req.thinking_level,
+        provider_override=req.provider_override,
     )
     if background:
         with db_session() as conn:

@@ -106,6 +106,7 @@ interface ProofreadTabProps {
   restoreContext?: ProofreadReturnContext | null
   onRestoreConsumed?: () => void
   modelOverride?: string
+  thinkingLevelOverride?: import('../types').ThinkingLevel | null
   onSaveStateChange?: (state: GlobalSaveState) => void
   onNotifySystem?: (
     item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
@@ -597,6 +598,7 @@ export function ProofreadTab({
   restoreContext = null,
   onRestoreConsumed,
   modelOverride = '',
+  thinkingLevelOverride = null,
   onSaveStateChange,
   onNotifySystem,
   jumpTarget = null,
@@ -3247,6 +3249,7 @@ export function ProofreadTab({
         instruction: retransInstruction,
         temperature: 0.5,
         model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
       })
       setRetransResult(res.retranslated_text)
       setRetransSlot(res.used_slot)
@@ -4171,16 +4174,16 @@ export function ProofreadTab({
 
   return (
     <div className="h-full min-h-0 flex flex-col overflow-hidden">
-      {/* Compact 1-Row Toolbar: Left (Chapter Nav + Layout + Sync + Diff) | Right (Retranslate + Export) */}
-      <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 space-y-1.5">
+      {/* Compact 1-Row @container Toolbar: Left (Chapter Nav + Layout + Sync + Diff) | Right (Retranslate + Export) — NEVER wraps onto 2nd row */}
+      <header className="@container shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 space-y-1.5">
         <div
           data-proofread-toolbar-row="1"
-          className="flex flex-wrap items-center justify-between gap-2 text-xs"
+          className="flex flex-nowrap items-center justify-between gap-1.5 text-xs min-w-0"
         >
           {/* Left Group */}
-          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
             {chapters.length > 0 && (
-              <div className="inline-flex items-center gap-1 shrink-0">
+              <div className="inline-flex items-center gap-1 min-w-0 shrink">
                 <button
                   type="button"
                   disabled={activeIndexInList <= 0}
@@ -4188,7 +4191,7 @@ export function ProofreadTab({
                     void handleSwitchChapter(chapters[activeIndexInList - 1].id)
                   }
                   title="Chương trước"
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  className="!min-h-0 p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                 >
                   <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
@@ -4199,7 +4202,7 @@ export function ProofreadTab({
                   onChange={(e) =>
                     void handleSwitchChapter(Number(e.target.value))
                   }
-                  className="px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium max-w-[180px] xl:max-w-[230px] truncate"
+                  className="!min-h-0 px-2 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-medium min-w-[74px] max-w-[110px] @[680px]:max-w-[138px] @[860px]:max-w-[175px] @[1040px]:max-w-[220px] truncate"
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
@@ -4218,7 +4221,7 @@ export function ProofreadTab({
                     void handleSwitchChapter(chapters[activeIndexInList + 1].id)
                   }
                   title="Chương sau"
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  className="!min-h-0 p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
                 >
                   <ChevronRight className="w-3.5 h-3.5" />
                 </button>
@@ -4230,19 +4233,19 @@ export function ProofreadTab({
                 type="button"
                 onClick={() => setLayoutMode('split')}
                 title="Chế độ xem song song Bản gốc và Bản dịch"
-                className={`hidden md:inline-flex items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`hidden md:inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'split'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
                 }`}
               >
-                <Columns2 className="w-3.5 h-3.5" />
-                Song song
+                <Columns2 className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden @[740px]:inline">Song song</span>
               </button>
               <button
                 type="button"
                 onClick={() => setLayoutMode('raw')}
-                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`!min-h-0 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'raw'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -4253,7 +4256,7 @@ export function ProofreadTab({
               <button
                 type="button"
                 onClick={() => setLayoutMode('translated')}
-                className={`px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
+                className={`!min-h-0 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'translated'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
                     : 'text-slate-600 dark:text-zinc-400'
@@ -4299,12 +4302,8 @@ export function ProofreadTab({
                   type="button"
                   onClick={() => setShowDiffMarkers((v) => !v)}
                   aria-pressed={showDiffMarkers}
-                  title={
-                    showDiffMarkers
-                      ? 'Đang hiện vạch màu đối chiếu lệch đoạn (bấm để ẩn)'
-                      : 'Đang ẩn vạch màu đối chiếu lệch đoạn (bấm để hiện)'
-                  }
-                  className={`inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  title={`Gốc: ${diffAnalysis.rawCount} đoạn · Dịch: ${diffAnalysis.trCount} đoạn${diffAnalysis.warningCount > 0 ? ` · ${diffAnalysis.warningCount} cảnh báo` : ''} (bấm để bật/tắt vạch màu đối chiếu)`}
+                  className={`!min-h-0 inline-flex items-center gap-1 px-2 py-1 font-medium transition-colors cursor-pointer whitespace-nowrap ${
                     showDiffMarkers
                       ? diffAnalysis.warningCount > 0
                         ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200'
@@ -4315,7 +4314,7 @@ export function ProofreadTab({
                   {diffAnalysis.warningCount > 0 && (
                     <AlertTriangle className="w-3 h-3 text-amber-600 dark:text-amber-400 shrink-0" />
                   )}
-                  <span>
+                  <span className="hidden @[920px]:inline">
                     Gốc: <strong>{diffAnalysis.rawCount}</strong> · Dịch:{' '}
                     <strong>{diffAnalysis.trCount}</strong>
                     {diffAnalysis.warningCount > 0 && (
@@ -4328,6 +4327,14 @@ export function ProofreadTab({
                       </>
                     )}
                   </span>
+                  <span className="@[920px]:hidden">
+                    <strong>{diffAnalysis.rawCount}</strong>/<strong>{diffAnalysis.trCount}</strong>
+                    {diffAnalysis.warningCount > 0 && (
+                      <strong className="ml-1 text-amber-700 dark:text-amber-300">
+                        ({diffAnalysis.warningCount})
+                      </strong>
+                    )}
+                  </span>
                 </button>
                 {diffAnalysis.warningCount > 0 && (
                   <button
@@ -4335,7 +4342,7 @@ export function ProofreadTab({
                     onClick={handleJumpToNextDiffIssue}
                     title="Nhảy tới điểm lệch tiếp theo"
                     aria-label="Nhảy tới điểm lệch tiếp theo"
-                    className="px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
+                    className="!min-h-0 px-1.5 py-1 border-l border-slate-200 dark:border-zinc-700 text-amber-700 dark:text-amber-300 hover:bg-amber-100/70 dark:hover:bg-amber-500/20 cursor-pointer"
                   >
                     <ChevronDown className="w-3.5 h-3.5" />
                   </button>
@@ -4345,25 +4352,28 @@ export function ProofreadTab({
           </div>
 
           {/* Right Group: Retranslate Selection + Export */}
-          <div className="flex items-center gap-1.5 ml-auto shrink-0">
+          <div className="flex flex-nowrap items-center gap-1.5 ml-auto shrink-0">
             <button
               type="button"
               disabled={!activeChapterId}
               onClick={openRetranslateModal}
               title="Dịch lại đoạn đang bôi đen"
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0 ${
+              className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer disabled:opacity-45 whitespace-nowrap shrink-0 ${
                 selectionInfo
                   ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
                   : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
               }`}
             >
-              <Sparkles className="w-3.5 h-3.5" />
-              Dịch lại đoạn chọn
+              <Sparkles className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden @[1020px]:inline">Dịch lại đoạn chọn</span>
+              <span className="hidden @[780px]:inline @[1020px]:hidden">Dịch lại</span>
             </button>
 
             <div className="shrink-0">
               <ActionMenu
+                compact
                 label="Xuất bản"
+                labelClassName="hidden @[660px]:inline"
                 icon={<Download className="w-3.5 h-3.5" />}
                 items={[
                   {

@@ -93,6 +93,7 @@ interface GlossaryTabProps {
   hasReturnToProofread?: boolean
   onReturnToProofread?: () => void
   modelOverride?: string
+  thinkingLevelOverride?: import('../types').ThinkingLevel | null
   onSaveStateChange?: (state: GlobalSaveState) => void
   onNotifySystem?: (
     item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
@@ -119,6 +120,7 @@ export function GlossaryTab({
   hasReturnToProofread = false,
   onReturnToProofread,
   modelOverride = '',
+  thinkingLevelOverride = null,
   onSaveStateChange,
 }: GlossaryTabProps) {
   // Scope & Filters
@@ -982,6 +984,7 @@ export function GlossaryTab({
         batch_size: 400,
         max_rounds: 3,
         model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
       })
       void onRefreshJobs?.()
     } catch (err) {
@@ -1006,6 +1009,7 @@ export function GlossaryTab({
         batch_size: 400,
         max_rounds: 3,
         model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
       })
       clearSelection()
       void onRefreshJobs?.()
@@ -1021,7 +1025,11 @@ export function GlossaryTab({
     setSubmittingFixHv(true)
     setErrorMsg(null)
     try {
-      await fixSeriesHanVietApi(selectedSeries.id, modelOverride || null)
+      await fixSeriesHanVietApi(
+        selectedSeries.id,
+        modelOverride || null,
+        thinkingLevelOverride || null,
+      )
       void onRefreshJobs?.()
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -1361,16 +1369,16 @@ export function GlossaryTab({
       <div className="shrink-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2.5 shadow-xs">
         <div
           data-glossary-unified-row="1"
-          className="flex flex-wrap items-center justify-between gap-2"
+          className="@container flex flex-nowrap items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden"
         >
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
             {/* Scope switch */}
-            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium">
+            <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium shrink-0">
               <button
                 type="button"
                 disabled={!selectedVolume}
                 onClick={() => setScope('volume')}
-                className={`!min-h-0 px-2.5 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
+                className={`!min-h-0 px-2 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
                   scope === 'volume'
                     ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
                     : 'text-slate-500 dark:text-zinc-400'
@@ -1383,7 +1391,7 @@ export function GlossaryTab({
               <button
                 type="button"
                 onClick={() => setScope('series')}
-                className={`!min-h-0 px-2.5 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                className={`!min-h-0 px-2 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   scope === 'series'
                     ? 'bg-white dark:bg-zinc-800 text-slate-900 dark:text-zinc-100 shadow-xs'
                     : 'text-slate-500 dark:text-zinc-400'
@@ -1394,11 +1402,11 @@ export function GlossaryTab({
             </div>
 
             {/* Status filter pills */}
-            <div className="flex flex-wrap items-center gap-1 text-xs">
+            <div className="flex flex-nowrap items-center gap-1 text-xs shrink-0">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
-                className={`!min-h-0 px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                className={`!min-h-0 px-2 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                   statusFilter === 'all'
                     ? 'bg-indigo-600 text-white'
                     : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -1412,7 +1420,7 @@ export function GlossaryTab({
                     key={st}
                     type="button"
                     onClick={() => setStatusFilter(st)}
-                    className={`!min-h-0 px-2.5 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`!min-h-0 px-2 py-1.5 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
                       statusFilter === st
                         ? 'bg-indigo-600 text-white'
                         : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-200 dark:hover:bg-zinc-700'
@@ -1426,11 +1434,11 @@ export function GlossaryTab({
             </div>
           </div>
 
-          {/* 4 Compact Actions (same compact height as status pills, separated cleanly) */}
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+          {/* 4 Compact Actions pinned inside right edge of container (0px overflow even at 125%) */}
+          <div className="flex flex-nowrap items-center gap-1.5 text-xs shrink-0">
             <span
               aria-hidden="true"
-              className="hidden xl:inline-block h-5 w-px bg-slate-200 dark:bg-zinc-700 mr-0.5"
+              className="hidden @[1120px]:inline-block h-5 w-px bg-slate-200 dark:bg-zinc-700 mr-0.5"
             />
             <button
               type="button"
@@ -1439,33 +1447,38 @@ export function GlossaryTab({
               title="Trích xuất và đếm tần suất thuật ngữ cho Tập hiện tại"
               className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
-              <ScanSearch className="w-3.5 h-3.5" />
-              {extracting ? 'Đang đếm...' : 'Đếm từ'}
+              <ScanSearch className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden @[1120px]:inline">
+                {extracting ? 'Đang đếm...' : 'Đếm từ'}
+              </span>
             </button>
 
             <button
               type="button"
               disabled={anyGlossaryJobRunning || statusCounts.new === 0}
               onClick={() => void handleTranslateNew()}
-              title="Dịch AI hàng loạt các thuật ngữ Chưa dịch"
+              title={`Dịch AI hàng loạt các thuật ngữ Chưa dịch (${statusCounts.new.toLocaleString('vi-VN')})`}
               className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
               {translating ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
               ) : (
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
               )}
-              {activeGlossaryJob?.job_type === 'glossary_translate'
-                ? activeGlossaryJob.progress_total > 0
-                  ? `${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
-                  : 'Đang dịch...'
-                : translating
-                  ? 'Khởi chạy...'
-                  : `Dịch từ (${statusCounts.new.toLocaleString('vi-VN')})`}
+              <span className="hidden @[1120px]:inline">
+                {activeGlossaryJob?.job_type === 'glossary_translate'
+                  ? activeGlossaryJob.progress_total > 0
+                    ? `${activeGlossaryJob.progress_current}/${activeGlossaryJob.progress_total}...`
+                    : 'Đang dịch...'
+                  : translating
+                    ? 'Khởi chạy...'
+                    : `Dịch từ (${statusCounts.new.toLocaleString('vi-VN')})`}
+              </span>
             </button>
 
             <button
               type="button"
+              title="Thêm thuật ngữ mới"
               onClick={() => {
                 setNewTermForm((prev) => ({
                   ...prev,
@@ -1477,13 +1490,14 @@ export function GlossaryTab({
               }}
               className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-3.5 h-3.5 text-indigo-500" />
-              Thêm thuật ngữ
+              <Plus className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+              <span className="hidden @[1220px]:inline">Thêm thuật ngữ</span>
             </button>
 
             <ActionMenu
               compact
               label="Nhập / Xuất"
+              labelClassName="hidden @[1160px]:inline"
               icon={<MoreHorizontal className="w-3.5 h-3.5" />}
               items={[
                 {

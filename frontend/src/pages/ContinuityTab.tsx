@@ -114,6 +114,7 @@ interface ContinuityTabProps {
   recentJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
   modelOverride?: string
+  thinkingLevelOverride?: import('../types').ThinkingLevel | null
   onSaveStateChange?: (state: GlobalSaveState) => void
   onProgressChange?: (
     progress: { summarized: number; total: number } | null,
@@ -149,6 +150,7 @@ export function ContinuityTab({
   recentJobs = [],
   onRefreshJobs,
   modelOverride = '',
+  thinkingLevelOverride = null,
   onSaveStateChange,
   onProgressChange,
 }: ContinuityTabProps) {
@@ -543,6 +545,7 @@ export function ContinuityTab({
         selectedVolume.id,
         forceRerun,
         modelOverride || null,
+        thinkingLevelOverride || null,
       )
       void onRefreshJobs?.()
     } catch (err) {
@@ -561,6 +564,7 @@ export function ContinuityTab({
         selectedVolume.id,
         false,
         modelOverride || null,
+        thinkingLevelOverride || null,
       )
       void onRefreshJobs?.()
     } catch (err) {
@@ -1086,24 +1090,26 @@ export function ContinuityTab({
 
   return (
     <div className="h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3">
-      {/* Unified 1-Row Sub-Tabs + Pipeline Actions Bar (Progress pill moved to TopHeader) */}
+      {/* Unified 1-Row Sub-Tabs + Pipeline Actions Bar (@container responsive — 0px overflow even at 125%) */}
       <div
         data-continuity-unified-header="1"
-        className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 pb-2.5"
+        className="@container shrink-0 flex flex-nowrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 pb-2.5 min-w-0 max-w-full overflow-hidden"
       >
         {/* Left: 3 Sub-Tabs */}
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
           <button
             type="button"
+            title="Danh sách nhân vật"
             onClick={() => setSubTab('roster')}
-            className={`!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 @[1120px]:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === 'roster'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
             }`}
           >
-            <Users className="w-3.5 h-3.5" />
-            Danh sách nhân vật
+            <Users className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @[1120px]:inline">Danh sách nhân vật</span>
+            <span className="@[1120px]:hidden">Nhân vật</span>
             <span
               className={`text-[10px] px-1.5 py-0.5 rounded-full ${
                 subTab === 'roster'
@@ -1117,15 +1123,17 @@ export function ContinuityTab({
 
           <button
             type="button"
+            title="Duyệt xưng hô"
             onClick={() => setSubTab('review')}
-            className={`!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 @[1120px]:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === 'review'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
             }`}
           >
-            <MessageSquareQuote className="w-3.5 h-3.5" />
-            Duyệt xưng hô
+            <MessageSquareQuote className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @[1120px]:inline">Duyệt xưng hô</span>
+            <span className="@[1120px]:hidden">Xưng hô</span>
             {reviewCount > 0 && (
               <span
                 className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
@@ -1141,75 +1149,93 @@ export function ContinuityTab({
 
           <button
             type="button"
+            title="Hồ sơ ngữ cảnh"
             onClick={() => setSubTab('xml')}
-            className={`!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 @[1120px]:px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
               subTab === 'xml'
                 ? 'bg-indigo-600 text-white shadow-xs'
                 : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
             }`}
           >
-            <Code2 className="w-3.5 h-3.5" />
-            Hồ sơ ngữ cảnh
+            <Code2 className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @[1120px]:inline">Hồ sơ ngữ cảnh</span>
+            <span className="@[1120px]:hidden">Ngữ cảnh</span>
           </button>
         </div>
 
-        {/* Right: Pipeline Action Buttons on the same row */}
-        <div className="flex flex-wrap items-center gap-1.5 ml-auto">
+        {/* Right: Pipeline Action Buttons pinned inside container right edge */}
+        <div className="flex flex-nowrap items-center gap-1.5 shrink-0">
           <button
             type="button"
+            title={
+              canResumeMap
+                ? `Tiếp tục phân tích (${remainingChapters} chương còn lại)`
+                : 'Phân tích từng chương'
+            }
             disabled={runningMap || runningReduce || totalChapters === 0}
             onClick={() => void handleRunMap(false)}
-            className={`!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap ${
+            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 @[1160px]:px-3 py-1.5 rounded-lg text-xs font-semibold disabled:opacity-45 cursor-pointer whitespace-nowrap ${
               canResumeMap && !runningMap
                 ? 'bg-amber-600 hover:bg-amber-700 text-white'
                 : 'bg-slate-900 hover:bg-slate-800 dark:bg-zinc-100 dark:hover:bg-zinc-200 dark:text-zinc-900 text-white'
             }`}
           >
-            <Play className="w-3.5 h-3.5" />
-            {activeMapJob
-              ? activeMapJob.progress_total > 0
-                ? `Đang phân tích ${activeMapJob.progress_current}/${activeMapJob.progress_total}...`
-                : 'Đang phân tích...'
-              : runningMap
-                ? 'Đang khởi chạy...'
-                : canResumeMap
-                  ? `Tiếp tục phân tích (${remainingChapters} còn lại)`
-                  : 'Phân tích từng chương'}
+            <Play className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @[1160px]:inline">
+              {activeMapJob
+                ? activeMapJob.progress_total > 0
+                  ? `Đang phân tích ${activeMapJob.progress_current}/${activeMapJob.progress_total}...`
+                  : 'Đang phân tích...'
+                : runningMap
+                  ? 'Đang khởi chạy...'
+                  : canResumeMap
+                    ? `Tiếp tục phân tích (${remainingChapters} còn lại)`
+                    : 'Phân tích từng chương'}
+            </span>
+            <span className="@[1160px]:hidden">
+              {canResumeMap ? `Tiếp (${remainingChapters})` : 'Phân tích'}
+            </span>
           </button>
 
           {canResumeMap && !runningMap && (
             <button
               type="button"
+              title="Phân tích lại từ đầu"
               disabled={runningReduce || totalChapters === 0}
               onClick={handleConfirmRerunMap}
-              className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
+              className="!min-h-0 inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer whitespace-nowrap"
             >
-              <RotateCcw className="w-3.5 h-3.5 text-amber-500" />
-              Phân tích lại
+              <RotateCcw className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              <span className="hidden @[1220px]:inline">Phân tích lại</span>
             </button>
           )}
 
           <button
             type="button"
+            title="Tổng hợp cả tập"
             disabled={
               runningReduce ||
               runningMap ||
               (statusInfo?.summarized_chapters ?? 0) === 0
             }
             onClick={() => void handleRunReduce()}
-            className="!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
+            className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 @[1160px]:px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-45 cursor-pointer whitespace-nowrap"
           >
-            <GitMerge className="w-3.5 h-3.5" />
-            {activeReduceJob
-              ? activeReduceJob.message || 'Đang tổng hợp...'
-              : runningReduce
-                ? 'Đang khởi chạy...'
-                : 'Tổng hợp cả tập'}
+            <GitMerge className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden @[1160px]:inline">
+              {activeReduceJob
+                ? activeReduceJob.message || 'Đang tổng hợp...'
+                : runningReduce
+                  ? 'Đang khởi chạy...'
+                  : 'Tổng hợp cả tập'}
+            </span>
+            <span className="@[1160px]:hidden">Tổng hợp</span>
           </button>
 
           <ActionMenu
             compact
             label="Tiện ích"
+            labelClassName="hidden @[1040px]:inline"
             icon={<MoreHorizontal className="w-3.5 h-3.5" />}
             items={[
               {

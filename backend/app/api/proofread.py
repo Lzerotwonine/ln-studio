@@ -6,6 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Response
 
+from app.core.event_bus import event_bus
 from app.core.gemini_pool import NoAvailableSlotsError
 from app.models.schemas import (
     ChapterProofreadResponse,
@@ -21,6 +22,7 @@ from app.models.schemas import (
     VolumeSearchResponse,
 )
 from app.services.export_service import (
+    TranslationConflictError,
     export_volume_docx,
     export_volume_epub,
     find_replace_volume,
@@ -54,9 +56,23 @@ def patch_chapter_translation(
     chapter_id: int, payload: SaveTranslationRequest
 ) -> SaveTranslationResponse:
     try:
-        res = save_chapter_translation(chapter_id, payload.translated_text)
+        res = save_chapter_translation(
+            chapter_id,
+            payload.translated_text,
+            expected_updated_at=payload.expected_updated_at,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
+    except TranslationConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "TRANSLATION_CONFLICT",
+                "message": str(exc),
+                "server_updated_at": exc.server_updated_at,
+                "server_text": exc.server_text,
+            },
+        )
     return SaveTranslationResponse(**res)
 
 
@@ -126,6 +142,11 @@ def bulk_transform_quotes(payload: QuoteTransformRequest) -> QuoteTransformRespo
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
+    if res.get("chapters_affected", 0) > 0:
+        event_bus.publish(
+            "quotes_transformed",
+            {"scope": payload.scope, "volume_id": payload.volume_id, "series_id": payload.series_id},
+        )
     return QuoteTransformResponse(**res)
 
 
@@ -144,6 +165,7 @@ def retranslate_chapter_selection(
             instruction=payload.instruction,
             temperature=payload.temperature,
             model_override=payload.model_override,
+            thinking_level=payload.thinking_level,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

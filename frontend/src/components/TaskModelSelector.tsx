@@ -1,34 +1,50 @@
-import { Cpu } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { Brain, Check, ChevronDown, Cpu, Plus } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { fetchTaskModels } from '../lib/api'
 import { getCached, setCached } from '../lib/viewCache'
 import {
   formatModelOptionLabel,
+  getSupportedThinkingLevels,
   RECOMMENDED_MODEL_IDS,
+  RECOMMENDED_MODELS,
+  THINKING_LEVEL_META,
   type TaskModelKey,
   type TaskModelsResponse,
+  type ThinkingLevel,
 } from '../types'
 
 interface TaskModelSelectorProps {
   taskKey: TaskModelKey
   value: string
   onChange: (modelId: string) => void
+  thinkingLevel?: ThinkingLevel | ''
+  onChangeThinkingLevel?: (level: ThinkingLevel | '') => void
   compact?: boolean
   variant?: 'default' | 'sidebar'
 }
 
-const CUSTOM_SENTINEL = '__custom__'
+function getCompactModelName(modelId: string): string {
+  const found = RECOMMENDED_MODELS.find((m) => m.id === modelId)
+  if (found) return found.label
+  return modelId || 'Mặc định'
+}
 
 export function TaskModelSelector({
   taskKey,
   value,
   onChange,
+  thinkingLevel = '',
+  onChangeThinkingLevel,
   compact = false,
   variant = 'default',
 }: TaskModelSelectorProps) {
   const cachedTaskModels = getCached<TaskModelsResponse>('task-models:all')
   const [defaultModel, setDefaultModel] = useState<string>(
     () => cachedTaskModels?.tasks?.[taskKey]?.primary ?? '',
+  )
+  const [defaultThinking, setDefaultThinking] = useState<ThinkingLevel>(
+    () => cachedTaskModels?.tasks?.[taskKey]?.thinking_level ?? 'auto',
   )
   const [options, setOptions] = useState<string[]>(() =>
     cachedTaskModels
@@ -40,35 +56,40 @@ export function TaskModelSelector({
         )
       : RECOMMENDED_MODEL_IDS,
   )
-  const [customMode, setCustomMode] = useState(false)
+
+  const [open, setOpen] = useState(false)
   const [customInput, setCustomInput] = useState('')
+  const [showCustomRow, setShowCustomRow] = useState(false)
+  const triggerRef = useRef<HTMLButtonElement | null>(null)
+  const popoverRef = useRef<HTMLDivElement | null>(null)
+  const [popoverStyle, setPopoverStyle] = useState<{
+    top?: number
+    bottom?: number
+    left: number
+    width: number
+  }>({ left: 16, bottom: 72, width: 296 })
 
   useEffect(() => {
-    const cached = getCached<TaskModelsResponse>('task-models:all')
-    if (cached) {
-      const assigned = cached.tasks?.[taskKey]
-      if (assigned?.primary) {
-        setDefaultModel(assigned.primary)
-      }
+    const syncFromData = (data: TaskModelsResponse) => {
+      const assigned = data.tasks?.[taskKey]
+      if (assigned?.primary) setDefaultModel(assigned.primary)
+      setDefaultThinking(assigned?.thinking_level ?? 'auto')
       const merged = Array.from(
-        new Set([...(cached.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
+        new Set([...(data.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
       )
       setOptions(merged)
+    }
+
+    const cached = getCached<TaskModelsResponse>('task-models:all')
+    if (cached) {
+      syncFromData(cached)
       return
     }
     let active = true
     fetchTaskModels()
       .then((res) => {
         setCached('task-models:all', res)
-        if (!active) return
-        const assigned = res.tasks?.[taskKey]
-        if (assigned?.primary) {
-          setDefaultModel(assigned.primary)
-        }
-        const merged = Array.from(
-          new Set([...(res.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
-        )
-        setOptions(merged)
+        if (active) syncFromData(res)
       })
       .catch(() => {})
     return () => {
@@ -76,132 +97,307 @@ export function TaskModelSelector({
     }
   }, [taskKey])
 
-  const allOptions =
-    value && !options.includes(value) ? [value, ...options] : options
+  const effectiveModel = value || defaultModel || ''
+  const supportedLevels = useMemo(
+    () => getSupportedThinkingLevels(effectiveModel),
+    [effectiveModel],
+  )
+  const effectiveThinking: ThinkingLevel = useMemo(() => {
+    const raw = (thinkingLevel || defaultThinking || 'auto') as ThinkingLevel
+    return supportedLevels.includes(raw) ? raw : 'auto'
+  }, [thinkingLevel, defaultThinking, supportedLevels])
 
-  if (customMode) {
-    return (
-      <div
-        className={`flex items-center gap-1 rounded-xl border border-indigo-300 dark:border-indigo-500/40 bg-white dark:bg-zinc-900 ${
-          variant === 'sidebar'
-            ? 'w-full px-2.5 py-1.5 text-xs'
-            : compact
-              ? 'inline-flex px-2 py-0.5 text-[11px]'
-              : 'inline-flex px-2.5 py-1 text-xs'
-        }`}
-      >
-        <Cpu className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-        <input
-          type="text"
-          autoFocus
-          value={customInput}
-          onChange={(e) => setCustomInput(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              e.preventDefault()
-              const trimmed = customInput.trim()
-              if (trimmed) onChange(trimmed)
-              setCustomMode(false)
-            } else if (e.key === 'Escape') {
-              setCustomMode(false)
-            }
-          }}
-          placeholder="Nhập mã Model..."
-          className="flex-1 min-w-0 bg-transparent font-mono focus:outline-none text-slate-800 dark:text-zinc-100"
-        />
-        <button
-          type="button"
-          onClick={() => {
-            const trimmed = customInput.trim()
-            if (trimmed) onChange(trimmed)
-            setCustomMode(false)
-          }}
-          className="!min-h-0 px-1.5 py-0.5 rounded bg-indigo-600 text-white text-[10px] font-semibold cursor-pointer shrink-0"
-        >
-          OK
-        </button>
-        <button
-          type="button"
-          onClick={() => setCustomMode(false)}
-          className="!min-h-0 px-1 text-slate-400 hover:text-slate-600 text-[10px] cursor-pointer shrink-0"
-        >
-          Hủy
-        </button>
-      </div>
-    )
+  const allOptions = useMemo(
+    () => (value && !options.includes(value) ? [value, ...options] : options),
+    [value, options],
+  )
+
+  // Compute dynamic Portal position
+  useEffect(() => {
+    if (!open) return
+    const updatePos = () => {
+      const el = triggerRef.current
+      if (!el) return
+      const rect = el.getBoundingClientRect()
+      const popWidth = Math.min(312, window.innerWidth - 24)
+      const left = Math.max(
+        12,
+        Math.min(rect.left, window.innerWidth - popWidth - 12),
+      )
+      const spaceBelow = window.innerHeight - rect.bottom
+      if (variant === 'sidebar' || spaceBelow < 320) {
+        setPopoverStyle({
+          bottom: Math.max(12, window.innerHeight - rect.top + 8),
+          left,
+          width: popWidth,
+        })
+      } else {
+        setPopoverStyle({
+          top: rect.bottom + 6,
+          left,
+          width: popWidth,
+        })
+      }
+    }
+    updatePos()
+    window.addEventListener('resize', updatePos)
+    window.addEventListener('scroll', updatePos, true)
+    return () => {
+      window.removeEventListener('resize', updatePos)
+      window.removeEventListener('scroll', updatePos, true)
+    }
+  }, [open, variant])
+
+  // Close on outside click or Escape
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node
+      if (
+        triggerRef.current?.contains(target) ||
+        popoverRef.current?.contains(target)
+      ) {
+        return
+      }
+      setOpen(false)
+      setShowCustomRow(false)
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false)
+        setShowCustomRow(false)
+      }
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
+
+  const shortThinkingBadge =
+    supportedLevels.length > 1
+      ? THINKING_LEVEL_META[effectiveThinking]?.short || 'TĐ'
+      : null
+
+  const triggerLabel = getCompactModelName(effectiveModel)
+
+  const handleSelectModel = (nextModel: string) => {
+    onChange(nextModel)
+    const targetId = nextModel || defaultModel
+    const nextLevels = getSupportedThinkingLevels(targetId)
+    if (
+      onChangeThinkingLevel &&
+      thinkingLevel &&
+      !nextLevels.includes(thinkingLevel as ThinkingLevel)
+    ) {
+      onChangeThinkingLevel('')
+    }
   }
 
-  const effectiveLabel = value || defaultModel || 'Mặc định'
-
-  if (variant === 'sidebar') {
-    return (
-      <div
-        className="w-full flex items-center gap-2 px-3 py-2 rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/70 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors"
-        title={`Chọn nhanh Model AI (${effectiveLabel}) — để Mặc định sẽ dùng cấu hình trong Cài đặt`}
-      >
-        <Cpu className="w-4 h-4 text-indigo-500 shrink-0" />
-        <select
-          aria-label={`Chọn model cho ${taskKey}`}
-          value={value}
-          onChange={(e) => {
-            if (e.target.value === CUSTOM_SENTINEL) {
-              setCustomInput(value)
-              setCustomMode(true)
-              return
-            }
-            onChange(e.target.value)
+  const popover = open
+    ? createPortal(
+        <div
+          ref={popoverRef}
+          data-task-model-popover="1"
+          style={{
+            position: 'fixed',
+            top: popoverStyle.top,
+            bottom: popoverStyle.bottom,
+            left: popoverStyle.left,
+            width: popoverStyle.width,
+            zIndex: 90,
           }}
-          className="flex-1 min-w-0 !min-h-0 bg-transparent text-xs font-medium text-slate-700 dark:text-zinc-200 truncate focus:outline-none cursor-pointer"
+          className="rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
         >
-          <option value="" className="bg-white dark:bg-zinc-900">
-            {defaultModel || 'Model mặc định'}
-          </option>
-          {allOptions.map((m) => (
-            <option key={m} value={m} className="bg-white dark:bg-zinc-900">
-              {formatModelOptionLabel(m)}
-            </option>
-          ))}
-          <option value={CUSTOM_SENTINEL} className="bg-white dark:bg-zinc-900">
-            + Nhập mã model mới...
-          </option>
-        </select>
-      </div>
-    )
-  }
+          {/* Header */}
+          <div className="px-3.5 py-2.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 bg-slate-50/80 dark:bg-zinc-950/60">
+            <span className="text-xs font-semibold text-slate-800 dark:text-zinc-100 flex items-center gap-1.5">
+              <Cpu className="w-3.5 h-3.5 text-indigo-500" />
+              Chọn nhanh Model AI
+            </span>
+            {(value || thinkingLevel) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onChange('')
+                  onChangeThinkingLevel?.('')
+                }}
+                className="!min-h-0 text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:underline cursor-pointer"
+              >
+                Về mặc định
+              </button>
+            )}
+          </div>
+
+          {/* Model List */}
+          <div className="p-2 overflow-y-auto max-h-56 space-y-0.5">
+            <button
+              type="button"
+              onClick={() => handleSelectModel('')}
+              className={`!min-h-0 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                value === ''
+                  ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-semibold'
+                  : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span className="truncate">
+                Mặc định {defaultModel ? `(${getCompactModelName(defaultModel)})` : ''}
+              </span>
+              {value === '' && <Check className="w-3.5 h-3.5 shrink-0" />}
+            </button>
+
+            {allOptions.map((m) => {
+              const selected = value === m
+              const supportsThink = getSupportedThinkingLevels(m).length > 1
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleSelectModel(m)}
+                  className={`!min-h-0 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                    selected
+                      ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-semibold'
+                      : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <span className="truncate">{formatModelOptionLabel(m)}</span>
+                  <span className="flex items-center gap-1 shrink-0">
+                    {supportsThink && (
+                      <Brain
+                        className="w-3 h-3 text-violet-500"
+                        aria-label="Hỗ trợ cấp độ suy nghĩ"
+                      />
+                    )}
+                    {selected && <Check className="w-3.5 h-3.5" />}
+                  </span>
+                </button>
+              )
+            })}
+
+            {showCustomRow ? (
+              <div className="flex items-center gap-1 pt-1 px-1">
+                <input
+                  type="text"
+                  autoFocus
+                  value={customInput}
+                  onChange={(e) => setCustomInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      const trimmed = customInput.trim()
+                      if (trimmed) handleSelectModel(trimmed)
+                      setShowCustomRow(false)
+                    }
+                  }}
+                  placeholder="vd: gemini-3.8-flash"
+                  className="flex-1 min-w-0 !min-h-0 px-2 py-1 rounded-lg border border-indigo-300 dark:border-indigo-500/50 bg-white dark:bg-zinc-950 text-xs font-mono text-slate-800 dark:text-zinc-100 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const trimmed = customInput.trim()
+                    if (trimmed) handleSelectModel(trimmed)
+                    setShowCustomRow(false)
+                  }}
+                  className="!min-h-0 px-2 py-1 rounded-lg bg-indigo-600 text-white text-[11px] font-semibold cursor-pointer"
+                >
+                  OK
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomInput(value)
+                  setShowCustomRow(true)
+                }}
+                className="!min-h-0 w-full flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs text-slate-500 dark:text-zinc-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nhập mã model tùy chỉnh...
+              </button>
+            )}
+          </div>
+
+          {/* Thinking Level Selector */}
+          {onChangeThinkingLevel && (
+            <div className="px-3 py-2.5 border-t border-slate-100 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1">
+                  <Brain className="w-3.5 h-3.5 text-violet-500" />
+                  Mức suy nghĩ
+                </span>
+                <span className="text-[10px] text-slate-500 dark:text-zinc-400">
+                  {THINKING_LEVEL_META[effectiveThinking]?.label}
+                </span>
+              </div>
+              {supportedLevels.length > 1 ? (
+                <div className="flex flex-wrap gap-1">
+                  {supportedLevels.map((lvl) => {
+                    const active = effectiveThinking === lvl
+                    const meta = THINKING_LEVEL_META[lvl]
+                    return (
+                      <button
+                        key={lvl}
+                        type="button"
+                        title={meta.desc}
+                        onClick={() =>
+                          onChangeThinkingLevel(lvl === defaultThinking ? '' : lvl)
+                        }
+                        className={`!min-h-0 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
+                            : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-violet-300 dark:hover:border-violet-500/50'
+                        }`}
+                      >
+                        {meta.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              ) : (
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  Model này chạy ở chế độ suy luận tự động.
+                </p>
+              )}
+            </div>
+          )}
+        </div>,
+        document.body,
+      )
+    : null
 
   return (
-    <div
-      className={`inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 ${
-        compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
-      }`}
-      title="Đổi nhanh Model AI cho riêng lần chạy này (để Mặc định sẽ dùng cấu hình theo tác vụ trong Cài đặt)"
-    >
-      <Cpu className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-      <select
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
         aria-label={`Chọn model cho ${taskKey}`}
-        value={value}
-        onChange={(e) => {
-          if (e.target.value === CUSTOM_SENTINEL) {
-            setCustomInput(value)
-            setCustomMode(true)
-            return
-          }
-          onChange(e.target.value)
-        }}
-        className="bg-transparent text-slate-700 dark:text-zinc-200 font-medium focus:outline-none cursor-pointer max-w-[230px]"
+        aria-expanded={open}
+        title={`Model: ${effectiveModel || 'Mặc định'} · Mức suy nghĩ: ${THINKING_LEVEL_META[effectiveThinking]?.label ?? 'Tự động'}`}
+        className={
+          variant === 'sidebar'
+            ? 'w-full !min-h-0 flex items-center gap-2 px-2.5 py-2 rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/70 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors cursor-pointer text-left'
+            : `inline-flex !min-h-0 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:border-indigo-300 transition-colors cursor-pointer ${
+                compact ? 'px-2 py-1 text-[11px]' : 'px-2.5 py-1.5 text-xs'
+              }`
+        }
       >
-        <option value="" className="bg-white dark:bg-zinc-900">
-          Mặc định{defaultModel ? ` (${defaultModel})` : ''}
-        </option>
-        {allOptions.map((m) => (
-          <option key={m} value={m} className="bg-white dark:bg-zinc-900">
-            {formatModelOptionLabel(m)}
-          </option>
-        ))}
-        <option value={CUSTOM_SENTINEL} className="bg-white dark:bg-zinc-900">
-          + Nhập mã model mới...
-        </option>
-      </select>
-    </div>
+        <Cpu className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+        <span className="flex-1 min-w-0 truncate text-xs font-medium text-slate-700 dark:text-zinc-200">
+          {triggerLabel}
+        </span>
+        {shortThinkingBadge && (
+          <span className="shrink-0 px-1.5 py-0.5 rounded-md bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300 text-[10px] font-semibold">
+            {shortThinkingBadge}
+          </span>
+        )}
+        <ChevronDown className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+      </button>
+      {popover}
+    </>
   )
 }

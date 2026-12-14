@@ -13,6 +13,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
+from app.core.ai_router import ai_router
 from app.core.database import db_session
 from app.core.gemini_pool import GeminiPool, gemini_pool
 from app.services.epub_service import decode_text_bytes
@@ -344,6 +345,7 @@ def _repair_cjk_han_viet_terms(
     source_lang: str,
     series_title: str,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     max_repair_rounds: int = 2,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
@@ -355,7 +357,6 @@ def _repair_cjk_han_viet_terms(
     if not bad_terms:
         return {"fixed_count": 0, "cleared_count": 0, "used_slots": []}
 
-    active_pool = pool or gemini_pool
     hv_examples = _LANG_HAN_VIET_EXAMPLES.get(source_lang, _LANG_HAN_VIET_EXAMPLES["ja"])
     used_slots: list[str] = []
     fixed_count = 0
@@ -393,13 +394,25 @@ def _repair_cjk_han_viet_terms(
                 f"nếu không có gốc Hán tự thì trả \"\").\n\n"
                 + "\n".join(lines)
             )
-            resp = active_pool.generate_content(
-                prompt,
-                system_instruction=_HAN_VIET_REPAIR_SYSTEM_PROMPT,
-                temperature=0.1,
-                task_type="glossary_translate",
-                models=[model_override] if model_override and model_override.strip() else None,
-            )
+            if pool is not None:
+                resp = pool.generate_content(
+                    prompt,
+                    system_instruction=_HAN_VIET_REPAIR_SYSTEM_PROMPT,
+                    temperature=0.1,
+                    task_type="glossary_translate",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                )
+            else:
+                resp = ai_router.generate_content(
+                    prompt,
+                    system_instruction=_HAN_VIET_REPAIR_SYSTEM_PROMPT,
+                    temperature=0.1,
+                    task_type="glossary_translate",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                    db_path=db_path,
+                )
             if resp.slot_id not in used_slots:
                 used_slots.append(resp.slot_id)
 
@@ -473,6 +486,7 @@ def _run_gemini_glossary_batches(
     max_rounds: int = 3,
     only_status_new: bool = True,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -480,7 +494,6 @@ def _run_gemini_glossary_batches(
     """Shared batched Gemini translation + multi-round reconciliation + Hán-Việt CJK guard."""
     batch_size = max(1, min(500, int(batch_size)))
     max_rounds = max(1, min(5, int(max_rounds)))
-    active_pool = pool or gemini_pool
 
     total_items = len(terms_to_translate)
     if not terms_to_translate:
@@ -529,13 +542,25 @@ def _run_gemini_glossary_batches(
                 pending_list, source_lang, series_title, round_num
             )
 
-            resp = active_pool.generate_content(
-                prompt,
-                system_instruction=_GLOSSARY_SYSTEM_PROMPT,
-                temperature=0.2,
-                task_type="glossary_translate",
-                models=[model_override] if model_override and model_override.strip() else None,
-            )
+            if pool is not None:
+                resp = pool.generate_content(
+                    prompt,
+                    system_instruction=_GLOSSARY_SYSTEM_PROMPT,
+                    temperature=0.2,
+                    task_type="glossary_translate",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                )
+            else:
+                resp = ai_router.generate_content(
+                    prompt,
+                    system_instruction=_GLOSSARY_SYSTEM_PROMPT,
+                    temperature=0.2,
+                    task_type="glossary_translate",
+                    models=[model_override] if model_override and model_override.strip() else None,
+                    thinking_level=thinking_level,
+                    db_path=db_path,
+                )
             if resp.slot_id not in used_slots:
                 used_slots.append(resp.slot_id)
 
@@ -628,8 +653,9 @@ def _run_gemini_glossary_batches(
                 source_lang=source_lang,
                 series_title=series_title,
                 model_override=model_override,
+                thinking_level=thinking_level,
                 max_repair_rounds=2,
-                pool=active_pool,
+                pool=pool,
                 db_path=db_path,
             )
             for s in repair_res.get("used_slots", []):
@@ -666,6 +692,7 @@ def translate_new_glossary_terms(
     batch_size: int = 400,
     max_rounds: int = 3,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -715,6 +742,7 @@ def translate_new_glossary_terms(
         max_rounds=max_rounds,
         only_status_new=True,
         model_override=model_override,
+        thinking_level=thinking_level,
         pool=pool,
         db_path=db_path,
         progress_cb=progress_cb,
@@ -978,6 +1006,7 @@ def translate_selected_glossary_terms(
     batch_size: int = 400,
     max_rounds: int = 3,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -1028,6 +1057,7 @@ def translate_selected_glossary_terms(
         max_rounds=max_rounds,
         only_status_new=False,
         model_override=model_override,
+        thinking_level=thinking_level,
         pool=pool,
         db_path=db_path,
         progress_cb=progress_cb,
@@ -1038,6 +1068,7 @@ def fix_series_han_viet(
     series_id: int,
     *,
     model_override: str | None = None,
+    thinking_level: str | None = None,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -1119,6 +1150,7 @@ def fix_series_han_viet(
             source_lang=source_lang,
             series_title=series_title,
             model_override=model_override,
+            thinking_level=thinking_level,
             max_repair_rounds=2,
             pool=pool,
             db_path=db_path,

@@ -18,6 +18,7 @@ from typing import Any, AsyncIterator, Callable
 
 from google.genai import types
 
+from app.core.ai_router import ai_router
 from app.core.database import (
     DEFAULT_ROLE_FALLBACK,
     DEFAULT_STYLE_FALLBACK,
@@ -27,6 +28,7 @@ from app.core.database import (
     db_session,
     split_legacy_prompt_to_parts,
 )
+from app.core.event_bus import event_bus
 from app.core.gemini_pool import GeminiPool, NoAvailableSlotsError, gemini_pool
 from app.core.job_manager import background_job_manager
 from app.services.continuity_service import build_relevant_context
@@ -190,6 +192,8 @@ class TranslationOptions:
     pre_mask: bool = False
     mature_mode: bool = False
     model_override: str | None = None
+    thinking_level: str | None = None
+    provider_override: str | None = None
 
 
 @dataclass
@@ -463,11 +467,11 @@ class FreeformStrategy(BaseTranslationStrategy):
                 f"{g['source_term']} = {g['vi_term']}"
                 for g in ctx.relevant_context["matched_glossary"]
             ]
-            parts.append("### Thuật ngữ bắt buộc (Gốc = Việt):\n" + "\n".join(gl_lines))
+            parts.append("=== Thuật ngữ bắt buộc (Gốc = Việt) ===\n" + "\n".join(gl_lines))
 
         if rolling:
             parts.append(
-                "### Ngữ cảnh đoạn cuối chương trước (chỉ để giữ mạch văn, không dịch lại):\n"
+                "=== Ngữ cảnh đoạn cuối chương trước (chỉ để giữ mạch văn, không dịch lại) ===\n"
                 + rolling
             )
 
@@ -672,29 +676,49 @@ def _strip_outer_code_fence(text: str) -> str:
     return stripped
 
 
-_WEB_TITLE_MARKER_RE = re.compile(r"(?:###|===)\s*TITLE\s*(?:###|===)", re.IGNORECASE)
-_WEB_CONTENT_MARKER_RE = re.compile(r"(?:###|===)\s*CONTENT\s*(?:###|===)", re.IGNORECASE)
-_WEB_END_MARKER_RE = re.compile(r"(?:###|===)\s*END\s*(?:###|===)", re.IGNORECASE)
+_WEB_EQ_TITLE_RE = re.compile(r"===\s*TITLE\s*===", re.IGNORECASE)
+_WEB_EQ_CONTENT_RE = re.compile(r"===\s*CONTENT\s*===", re.IGNORECASE)
+_WEB_EQ_END_RE = re.compile(r"===\s*END\s*===", re.IGNORECASE)
+
+_WEB_HASH_TITLE_RE = re.compile(r"###\s*TITLE\s*###", re.IGNORECASE)
+_WEB_HASH_CONTENT_RE = re.compile(r"###\s*CONTENT\s*###", re.IGNORECASE)
+_WEB_HASH_END_RE = re.compile(r"###\s*END\s*###", re.IGNORECASE)
+
+_STRAY_MARKER_LINE_RE = re.compile(
+    r"^\s*(?:===|###)\s*(?:TITLE|CONTENT|END)\s*(?:===|###)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _strip_stray_marker_lines(text: str) -> str:
+    lines = [ln for ln in text.splitlines() if not _STRAY_MARKER_LINE_RE.match(ln)]
+    return "\n".join(lines).strip()
 
 
 def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
-    """Parse ===TITLE=== / ===CONTENT=== / ===END=== framed output from Web AI, stripping extraneous chatter.
+    """Parse ===TITLE=== / ===CONTENT=== / ===END=== framed output from Web AI (backward-compatible with ###).
 
+    Prioritizes `===` markers first; falls back to legacy `###` markers only when `===` markers are absent.
     Returns (extracted_title, cleaned_content, marker_parsed).
-    Falls back safely if the AI forgot to emit markers.
     """
     cleaned = _strip_outer_code_fence(raw_pasted)
     if not cleaned:
         return "", "", False
 
-    content_match = _WEB_CONTENT_MARKER_RE.search(cleaned)
-    title_match = _WEB_TITLE_MARKER_RE.search(cleaned)
-    end_match = _WEB_END_MARKER_RE.search(cleaned)
+    # Prioritize === markers first
+    title_match = _WEB_EQ_TITLE_RE.search(cleaned)
+    content_match = _WEB_EQ_CONTENT_RE.search(cleaned)
+    end_match = _WEB_EQ_END_RE.search(cleaned)
+
+    # Backward compatibility: fall back to ### markers if no === marker was found
+    if title_match is None and content_match is None and end_match is None:
+        title_match = _WEB_HASH_TITLE_RE.search(cleaned)
+        content_match = _WEB_HASH_CONTENT_RE.search(cleaned)
+        end_match = _WEB_HASH_END_RE.search(cleaned)
 
     if content_match is None and title_match is None:
-        # Safe fallback: trim only trailing ===END=== if somehow present alone
         if end_match is not None:
-            return "", _strip_outer_code_fence(cleaned[: end_match.start()]), True
+            return "", _strip_stray_marker_lines(_strip_outer_code_fence(cleaned[: end_match.start()])), True
         return "", cleaned, False
 
     extracted_title = ""
@@ -706,9 +730,10 @@ def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
             else (end_match.start() if (end_match is not None and end_match.start() >= t_start) else len(cleaned))
         )
         raw_title_block = cleaned[t_start:t_end].strip()
-        # Take the first non-empty line as translated title
         for ln in raw_title_block.splitlines():
-            cand = ln.strip().strip("#").strip()
+            if _STRAY_MARKER_LINE_RE.match(ln):
+                continue
+            cand = ln.strip().strip("#").strip("=").strip()
             if cand:
                 extracted_title = cand[:200]
                 break
@@ -720,13 +745,12 @@ def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
             if (end_match is not None and end_match.start() >= c_start)
             else len(cleaned)
         )
-        body = _strip_outer_code_fence(cleaned[c_start:c_end])
+        body = _strip_stray_marker_lines(_strip_outer_code_fence(cleaned[c_start:c_end]))
         return extracted_title, body, True
 
-    # Title marker existed without content marker -> use remaining lines after first title line
     t_start = title_match.end() if title_match is not None else 0
     t_end = end_match.start() if end_match is not None else len(cleaned)
-    rest_lines = [ln for ln in cleaned[t_start:t_end].strip().splitlines()]
+    rest_lines = [ln for ln in cleaned[t_start:t_end].strip().splitlines() if not _STRAY_MARKER_LINE_RE.match(ln)]
     body = "\n".join(rest_lines[1:]).strip() if len(rest_lines) > 1 else ""
     return extracted_title, body, True
 
@@ -803,12 +827,13 @@ def import_web_translation(
 
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT id, chapter_index, title, raw_text, masked_raw_text FROM chapters WHERE id = ?",
+            "SELECT id, volume_id, chapter_index, title, raw_text, masked_raw_text FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
         if row is None:
             raise LookupError("Không tìm thấy chương.")
 
+        volume_id_val = int(row["volume_id"])
         raw_text = str(row["raw_text"] or "")
         src_ref = str(row["masked_raw_text"] or raw_text)
         chapter_index = int(row["chapter_index"])
@@ -853,6 +878,10 @@ def import_web_translation(
                 (restored_text, ratio, chapter_id),
             )
 
+    event_bus.publish(
+        "chapter_translated",
+        {"chapter_id": chapter_id, "volume_id": volume_id_val, "status": "completed"},
+    )
     return {
         "chapter_id": chapter_id,
         "chapter_index": chapter_index,
@@ -984,14 +1013,28 @@ def translate_single_chapter(
             ctx, opts, fiction_retry=(fiction_retry or opts.mature_mode)
         )
         try:
-            resp = active_pool.generate_content(
-                built.user_prompt,
-                system_instruction=built.system_instruction,
-                temperature=opts.temperature,
-                safety_settings=safety_cfg,
-                task_type="translate_main",
-                models=override_models,
-            )
+            if pool is not None:
+                resp = pool.generate_content(
+                    built.user_prompt,
+                    system_instruction=built.system_instruction,
+                    temperature=opts.temperature,
+                    safety_settings=safety_cfg,
+                    task_type="translate_main",
+                    models=override_models,
+                    thinking_level=opts.thinking_level,
+                )
+            else:
+                resp = ai_router.generate_content(
+                    built.user_prompt,
+                    system_instruction=built.system_instruction,
+                    temperature=opts.temperature,
+                    safety_settings=safety_cfg,
+                    task_type="translate_main",
+                    models=override_models,
+                    thinking_level=opts.thinking_level,
+                    provider_override=opts.provider_override,
+                    db_path=db_path,
+                )
             if _is_cancelled():
                 return _abort_chapter(ctx.chapter_index, prev_chapter_status)
             translated = (resp.text or "").strip()
@@ -1026,6 +1069,15 @@ def translate_single_chapter(
                     "success",
                     f"[Chương {ctx.chapter_index}] Hoàn thành via {resp.slot_id} "
                     f"(ratio={last_ratio:.2f}, {len(translated)} ký tự).",
+                )
+                event_bus.publish(
+                    "chapter_translated",
+                    {
+                        "chapter_id": chapter_id,
+                        "volume_id": ctx.volume_id,
+                        "series_id": ctx.series_id,
+                        "status": "completed",
+                    },
                 )
                 return {
                     "chapter_id": chapter_id,
@@ -1623,3 +1675,148 @@ class TranslationJobManager:
 
 
 translation_job_manager = TranslationJobManager()
+
+
+# ---------- Suggest Prompt Preset from Sample Chapter(s) ----------
+
+_PROMPT_SUGGEST_SYSTEM = (
+    "Bạn là chuyên gia thiết kế hướng dẫn dịch thuật (prompt biên dịch) cho Light Novel và Web Novel tiếng Việt.\n"
+    "Nhiệm vụ: Đọc đoạn trích chương gốc và gợi ý thể loại/gu đọc của người dùng, sau đó trả về DUY NHẤT một đối tượng JSON hợp lệ "
+    "gồm đúng 5 khóa: suggested_name, description, role_prompt, task_prompt, style_prompt.\n\n"
+    "Yêu cầu bắt buộc cho nội dung trả về:\n"
+    "- Viết hoàn toàn bằng tiếng Việt tự nhiên, súc tích, thực dụng cho dịch giả.\n"
+    "- `suggested_name`: tên mẫu prompt ngắn gọn (3–6 từ) thể hiện đúng sắc thái bộ truyện.\n"
+    "- `description`: 1 câu mô tả ngắn về thể loại và phong cách phù hợp.\n"
+    "- `role_prompt`: xác định vai trò dịch giả, am hiểu đặc thù thể loại và ngôn ngữ gốc của bộ truyện.\n"
+    "- `task_prompt`: quy tắc dịch sát nguyên tác, xử lý thuật ngữ, xưng hô, bảng thông báo/hội thoại hoặc yếu tố đặc trưng thấy trong đoạn trích.\n"
+    "- `style_prompt`: định hướng văn phong tiếng Việt (nhịp câu, cảm xúc, độ trau chuốt) kèm rào chắn tiếng Việt chuẩn "
+    "(không tự chế thành ngữ lạ, tránh dịch word-by-word kiểu “một cách + tính từ” và lạm dụng “bị/được”, dùng ngoặc kép chuẩn “...” cho lời thoại).\n"
+    "- KHÔNG bọc trong markdown code fence hay thêm lời giải thích ngoài JSON."
+)
+
+
+def _extract_json_dict(raw_text: str) -> dict[str, Any]:
+    text = _strip_outer_code_fence(raw_text or "")
+    try:
+        parsed = json.loads(text)
+        if isinstance(parsed, dict):
+            return parsed
+    except Exception:
+        pass
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        parsed = json.loads(text[start : end + 1])
+        if isinstance(parsed, dict):
+            return parsed
+    raise ValueError("AI không trả về cấu trúc JSON hợp lệ cho gợi ý prompt.")
+
+
+def suggest_prompt_from_sample(
+    *,
+    volume_id: int | None = None,
+    sample_text: str | None = None,
+    source_lang: str | None = None,
+    genre_hint: str | None = None,
+    model_override: str | None = None,
+    thinking_level: str | None = None,
+    provider_override: str | None = None,
+    pool: GeminiPool | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Analyze 1–2 early chapter snippets (or pasted text) and return structured Role/Task/Style prompt suggestions."""
+    snippets: list[str] = []
+    series_title = ""
+    detected_lang = (source_lang or "").strip().lower()
+
+    pasted = (sample_text or "").strip()
+    if pasted:
+        snippets.append(pasted[:5000])
+    elif volume_id is not None:
+        with db_session(db_path) as conn:
+            vol_row = conn.execute(
+                """
+                SELECT v.id, v.volume_number, s.title AS series_title, s.source_lang
+                FROM volumes v
+                JOIN series s ON s.id = v.series_id
+                WHERE v.id = ?
+                """,
+                (volume_id,),
+            ).fetchone()
+            if vol_row is None:
+                raise LookupError("Không tìm thấy tập truyện.")
+            series_title = str(vol_row["series_title"] or "")
+            if not detected_lang:
+                detected_lang = str(vol_row["source_lang"] or "ja")
+            ch_rows = conn.execute(
+                """
+                SELECT chapter_index, title, raw_text
+                FROM chapters
+                WHERE volume_id = ? AND TRIM(raw_text) != ''
+                ORDER BY chapter_index ASC
+                LIMIT 2
+                """,
+                (volume_id,),
+            ).fetchall()
+            for r in ch_rows:
+                raw_chunk = str(r["raw_text"] or "").strip()[:2600]
+                if raw_chunk:
+                    snippets.append(f"[Chương {r['chapter_index']}: {r['title'] or ''}]\n{raw_chunk}")
+
+    if not snippets:
+        raise ValueError("Cần chọn tập có chương sẵn hoặc dán đoạn trích mẫu để AI gợi ý Prompt.")
+
+    lang_label = {"ja": "Tiếng Nhật", "ko": "Tiếng Hàn", "zh": "Tiếng Trung", "en": "Tiếng Anh"}.get(
+        detected_lang or "ja", detected_lang or "Tiếng Nhật"
+    )
+    hint_clean = (genre_hint or "").strip() or "Giữ sát sắc thái nguyên tác, tiếng Việt tự nhiên, mạch lạc."
+    user_prompt = (
+        (f"Tên bộ truyện: {series_title}\n" if series_title else "")
+        + f"Ngôn ngữ gốc: {lang_label}\n"
+        + f"Thể loại / Gu đọc mong muốn: {hint_clean}\n\n"
+        + "Đoạn trích mẫu từ nguyên tác:\n"
+        + "\n\n---\n\n".join(snippets)
+        + "\n\nHãy phân tích kỹ văn phong, nhịp truyện, đại từ/hội thoại và các yếu tố đặc thù trong đoạn trích trên để thiết kế bộ Prompt tối ưu gồm 5 trường JSON: suggested_name, description, role_prompt, task_prompt, style_prompt."
+    )
+
+    override_models = [model_override.strip()] if model_override and model_override.strip() else None
+    if pool is not None:
+        resp = pool.generate_content(
+            user_prompt,
+            system_instruction=_PROMPT_SUGGEST_SYSTEM,
+            temperature=0.4,
+            response_mime_type="application/json",
+            task_type="translate_main",
+            models=override_models,
+            thinking_level=thinking_level,
+        )
+    else:
+        resp = ai_router.generate_content(
+            user_prompt,
+            system_instruction=_PROMPT_SUGGEST_SYSTEM,
+            temperature=0.4,
+            response_mime_type="application/json",
+            task_type="translate_main",
+            models=override_models,
+            thinking_level=thinking_level,
+            provider_override=provider_override,
+            db_path=db_path,
+        )
+
+    data = _extract_json_dict(resp.text)
+    role_p = str(data.get("role_prompt") or "").strip() or DEFAULT_ROLE_FALLBACK
+    task_p = str(data.get("task_prompt") or "").strip() or DEFAULT_TASK_FALLBACK
+    style_p = str(data.get("style_prompt") or "").strip() or DEFAULT_STYLE_FALLBACK
+    suggested_name = str(data.get("suggested_name") or "").strip()[:80] or (
+        f"Mẫu riêng · {series_title[:40]}" if series_title else "Mẫu gợi ý từ chương mẫu"
+    )
+    description = str(data.get("description") or "").strip()[:240]
+
+    return {
+        "suggested_name": suggested_name,
+        "description": description,
+        "role_prompt": role_p,
+        "task_prompt": task_p,
+        "style_prompt": style_p,
+        "used_slot": resp.slot_id,
+    }

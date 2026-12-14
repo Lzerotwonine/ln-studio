@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
   ExternalLink,
   Globe,
   HelpCircle,
@@ -21,6 +22,8 @@ import {
   SlidersHorizontal,
   Sparkles,
   Square,
+  Terminal,
+  Wand2,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -35,6 +38,7 @@ import {
   buildChapterWebPrompt,
   createPreset,
   extractErrorMessage,
+  fetchAiSources,
   fetchPresets,
   fetchTranslateStatus,
   getTranslateEventsUrl,
@@ -44,17 +48,21 @@ import {
   resumeTranslationJob,
   startTranslationJob,
   stopTranslationJob,
+  suggestPromptFromSampleApi,
   updatePreset,
   updateSeries,
 } from '../lib/api'
 import { getCached, isDataEqual, setCached } from '../lib/viewCache'
 import type {
+  ActiveAiProvider,
+  AiSourcesConfig,
   AppNotification,
   BackgroundJobItem,
   GlobalSaveState,
   HybridConfig,
   PromptPreset,
   Series,
+  ThinkingLevel,
   TranslateChapterRow,
   TranslateLogEvent,
   TranslateStatusResponse,
@@ -76,6 +84,7 @@ interface TranslateTabProps {
   runningJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
   modelOverride?: string
+  thinkingLevelOverride?: ThinkingLevel | null
   onSaveStateChange?: (state: GlobalSaveState) => void
   onNotifySystem?: (
     item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
@@ -236,12 +245,54 @@ export function TranslateTab({
   runningJobs = [],
   onRefreshJobs,
   modelOverride = '',
+  thinkingLevelOverride = null,
   onSaveStateChange,
   onNotifySystem,
 }: TranslateTabProps) {
   const [execChannel, setExecChannel] = useState<ExecutionChannel>(
     loadSavedTranslateChannel,
   )
+  const [aiSourcesCfg, setAiSourcesCfg] = useState<AiSourcesConfig>(() =>
+    getCached<AiSourcesConfig>('ai-sources') ?? {
+      default_provider: 'gemini_api',
+      gemini_max_output_tokens: 65536,
+      agy_path: '',
+      agy_reasoning: 'auto',
+      agy_timeout_sec: 600,
+      agy_retries: 2,
+      web_ai_url: 'https://gemini.google.com/app',
+      web_file_threshold_chars: 18000,
+      web_file_attach_instruction:
+        'Hãy đọc toàn bộ hướng dẫn và nguyên tác trong tệp prompt.md đính kèm, sau đó dịch đầy đủ 1:1 sang tiếng Việt theo đúng khung ===TITLE=== / ===CONTENT=== / ===END===.',
+    },
+  )
+  const [providerOverride, setProviderOverride] = useState<ActiveAiProvider | null>(null)
+  const activeAutoProvider: ActiveAiProvider =
+    providerOverride ?? aiSourcesCfg.default_provider
+
+  // Suggest Prompt from Sample Modal state
+  const [suggestModalOpen, setSuggestModalOpen] = useState(false)
+  const [suggestGenreHint, setSuggestGenreHint] = useState('')
+  const [suggestSampleText, setSuggestSampleText] = useState('')
+  const [suggestingPrompt, setSuggestingPrompt] = useState(false)
+
+  useEffect(() => {
+    const cached = getCached<AiSourcesConfig>('ai-sources')
+    if (cached) {
+      setAiSourcesCfg(cached)
+      return
+    }
+    let active = true
+    fetchAiSources()
+      .then((res) => {
+        setCached('ai-sources', res)
+        if (active) setAiSourcesCfg(res)
+      })
+      .catch(() => {})
+    return () => {
+      active = false
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -937,6 +988,8 @@ export function TranslateTab({
         pre_mask: preMask,
         mature_mode: matureMode,
         model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
+        provider_override: activeAutoProvider,
         only_uncompleted: onlyUncompleted,
         only_failed_or_blocked: onlyFailedOrBlocked,
       })
@@ -1023,6 +1076,8 @@ export function TranslateTab({
         pre_mask: preMask,
         mature_mode: matureMode,
         model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
+        provider_override: activeAutoProvider,
       })
       setStatusData(res)
       void onRefreshJobs?.()
@@ -1033,6 +1088,52 @@ export function TranslateTab({
       setErrorMsg(extractErrorMessage(err))
     } finally {
       setRetranslatingId(null)
+    }
+  }
+
+  const handleDownloadPromptMd = () => {
+    if (!webPrompt) return
+    const blob = new Blob([webPrompt.combined_prompt], {
+      type: 'text/markdown;charset=utf-8',
+    })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `chuong_${webPrompt.chapter_index}_prompt.md`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
+    notify(`Đã tải tệp chuong_${webPrompt.chapter_index}_prompt.md.`)
+  }
+
+  const handleRunSuggestPrompt = async () => {
+    if (!selectedVolume && !suggestSampleText.trim()) return
+    setSuggestingPrompt(true)
+    setErrorMsg(null)
+    try {
+      const res = await suggestPromptFromSampleApi({
+        volume_id: suggestSampleText.trim() ? null : selectedVolume?.id ?? null,
+        sample_text: suggestSampleText.trim() || null,
+        source_lang: selectedSeries?.source_lang ?? 'ja',
+        genre_hint: suggestGenreHint.trim(),
+        model_override: modelOverride || null,
+        thinking_level: thinkingLevelOverride || null,
+        provider_override: activeAutoProvider,
+      })
+      setRolePrompt(res.role_prompt)
+      setTaskPrompt(res.task_prompt)
+      setStylePrompt(res.style_prompt)
+      setSelectedPresetId('')
+      if (res.suggested_name) {
+        setNewPresetName(res.suggested_name)
+      }
+      setSuggestModalOpen(false)
+      notify(`Đã điền gợi ý Prompt “${res.suggested_name}” vào 3 ô. Hãy xem lại và bấm Lưu.`)
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSuggestingPrompt(false)
     }
   }
 
@@ -1212,19 +1313,19 @@ export function TranslateTab({
               <button
                 type="button"
                 onClick={() => setExecChannel('api')}
-                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   execChannel === 'api'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
                 }`}
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                Dịch qua API
+                Dịch tự động
               </button>
               <button
                 type="button"
                 onClick={() => setExecChannel('web')}
-                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer ${
+                className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer whitespace-nowrap ${
                   execChannel === 'web'
                     ? 'bg-white dark:bg-zinc-900 text-emerald-700 dark:text-emerald-300 shadow-xs font-semibold'
                     : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-zinc-200'
@@ -1234,6 +1335,37 @@ export function TranslateTab({
                 Dịch qua Web
               </button>
             </div>
+
+            {execChannel === 'api' && (
+              <div
+                className="inline-flex items-center rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 p-0.5 text-[11px] shrink-0"
+                title="Đổi nhanh nguồn xử lý cho phiên dịch tự động (API hoặc Antigravity CLI)"
+              >
+                <button
+                  type="button"
+                  onClick={() => setProviderOverride('gemini_api')}
+                  className={`!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    activeAutoProvider === 'gemini_api'
+                      ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs font-semibold'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800'
+                  }`}
+                >
+                  API
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProviderOverride('agy_cli')}
+                  className={`!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                    activeAutoProvider === 'agy_cli'
+                      ? 'bg-white dark:bg-zinc-800 text-violet-700 dark:text-violet-300 shadow-xs font-semibold'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800'
+                  }`}
+                >
+                  <Terminal className="w-3 h-3" />
+                  CLI
+                </button>
+              </div>
+            )}
 
             <div
               role="radiogroup"
@@ -1407,7 +1539,7 @@ export function TranslateTab({
           ) : (
             <div className="flex flex-wrap items-center gap-2 shrink-0">
               <a
-                href="https://gemini.google.com/app"
+                href={aiSourcesCfg.web_ai_url || 'https://gemini.google.com/app'}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-100"
@@ -1545,6 +1677,16 @@ export function TranslateTab({
 
                 <button
                   type="button"
+                  data-suggest-prompt-btn="1"
+                  onClick={() => setSuggestModalOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border border-violet-200 dark:border-violet-500/40 bg-violet-50/80 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  Gợi ý từ chương mẫu
+                </button>
+
+                <button
+                  type="button"
                   disabled={savingSeriesPrompt}
                   onClick={() => void handleSavePromptToSeries()}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
@@ -1567,6 +1709,71 @@ export function TranslateTab({
                 </button>
               </div>
             </div>
+
+            {suggestModalOpen && (
+              <div
+                data-suggest-prompt-panel="1"
+                className="p-3.5 rounded-xl border border-violet-200 dark:border-violet-500/35 bg-white dark:bg-zinc-900 space-y-2.5"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-semibold text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
+                    <Wand2 className="w-3.5 h-3.5" />
+                    Tạo gợi ý Prompt riêng từ chương mẫu
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSuggestModalOpen(false)}
+                    className="!min-h-0 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Thể loại / Gu đọc mong muốn
+                    </label>
+                    <input
+                      type="text"
+                      value={suggestGenreHint}
+                      onChange={(e) => setSuggestGenreHint(e.target.value)}
+                      placeholder="VD: Dark fantasy u ám, hài hước đời thường, chiến thuật game..."
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Đoạn trích tùy chọn (để trống để tự lấy 1–2 chương đầu của tập)
+                    </label>
+                    <input
+                      type="text"
+                      value={suggestSampleText}
+                      onChange={(e) => setSuggestSampleText(e.target.value)}
+                      placeholder="Để trống để tự động đọc chương đầu của tập hiện tại..."
+                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSuggestModalOpen(false)}
+                    className="!min-h-0 px-3 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Đóng
+                  </button>
+                  <button
+                    type="button"
+                    disabled={suggestingPrompt || (!selectedVolume && !suggestSampleText.trim())}
+                    onClick={() => void handleRunSuggestPrompt()}
+                    className="!min-h-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white cursor-pointer"
+                  >
+                    <Wand2 className="w-3.5 h-3.5" />
+                    {suggestingPrompt ? 'Đang phân tích...' : 'Phân tích & Điền vào 3 ô'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {saveAsPresetOpen && (
               <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900">
@@ -2267,6 +2474,45 @@ export function TranslateTab({
 
                     <button
                       type="button"
+                      disabled={!webPrompt || webPromptLoading}
+                      onClick={handleDownloadPromptMd}
+                      data-download-prompt-md="1"
+                      title="Tải gói Prompt dạng tệp prompt.md để đính kèm vào Gemini Web khi chương dài"
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border disabled:opacity-45 cursor-pointer ${
+                        webPrompt &&
+                        webPrompt.combined_prompt.length >=
+                          aiSourcesCfg.web_file_threshold_chars
+                          ? 'border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 font-semibold'
+                          : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Tải prompt.md
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!webPrompt || webPromptLoading}
+                      onClick={() =>
+                        void copyTextToClipboard(
+                          aiSourcesCfg.web_file_attach_instruction,
+                          'short_attach',
+                          'câu lệnh ngắn kèm tệp',
+                        )
+                      }
+                      title="Sao chép câu lệnh ngắn để dán vào khung chat sau khi đính kèm tệp prompt.md"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer"
+                    >
+                      {copiedKey === 'short_attach' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-600" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      Lệnh ngắn
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setWebPreviewOpen((o) => !o)}
                       className="inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs text-slate-600 dark:text-zinc-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer ml-auto"
                     >
@@ -2279,6 +2525,14 @@ export function TranslateTab({
                     </button>
                   </div>
 
+                  {webPrompt &&
+                    webPrompt.combined_prompt.length >=
+                      aiSourcesCfg.web_file_threshold_chars && (
+                      <div className="text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-500/10 border border-amber-200/80 dark:border-amber-500/30 rounded-lg px-2.5 py-1.5">
+                        Gói Prompt dài ({webPrompt.combined_prompt.length.toLocaleString('vi-VN')} ký tự) — nên bấm <strong>Tải prompt.md</strong> đính kèm vào Gemini Web rồi dán <strong>Lệnh ngắn</strong>.
+                      </div>
+                    )}
+
                   {webPreviewOpen && webPrompt && (
                     <pre className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-[11px] font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-slate-700 dark:text-zinc-300">
                       {webPrompt.combined_prompt}
@@ -2286,9 +2540,12 @@ export function TranslateTab({
                   )}
                 </div>
 
-                {/* Step 2: Paste AI Output */}
-                <div className="flex-1 min-h-0 flex flex-col space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
+                {/* Step 2: Paste AI Output (shrink-0 + min-h-[240px] so expanding Step 1 NEVER overlaps Step 2!) */}
+                <div
+                  data-web-step2="1"
+                  className="shrink-0 flex-1 min-h-[240px] flex flex-col space-y-1.5"
+                >
+                  <div className="flex items-center justify-between text-xs shrink-0">
                     <label className="font-semibold text-slate-700 dark:text-zinc-200">
                       Bước 2 · Dán kết quả AI trả về
                     </label>
@@ -2299,8 +2556,8 @@ export function TranslateTab({
                   <textarea
                     value={webPasteText}
                     onChange={(e) => setWebPasteText(e.target.value)}
-                    placeholder="Dán kết quả"
-                    className="flex-1 min-h-[160px] w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm font-serif leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-none"
+                    placeholder="Dán kết quả từ Gemini Web (khung ===TITLE=== / ===CONTENT=== / ===END===)..."
+                    className="flex-1 min-h-[190px] w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm font-serif leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-y"
                   />
                 </div>
 

@@ -927,9 +927,51 @@ export type TaskModelKey =
   | 'sensitive_scan'
   | 'proofread_retranslate'
 
+export type ThinkingLevel = 'auto' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+export type AiProviderChoice = 'auto' | 'gemini_api' | 'agy_cli'
+export type ActiveAiProvider = 'gemini_api' | 'agy_cli'
+
+export const MODEL_THINKING_SUPPORT: Record<
+  string,
+  { levels: ThinkingLevel[]; defaultLevel: ThinkingLevel }
+> = {
+  'gemini-4-hydrogen': {
+    levels: ['auto', 'low', 'medium', 'high', 'xhigh'],
+    defaultLevel: 'high',
+  },
+  'gemini-3.8-flash': {
+    levels: ['auto', 'low', 'medium', 'high'],
+    defaultLevel: 'medium',
+  },
+  'gemini-3.6-flash': {
+    levels: ['auto', 'minimal', 'low', 'medium', 'high'],
+    defaultLevel: 'medium',
+  },
+}
+
+export const THINKING_LEVEL_META: Record<
+  ThinkingLevel,
+  { label: string; short: string; desc: string }
+> = {
+  auto: { label: 'Tự động', short: 'TĐ', desc: 'Để model tự quyết định độ sâu suy luận' },
+  minimal: { label: 'Tối thiểu', short: 'Min', desc: 'Nhanh nhất, gần như không suy nghĩ thêm' },
+  low: { label: 'Thấp', short: 'Thấp', desc: 'Suy nghĩ nhẹ, cân bằng tốc độ' },
+  medium: { label: 'Trung bình', short: 'Vừa', desc: 'Cân bằng chất lượng văn phong và tốc độ' },
+  high: { label: 'Cao', short: 'Cao', desc: 'Phân tích sâu ngữ cảnh, xưng hô và văn phong' },
+  xhigh: { label: 'Rất cao', short: 'R.Cao', desc: 'Suy luận tối đa cho đoạn khó (chỉ model hỗ trợ)' },
+}
+
+export function getSupportedThinkingLevels(modelId: string | null | undefined): ThinkingLevel[] {
+  const key = (modelId || '').trim().toLowerCase()
+  const entry = MODEL_THINKING_SUPPORT[key]
+  return entry ? entry.levels : ['auto']
+}
+
 export interface TaskModelAssignment {
   primary: string
   fallbacks: string[]
+  thinking_level?: ThinkingLevel
+  provider?: AiProviderChoice
 }
 
 export interface TaskModelsResponse {
@@ -1241,6 +1283,64 @@ export const TAB_HEADER_META: Record<
   },
   settings: {
     title: 'Cài đặt',
-    subtitle: 'Quản lý khóa API, gán Model AI theo tác vụ, giao diện, Prompt mẫu và tài liệu tham chiếu.',
+    subtitle: 'Quản lý Nguồn AI, phân bổ Model theo tác vụ, điện thoại qua LAN, giao diện và Prompt mẫu.',
   },
+}
+
+// ---------- Batch S: AI Sources, Antigravity CLI, Prompt Suggest & LAN ----------
+
+export interface AiSourcesConfig {
+  default_provider: ActiveAiProvider
+  gemini_max_output_tokens: number
+  agy_path: string
+  agy_reasoning: 'auto' | 'low' | 'medium' | 'high'
+  agy_timeout_sec: number
+  agy_retries: number
+  web_ai_url: string
+  web_file_threshold_chars: number
+  web_file_attach_instruction: string
+}
+
+export interface AgyStatusResponse {
+  installed: boolean
+  binary_path: string
+  version: string
+  authenticated: boolean
+  models: string[]
+  error: string | null
+}
+
+export interface PromptSuggestRequest {
+  volume_id?: number | null
+  sample_text?: string | null
+  source_lang?: SourceLang | null
+  genre_hint?: string
+  model_override?: string | null
+  thinking_level?: ThinkingLevel | null
+  provider_override?: ActiveAiProvider | null
+}
+
+export interface PromptSuggestResponse {
+  suggested_name: string
+  description: string
+  role_prompt: string
+  task_prompt: string
+  style_prompt: string
+  used_slot: string
+}
+
+export interface LanSettingsResponse {
+  enabled: boolean
+  pin: string
+  lan_urls: string[]
+  primary_url: string
+  qr_svg: string
+  port: number
+}
+
+export interface LanAuthStatusResponse {
+  is_loopback: boolean
+  lan_enabled: boolean
+  authenticated: boolean
+  requires_pin: boolean
 }

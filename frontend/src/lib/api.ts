@@ -39,6 +39,7 @@ const baseURL = import.meta.env.VITE_API_BASE_URL || ''
 
 export const http = axios.create({
   baseURL,
+  withCredentials: true,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -359,6 +360,7 @@ export async function translateNewGlossaryTerms(
     batch_size?: number
     max_rounds?: number
     model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
   },
 ): Promise<import('../types').BackgroundJobItem> {
   const { data } = await http.post<import('../types').BackgroundJobItem>(
@@ -368,6 +370,7 @@ export async function translateNewGlossaryTerms(
       batch_size: options?.batch_size ?? 400,
       max_rounds: options?.max_rounds ?? 3,
       model_override: options?.model_override || null,
+      thinking_level: options?.thinking_level || null,
     },
   )
   return data
@@ -376,10 +379,11 @@ export async function translateNewGlossaryTerms(
 export async function fixSeriesHanVietApi(
   seriesId: number,
   modelOverride?: string | null,
+  thinkingLevel?: import('../types').ThinkingLevel | null,
 ): Promise<import('../types').BackgroundJobItem> {
   const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/series/${seriesId}/glossary/fix-han-viet`,
-    { model_override: modelOverride || null },
+    { model_override: modelOverride || null, thinking_level: thinkingLevel || null },
   )
   return data
 }
@@ -517,6 +521,7 @@ export async function translateSelectedGlossaryTerms(
     batch_size?: number
     max_rounds?: number
     model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
   },
 ): Promise<import('../types').BackgroundJobItem> {
   const { data } = await http.post<import('../types').BackgroundJobItem>(
@@ -529,6 +534,7 @@ export async function translateSelectedGlossaryTerms(
       batch_size: payload.batch_size ?? 400,
       max_rounds: payload.max_rounds ?? 3,
       model_override: payload.model_override || null,
+      thinking_level: payload.thinking_level || null,
     },
   )
   return data
@@ -635,10 +641,15 @@ export async function runMapPhaseApi(
   volumeId: number,
   forceRerun = false,
   modelOverride?: string | null,
+  thinkingLevel?: import('../types').ThinkingLevel | null,
 ): Promise<import('../types').BackgroundJobItem> {
   const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/volumes/${volumeId}/continuity/map`,
-    { force_rerun: forceRerun, model_override: modelOverride || null },
+    {
+      force_rerun: forceRerun,
+      model_override: modelOverride || null,
+      thinking_level: thinkingLevel || null,
+    },
   )
   return data
 }
@@ -647,10 +658,15 @@ export async function runReducePhaseApi(
   volumeId: number,
   skipAiSummary = false,
   modelOverride?: string | null,
+  thinkingLevel?: import('../types').ThinkingLevel | null,
 ): Promise<import('../types').BackgroundJobItem> {
   const { data } = await http.post<import('../types').BackgroundJobItem>(
     `/api/volumes/${volumeId}/continuity/reduce`,
-    { skip_ai_summary: skipAiSummary, model_override: modelOverride || null },
+    {
+      skip_ai_summary: skipAiSummary,
+      model_override: modelOverride || null,
+      thinking_level: thinkingLevel || null,
+    },
   )
   return data
 }
@@ -927,6 +943,8 @@ export async function startTranslationJob(
     pre_mask?: boolean
     mature_mode?: boolean
     model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
+    provider_override?: import('../types').ActiveAiProvider | null
     only_uncompleted?: boolean
     only_failed_or_blocked?: boolean
   },
@@ -990,6 +1008,8 @@ export async function retranslateSingleChapter(
     pre_mask?: boolean
     mature_mode?: boolean
     model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
+    provider_override?: import('../types').ActiveAiProvider | null
   },
 ): Promise<{
   chapter_id: number
@@ -1079,6 +1099,7 @@ export async function fetchChapterProofread(
 export async function saveChapterTranslation(
   chapterId: number,
   translatedText: string,
+  expectedUpdatedAt?: string | null,
 ): Promise<{
   chapter_id: number
   status: string
@@ -1088,6 +1109,7 @@ export async function saveChapterTranslation(
 }> {
   const { data } = await http.patch(`/api/chapters/${chapterId}/translation`, {
     translated_text: translatedText,
+    expected_updated_at: expectedUpdatedAt ?? null,
   })
   return data
 }
@@ -1153,6 +1175,7 @@ export async function retranslateChapterSelection(
     instruction?: string
     temperature?: number
     model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
   },
 ): Promise<RetranslateSelectionResponse> {
   const { data } = await http.post<RetranslateSelectionResponse>(
@@ -1463,4 +1486,93 @@ export async function importChapterWebTranslation(
     import('../types').WebImportTranslationResponse
   >(`/api/chapters/${chapterId}/web-import`, payload)
   return data
+}
+
+// ---------- Batch S: AI Sources, Antigravity CLI, Prompt Suggest, LAN & Global SSE ----------
+
+export async function fetchAiSources(): Promise<
+  import('../types').AiSourcesConfig
+> {
+  const { data } = await http.get<import('../types').AiSourcesConfig>(
+    '/api/settings/ai-sources',
+  )
+  return data
+}
+
+export async function updateAiSources(
+  payload: import('../types').AiSourcesConfig,
+): Promise<import('../types').AiSourcesConfig> {
+  const { data } = await http.put<import('../types').AiSourcesConfig>(
+    '/api/settings/ai-sources',
+    payload,
+  )
+  return data
+}
+
+export async function fetchAgyStatus(
+  customPath?: string,
+): Promise<import('../types').AgyStatusResponse> {
+  const { data } = await http.get<import('../types').AgyStatusResponse>(
+    '/api/settings/agy/status',
+    { params: customPath !== undefined ? { custom_path: customPath } : undefined },
+  )
+  return data
+}
+
+export async function suggestPromptFromSampleApi(
+  payload: import('../types').PromptSuggestRequest,
+): Promise<import('../types').PromptSuggestResponse> {
+  const { data } = await http.post<import('../types').PromptSuggestResponse>(
+    '/api/presets/suggest',
+    payload,
+  )
+  return data
+}
+
+export async function fetchLanSettings(): Promise<
+  import('../types').LanSettingsResponse
+> {
+  const { data } = await http.get<import('../types').LanSettingsResponse>(
+    '/api/settings/lan',
+  )
+  return data
+}
+
+export async function updateLanSettings(payload: {
+  enabled?: boolean
+  pin?: string
+  regenerate_pin?: boolean
+}): Promise<import('../types').LanSettingsResponse> {
+  const { data } = await http.put<import('../types').LanSettingsResponse>(
+    '/api/settings/lan',
+    payload,
+  )
+  return data
+}
+
+export async function fetchLanAuthStatus(): Promise<
+  import('../types').LanAuthStatusResponse
+> {
+  const { data } = await http.get<import('../types').LanAuthStatusResponse>(
+    '/api/auth/lan/status',
+  )
+  return data
+}
+
+export async function verifyLanPinApi(
+  pin: string,
+): Promise<import('../types').LanAuthStatusResponse> {
+  const { data } = await http.post<import('../types').LanAuthStatusResponse>(
+    '/api/auth/lan/verify',
+    { pin },
+  )
+  return data
+}
+
+export async function logoutLanSessionApi(): Promise<void> {
+  await http.post('/api/auth/lan/logout')
+}
+
+export function getGlobalEventsUrl(): string {
+  return `${baseURL}/api/events/stream`
 }

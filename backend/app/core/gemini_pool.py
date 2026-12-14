@@ -18,12 +18,14 @@ from google import genai
 from google.genai import types
 
 from app.core.database import (
+    DEFAULT_AI_SOURCES_CONFIG,
     DEFAULT_MODEL_LIMITS,
     DEFAULT_MODELS,
     DEFAULT_TASK_MODELS,
     TASK_MODEL_KEYS,
     db_session,
     get_setting,
+    resolve_thinking_level_for_model,
 )
 
 logger = logging.getLogger(__name__)
@@ -571,6 +573,26 @@ class GeminiPool:
             else:
                 self._in_flight[slot_id] = cur - 1
 
+    def _load_task_thinking_level(
+        self,
+        conn: sqlite3.Connection,
+        task_type: str | None,
+        override_level: str | None = None,
+    ) -> str:
+        if override_level and override_level.strip():
+            return override_level.strip().lower()
+        if task_type and task_type in TASK_MODEL_KEYS:
+            raw_task_models = get_setting(conn, "task_models", None)
+            if isinstance(raw_task_models, dict):
+                entry = raw_task_models.get(task_type)
+                if isinstance(entry, dict):
+                    lvl = str(entry.get("thinking_level") or "").strip().lower()
+                    if lvl:
+                        return lvl
+            default_entry = DEFAULT_TASK_MODELS.get(task_type) or {}
+            return str(default_entry.get("thinking_level") or "auto").strip().lower()
+        return "auto"
+
     def generate_content(
         self,
         prompt: str,
@@ -583,9 +605,10 @@ class GeminiPool:
         safety_settings: list[Any] | None = None,
         task_type: str | None = None,
         models: Iterable[str] | None = None,
+        thinking_level: str | None = None,
         max_503_rounds_per_model: int = 1,
     ) -> PoolResponse:
-        """Execute a Gemini generation call with automatic key/model failover and quota tracking."""
+        """Execute a Gemini generation call with automatic key/model failover, per-model ThinkingConfig, and quota tracking."""
         today = self._today_fn()
         with db_session(self.db_path) as conn:
             active_keys = self._load_active_keys(conn)
@@ -593,26 +616,41 @@ class GeminiPool:
                 conn, override_models=models, task_type=task_type
             )
             limits_map = self._load_model_limits(conn)
+            effective_thinking_req = self._load_task_thinking_level(
+                conn, task_type, override_level=thinking_level
+            )
+            ai_sources = get_setting(conn, "ai_sources", None) or {}
+            configured_max_tokens = int(
+                ai_sources.get(
+                    "gemini_max_output_tokens",
+                    DEFAULT_AI_SOURCES_CONFIG["gemini_max_output_tokens"],
+                )
+                or 0
+            )
             if not active_keys:
                 raise NoAvailableSlotsError("Không có API Key nào đang hoạt động.")
             if not target_models:
                 raise NoAvailableSlotsError("Danh sách model cấu hình đang trống.")
             self._ensure_and_rollover_slots(conn, active_keys, target_models, today)
 
-        config_kwargs: dict[str, Any] = {}
+        base_config_kwargs: dict[str, Any] = {}
         if system_instruction:
-            config_kwargs["system_instruction"] = system_instruction
+            base_config_kwargs["system_instruction"] = system_instruction
         if temperature is not None:
-            config_kwargs["temperature"] = temperature
-        if max_output_tokens is not None:
-            config_kwargs["max_output_tokens"] = max_output_tokens
+            base_config_kwargs["temperature"] = temperature
+        eff_max_tokens = (
+            max_output_tokens
+            if max_output_tokens is not None
+            else (configured_max_tokens if configured_max_tokens > 0 else None)
+        )
+        if eff_max_tokens is not None:
+            base_config_kwargs["max_output_tokens"] = eff_max_tokens
         if response_mime_type is not None:
-            config_kwargs["response_mime_type"] = response_mime_type
+            base_config_kwargs["response_mime_type"] = response_mime_type
         if response_schema is not None:
-            config_kwargs["response_schema"] = response_schema
+            base_config_kwargs["response_schema"] = response_schema
         if safety_settings is not None:
-            config_kwargs["safety_settings"] = safety_settings
-        gen_config = types.GenerateContentConfig(**config_kwargs) if config_kwargs else None
+            base_config_kwargs["safety_settings"] = safety_settings
 
         attempts = 0
         errors: list[str] = []
@@ -622,6 +660,29 @@ class GeminiPool:
             rpm_limit, rpd_limit = self._limits_for_model(limits_map, model_id)
             model_503_count = 0
             tried_keys_this_model: set[str] = set()
+
+            # Build per-model GenerateContentConfig so ThinkingConfig is ONLY attached to models that support it
+            model_config_kwargs = dict(base_config_kwargs)
+            sdk_thinking_level = resolve_thinking_level_for_model(
+                model_id, effective_thinking_req
+            )
+            if sdk_thinking_level and hasattr(types, "ThinkingConfig"):
+                try:
+                    model_config_kwargs["thinking_config"] = types.ThinkingConfig(
+                        thinking_level=sdk_thinking_level
+                    )
+                except Exception as exc:
+                    logger.debug(
+                        "Skipping ThinkingConfig(%s) for %s: %s",
+                        sdk_thinking_level,
+                        model_id,
+                        exc,
+                    )
+            gen_config = (
+                types.GenerateContentConfig(**model_config_kwargs)
+                if model_config_kwargs
+                else None
+            )
 
             for round_idx in range(max(1, max_503_rounds_per_model)):
                 if round_idx > 0:

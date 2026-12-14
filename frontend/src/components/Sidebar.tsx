@@ -10,7 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import type { NavSection, Series, TaskModelKey, Volume } from '../types'
+import type { NavSection, Series, TaskModelKey, ThinkingLevel, Volume } from '../types'
 import { formatVolumeLabel, LANG_META, MODE_META } from '../types'
 import { TaskModelSelector } from './TaskModelSelector'
 
@@ -27,6 +27,8 @@ interface SidebarProps {
   onSelectVolume: (volume: Volume | null) => void
   modelOverrides: Partial<Record<TaskModelKey, string>>
   onChangeModelOverride: (taskKey: TaskModelKey, modelId: string) => void
+  thinkingOverrides?: Partial<Record<TaskModelKey, ThinkingLevel | ''>>
+  onChangeThinkingOverride?: (taskKey: TaskModelKey, level: ThinkingLevel | '') => void
 }
 
 const PRIMARY_NAV_ITEMS: Array<{
@@ -71,6 +73,8 @@ export function Sidebar({
   onSelectVolume,
   modelOverrides,
   onChangeModelOverride,
+  thinkingOverrides,
+  onChangeThinkingOverride,
 }: SidebarProps) {
   const handleSelect = (id: NavSection) => {
     onSelectSection(id)
@@ -257,6 +261,12 @@ export function Sidebar({
               variant="sidebar"
               value={modelOverrides[activeTaskKey] ?? ''}
               onChange={(val) => onChangeModelOverride(activeTaskKey, val)}
+              thinkingLevel={thinkingOverrides?.[activeTaskKey] ?? ''}
+              onChangeThinkingLevel={
+                onChangeThinkingOverride
+                  ? (lvl) => onChangeThinkingOverride(activeTaskKey, lvl)
+                  : undefined
+              }
             />
           </div>
         )}
