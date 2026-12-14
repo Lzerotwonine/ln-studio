@@ -707,7 +707,8 @@ def resolve_relationships_for_volume(
     volume_number: int,
 ) -> list[Any]:
     """Return the effective relationship row per directed pair (source -> target) for `volume_number`,
-    picking the milestone with the greatest `valid_from_vol <= volume_number`.
+    picking the milestone with the greatest `valid_from_vol <= volume_number` and excluding pairs
+    involving characters that do not appear until a later volume.
     """
     return conn.execute(
         """
@@ -720,6 +721,8 @@ def resolve_relationships_for_volume(
         JOIN characters sc ON sc.id = r.source_char_id
         JOIN characters tc ON tc.id = r.target_char_id
         WHERE r.series_id = ?
+          AND COALESCE(sc.first_seen_vol, 1) <= ?
+          AND COALESCE(tc.first_seen_vol, 1) <= ?
           AND r.valid_from_vol <= ?
           AND r.valid_from_vol = (
               SELECT MAX(r2.valid_from_vol)
@@ -731,7 +734,7 @@ def resolve_relationships_for_volume(
           )
         ORDER BY r.needs_review DESC, r.is_locked DESC, r.id ASC
         """,
-        (series_id, volume_number, volume_number),
+        (series_id, volume_number, volume_number, volume_number, volume_number),
     ).fetchall()
 
 
@@ -1153,6 +1156,11 @@ def run_reduce_and_merge(
                 )
                 relationships_updated += 1
             else:
+                eff_valid_vol = max(
+                    volume_number,
+                    int((chars_by_id.get(src_id) or {}).get("first_seen_vol") or 1),
+                    int((chars_by_id.get(tgt_id) or {}).get("first_seen_vol") or 1),
+                )
                 conn.execute(
                     """
                     INSERT INTO relationships (
@@ -1166,7 +1174,7 @@ def run_reduce_and_merge(
                         series_id,
                         src_id,
                         tgt_id,
-                        volume_number,
+                        eff_valid_vol,
                         inter.suggested_pair_vi,
                         inter_rtas,
                         note_combined,
@@ -1195,6 +1203,11 @@ def run_reduce_and_merge(
                     f"{MISSING_REVERSE_PREFIX} Đã có chiều {src_name} → {tgt_name} "
                     f"({rel['pair_pronoun'] or 'chưa chốt'}), cần duyệt chiều ngược {tgt_name} → {src_name}."
                 )
+                eff_rev_vol = max(
+                    volume_number,
+                    int((chars_by_id.get(a) or {}).get("first_seen_vol") or 1),
+                    int((chars_by_id.get(b) or {}).get("first_seen_vol") or 1),
+                )
                 conn.execute(
                     """
                     INSERT INTO relationships (
@@ -1208,7 +1221,7 @@ def run_reduce_and_merge(
                         series_id,
                         b,
                         a,
-                        volume_number,
+                        eff_rev_vol,
                         float(rel["rtas_score"] or 3.5),
                         warning_note,
                         str(rel["evidence_quote"] or ""),

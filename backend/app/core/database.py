@@ -727,6 +727,33 @@ def init_db(db_path: Path | str | None = None) -> Path:
                         f"ALTER TABLE relationships ADD COLUMN {col_name} {col_def}"
                     )
 
+        # Idempotent repair (Batch R): if a relationship has valid_from_vol earlier than
+        # MAX(source.first_seen_vol, target.first_seen_vol) (caused by legacy DEFAULT 1 migration),
+        # bump valid_from_vol to that minimum physically possible volume when no conflict exists.
+        mismatched_rels = conn.execute(
+            """
+            SELECT r.id, r.series_id, r.source_char_id, r.target_char_id,
+                   MAX(COALESCE(sc.first_seen_vol, 1), COALESCE(tc.first_seen_vol, 1)) AS min_vol
+            FROM relationships r
+            JOIN characters sc ON sc.id = r.source_char_id
+            JOIN characters tc ON tc.id = r.target_char_id
+            WHERE COALESCE(r.valid_from_vol, 1) < MAX(COALESCE(sc.first_seen_vol, 1), COALESCE(tc.first_seen_vol, 1))
+            """
+        ).fetchall()
+        for mr in mismatched_rels:
+            exists_target = conn.execute(
+                """
+                SELECT 1 FROM relationships
+                WHERE series_id = ? AND source_char_id = ? AND target_char_id = ? AND valid_from_vol = ?
+                """,
+                (mr["series_id"], mr["source_char_id"], mr["target_char_id"], mr["min_vol"]),
+            ).fetchone()
+            if exists_target is None:
+                conn.execute(
+                    "UPDATE relationships SET valid_from_vol = ? WHERE id = ?",
+                    (int(mr["min_vol"]), int(mr["id"])),
+                )
+
         # Idempotent schema migration: reference_files table
         conn.execute(
             """

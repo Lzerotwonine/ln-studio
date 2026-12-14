@@ -443,13 +443,19 @@ export function ContinuityTab({
 
   const currentVolNum = selectedVolume?.volume_number ?? 1
 
+  const eligibleCharacters = useMemo(
+    () => characters.filter((c) => (c.first_seen_vol || 1) <= currentVolNum),
+    [characters, currentVolNum],
+  )
+
   const filteredCharacters = useMemo(() => {
     const needle = normalizeSearchText(rosterSearch)
-    return characters.filter((c) => {
-      if (rosterFilter === 'new_in_vol' && (c.first_seen_vol || 1) !== currentVolNum) {
+    return eligibleCharacters.filter((c) => {
+      const firstVol = c.first_seen_vol || 1
+      if (rosterFilter === 'new_in_vol' && firstVol !== currentVolNum) {
         return false
       }
-      if (rosterFilter === 'previous_vols' && (c.first_seen_vol || 1) === currentVolNum) {
+      if (rosterFilter === 'previous_vols' && firstVol >= currentVolNum) {
         return false
       }
       if (!needle) return true
@@ -467,7 +473,7 @@ export function ContinuityTab({
       )
       return haystack.includes(needle)
     })
-  }, [characters, rosterSearch, rosterFilter, currentVolNum, charPairDrafts])
+  }, [eligibleCharacters, rosterSearch, rosterFilter, currentVolNum, charPairDrafts])
 
   const filteredRelationships = useMemo(() => {
     const needle = normalizeSearchText(reviewSearch)
@@ -1059,10 +1065,12 @@ export function ContinuityTab({
   const remainingChapters = Math.max(0, totalChapters - summarizedChapters)
   const canResumeMap = summarizedChapters > 0 && remainingChapters > 0
 
-  const newInVolCount = characters.filter(
+  const newInVolCount = eligibleCharacters.filter(
     (c) => (c.first_seen_vol || 1) === currentVolNum,
   ).length
-  const prevVolsCount = characters.length - newInVolCount
+  const prevVolsCount = eligibleCharacters.filter(
+    (c) => (c.first_seen_vol || 1) < currentVolNum,
+  ).length
 
   const handleConfirmRerunMap = () => {
     if (
@@ -1103,7 +1111,7 @@ export function ContinuityTab({
                   : 'bg-slate-100 dark:bg-zinc-800 text-slate-500'
               }`}
             >
-              {characters.length}
+              {eligibleCharacters.length}
             </span>
           </button>
 
@@ -1255,7 +1263,7 @@ export function ContinuityTab({
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(
                   [
-                    { id: 'all', label: `Tất cả (${characters.length})` },
+                    { id: 'all', label: `Tất cả (${eligibleCharacters.length})` },
                     {
                       id: 'new_in_vol',
                       label: `Mới ở Tập ${currentVolNum} (${newInVolCount})`,

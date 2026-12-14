@@ -200,7 +200,8 @@ def test_character_first_seen_vol_ordering_and_backfill_migration(tmp_path: Path
         rel = conn.execute("SELECT valid_from_vol, pair_pronoun, is_locked FROM relationships WHERE id = 500").fetchone()
     assert int(c100["first_seen_vol"]) == 1
     assert int(c200["first_seen_vol"]) == 2
-    assert int(rel["valid_from_vol"]) == 1
+    # Beta first appeared in Vol 2, so relationship (Alpha -> Beta) is repaired to valid_from_vol=2 (Batch R)
+    assert int(rel["valid_from_vol"]) == 2
     assert str(rel["pair_pronoun"]) == "Tôi-Cậu"
     assert int(rel["is_locked"]) == 1
 

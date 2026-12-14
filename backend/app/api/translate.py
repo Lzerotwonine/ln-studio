@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 
+from app.core.database import db_session
 from app.models.schemas import (
     DebugContextResponse,
     RetranslateChapterRequest,
@@ -142,11 +143,13 @@ async def stream_volume_translation_events(volume_id: int) -> StreamingResponse:
 
 @router.post(
     "/chapters/{chapter_id}/retranslate",
-    response_model=SingleTranslateResultResponse,
+    response_model=SingleTranslateResultResponse | TranslateStatusResponse,
 )
 def retranslate_chapter(
-    chapter_id: int, payload: RetranslateChapterRequest | None = None
-) -> SingleTranslateResultResponse:
+    chapter_id: int,
+    payload: RetranslateChapterRequest | None = None,
+    background: bool = Query(default=False),
+) -> SingleTranslateResultResponse | TranslateStatusResponse:
     req = payload or RetranslateChapterRequest()
     opts = TranslationOptions(
         mode=req.mode,
@@ -161,6 +164,29 @@ def retranslate_chapter(
         mature_mode=req.mature_mode,
         model_override=req.model_override,
     )
+    if background:
+        with db_session() as conn:
+            row = conn.execute(
+                "SELECT volume_id FROM chapters WHERE id = ?",
+                (chapter_id,),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Không tìm thấy chương.")
+        try:
+            data = translation_job_manager.start_job(
+                int(row["volume_id"]),
+                chapter_ids=[chapter_id],
+                only_uncompleted=False,
+                options=opts,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc))
+        return TranslateStatusResponse(**data)
+
     try:
         res = translate_single_chapter(chapter_id, opts)
     except LookupError as exc:

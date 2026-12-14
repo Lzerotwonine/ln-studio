@@ -913,3 +913,138 @@ def retranslate_selection(
         "retranslated_text": cleaned_out,
         "used_slot": resp.slot_id,
     }
+
+
+_SINGLE_QUOTE_SMART_RE = re.compile(
+    r"(?<![A-Za-z])'(?![A-Za-z])|(?:(?<=^)|(?<=[\s(\[{“—-]))'|'(?=$|[\s.,!?;:)\]}”])"
+)
+
+
+def transform_quotes_text(text: str, kind: str) -> tuple[str, int]:
+    """Apply quote conversion safely to `text` and return (converted_text, replacement_count)."""
+    if not text:
+        return text, 0
+
+    count = 0
+    if kind == "double_to_curly":
+        is_open = True
+
+        def _rep_dq(_m: re.Match[str]) -> str:
+            nonlocal is_open, count
+            count += 1
+            out = "“" if is_open else "”"
+            is_open = not is_open
+            return out
+
+        return re.sub(r'"', _rep_dq, text), count
+
+    if kind == "curly_to_double":
+        out, n = re.subn(r"[“”]", '"', text)
+        return out, n
+
+    if kind == "single_to_curly":
+        is_open = True
+
+        def _rep_sq(_m: re.Match[str]) -> str:
+            nonlocal is_open, count
+            count += 1
+            out = "‘" if is_open else "’"
+            is_open = not is_open
+            return out
+
+        return _SINGLE_QUOTE_SMART_RE.sub(_rep_sq, text), count
+
+    if kind == "curly_to_single":
+        out, n = re.subn(r"[‘’]", "'", text)
+        return out, n
+
+    if kind == "jp_to_curly":
+        n_open = text.count("「")
+        n_close = text.count("」")
+        out = text.replace("「", "“").replace("」", "”")
+        return out, n_open + n_close
+
+    raise ValueError(f"Kiểu đổi dấu ngoặc không hợp lệ: {kind}")
+
+
+def transform_quotes_bulk(
+    scope: str,
+    kind: str,
+    *,
+    volume_id: int | None = None,
+    series_id: int | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Bulk-convert quotation marks across translated_text of a volume or an entire series."""
+    if scope == "volume":
+        if volume_id is None:
+            raise ValueError("Cần cung cấp volume_id khi đổi dấu ngoặc toàn tập.")
+    elif scope == "series":
+        if series_id is None:
+            raise ValueError("Cần cung cấp series_id khi đổi dấu ngoặc toàn bộ truyện.")
+    else:
+        raise ValueError(f"Phạm vi không hợp lệ: {scope}")
+
+    with db_session(db_path) as conn:
+        if scope == "volume":
+            vol = conn.execute(
+                "SELECT id FROM volumes WHERE id = ?", (volume_id,)
+            ).fetchone()
+            if vol is None:
+                raise LookupError("Không tìm thấy tập truyện.")
+            rows = conn.execute(
+                """
+                SELECT id, raw_text, masked_raw_text, translated_text
+                FROM chapters
+                WHERE volume_id = ? AND translated_text IS NOT NULL AND TRIM(translated_text) != ''
+                ORDER BY chapter_index ASC
+                """,
+                (volume_id,),
+            ).fetchall()
+        else:
+            ser = conn.execute(
+                "SELECT id FROM series WHERE id = ?", (series_id,)
+            ).fetchone()
+            if ser is None:
+                raise LookupError("Không tìm thấy bộ truyện.")
+            rows = conn.execute(
+                """
+                SELECT c.id, c.raw_text, c.masked_raw_text, c.translated_text
+                FROM chapters c
+                JOIN volumes v ON v.id = c.volume_id
+                WHERE v.series_id = ? AND c.translated_text IS NOT NULL AND TRIM(c.translated_text) != ''
+                ORDER BY v.volume_number ASC, c.chapter_index ASC
+                """,
+                (series_id,),
+            ).fetchall()
+
+        chapters_scanned = len(rows)
+        chapters_modified = 0
+        replacements_count = 0
+
+        for r in rows:
+            orig = str(r["translated_text"] or "")
+            converted, rep_count = transform_quotes_text(orig, kind)
+            if converted != orig and rep_count > 0:
+                src_ref = str(r["masked_raw_text"] or r["raw_text"] or "")
+                ratio = round(len(converted.strip()) / max(1, len(src_ref.strip())), 4)
+                conn.execute(
+                    """
+                    UPDATE chapters
+                    SET translated_text = ?,
+                        char_ratio = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (converted, ratio, int(r["id"])),
+                )
+                chapters_modified += 1
+                replacements_count += rep_count
+
+    return {
+        "scope": scope,
+        "kind": kind,
+        "chapters_scanned": chapters_scanned,
+        "chapters_modified": chapters_modified,
+        "replacements_count": replacements_count,
+    }

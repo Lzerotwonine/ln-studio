@@ -15,6 +15,7 @@ import {
 } from '../lib/api'
 import { TableLoadingBar } from './TableLoadingBar'
 import type {
+  ProofreadGlobalSearchSeed,
   ProofreadJumpTarget,
   SearchScope,
   Volume,
@@ -26,6 +27,7 @@ import { formatChapterDisplayTitle, formatVolumeLabel } from '../types'
 interface GlobalSearchSidebarProps {
   open: boolean
   volume: Volume | null
+  incomingSeed?: ProofreadGlobalSearchSeed | null
   onClose: () => void
   onJumpToMatch: (target: ProofreadJumpTarget) => void
   onDidReplace?: (info: { totalMatches: number; chaptersAffected: number }) => void
@@ -99,13 +101,40 @@ function computePreviewReplacement(
 export function GlobalSearchSidebar({
   open,
   volume,
+  incomingSeed = null,
   onClose,
   onJumpToMatch,
   onDidReplace,
 }: GlobalSearchSidebarProps) {
   const [scope, setScope] = useState<SearchScope>('translated')
-  const [query, setQuery] = useState('')
-  const [replaceText, setReplaceText] = useState('')
+  const [scopeInputs, setScopeInputs] = useState<
+    Record<SearchScope, { query: string; replaceText: string }>
+  >({
+    translated: { query: '', replaceText: '' },
+    raw: { query: '', replaceText: '' },
+    both: { query: '', replaceText: '' },
+  })
+  const query = scopeInputs[scope].query
+  const replaceText = scopeInputs[scope].replaceText
+  const setQuery = useCallback(
+    (next: string) => {
+      setScopeInputs((prev) => ({
+        ...prev,
+        [scope]: { ...prev[scope], query: next },
+      }))
+    },
+    [scope],
+  )
+  const setReplaceText = useCallback(
+    (next: string) => {
+      setScopeInputs((prev) => ({
+        ...prev,
+        [scope]: { ...prev[scope], replaceText: next },
+      }))
+    },
+    [scope],
+  )
+
   const [replaceExpanded, setReplaceExpanded] = useState(true)
   const [caseSensitive, setCaseSensitive] = useState(false)
   const [wholeWord, setWholeWord] = useState(false)
@@ -122,9 +151,29 @@ export function GlobalSearchSidebar({
   >({})
 
   const searchSeqRef = useRef(0)
+  const jumpNonceRef = useRef(0)
+  const lastAppliedSeedNonceRef = useRef(0)
   const abortCtrlRef = useRef<AbortController | null>(null)
   const queryInputRef = useRef<HTMLInputElement | null>(null)
   const volumeId = volume?.id ?? null
+
+  // Apply text selected in Raw / Translated pane when opening Global Search (never overwrite if scope === 'both')
+  useEffect(() => {
+    if (!open || !incomingSeed) return
+    if (incomingSeed.nonce === lastAppliedSeedNonceRef.current) return
+    lastAppliedSeedNonceRef.current = incomingSeed.nonce
+    if (scope === 'both') return
+    const cleaned = incomingSeed.text.trim()
+    if (!cleaned) return
+    const targetScope: SearchScope =
+      incomingSeed.side === 'raw' ? 'raw' : 'translated'
+    setScope(targetScope)
+    setScopeInputs((prev) => ({
+      ...prev,
+      [targetScope]: { ...prev[targetScope], query: cleaned },
+    }))
+    setFeedbackMsg(null)
+  }, [open, incomingSeed, scope])
 
   useEffect(() => {
     return () => {
@@ -592,9 +641,11 @@ export function GlobalSearchSidebar({
                                 chapterId: group.chapter_id,
                                 side: m.side,
                                 lineNumber: m.line_number,
+                                colStart: m.col_start,
+                                colEnd: m.col_end,
                                 matchStart: m.match_start,
                                 matchEnd: m.match_end,
-                                token: Date.now(),
+                                token: ++jumpNonceRef.current,
                               })
                             }
                             className="!min-h-0 w-full text-left px-3 py-1.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer flex items-start gap-1.5"

@@ -1132,6 +1132,19 @@ export async function findReplaceVolume(
   return data
 }
 
+export async function transformQuotesBulk(payload: {
+  scope: import('../types').BulkQuoteTransformScope
+  kind: import('../types').QuoteTransformKind
+  volume_id?: number
+  series_id?: number
+}): Promise<import('../types').BulkQuoteTransformResponse> {
+  const { data } = await http.post<import('../types').BulkQuoteTransformResponse>(
+    '/api/proofread/transform-quotes',
+    payload,
+  )
+  return data
+}
+
 export async function retranslateChapterSelection(
   chapterId: number,
   payload: {

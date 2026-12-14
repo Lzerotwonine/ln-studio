@@ -56,7 +56,12 @@ def _parse_aliases(raw: str | None) -> list[str]:
     return []
 
 
-def _row_to_relationship(row: sqlite3.Row, all_pairs: set[tuple[int, int]] | None = None) -> RelationshipResponse:
+def _row_to_relationship(
+    row: sqlite3.Row,
+    all_pairs: set[tuple[int, int]] | None = None,
+    *,
+    max_volume: int | None = None,
+) -> RelationshipResponse:
     src_id = int(row["source_char_id"])
     tgt_id = int(row["target_char_id"])
     notes = str(row["notes"] or "")
@@ -65,6 +70,11 @@ def _row_to_relationship(row: sqlite3.Row, all_pairs: set[tuple[int, int]] | Non
     keys = row.keys()
     prop_rtas_raw = row["proposed_rtas"] if "proposed_rtas" in keys else None
     prop_vol_raw = row["proposed_vol"] if "proposed_vol" in keys else None
+    hide_future_proposal = (
+        max_volume is not None
+        and prop_vol_raw is not None
+        and int(prop_vol_raw) > max_volume
+    )
     return RelationshipResponse(
         id=int(row["id"]),
         series_id=int(row["series_id"]),
@@ -83,10 +93,26 @@ def _row_to_relationship(row: sqlite3.Row, all_pairs: set[tuple[int, int]] | Non
         is_locked=bool(row["is_locked"]),
         is_missing_reverse=has_missing_tag or missing_counterpart,
         last_updated_vol=int(row["last_updated_vol"] or 1),
-        proposed_pair=str(row["proposed_pair"] or "") if "proposed_pair" in keys else "",
-        proposed_rtas=float(prop_rtas_raw) if prop_rtas_raw is not None else None,
-        proposed_reason=str(row["proposed_reason"] or "") if "proposed_reason" in keys else "",
-        proposed_vol=int(prop_vol_raw) if prop_vol_raw is not None else None,
+        proposed_pair=(
+            ""
+            if hide_future_proposal
+            else (str(row["proposed_pair"] or "") if "proposed_pair" in keys else "")
+        ),
+        proposed_rtas=(
+            None
+            if hide_future_proposal or prop_rtas_raw is None
+            else float(prop_rtas_raw)
+        ),
+        proposed_reason=(
+            ""
+            if hide_future_proposal
+            else (str(row["proposed_reason"] or "") if "proposed_reason" in keys else "")
+        ),
+        proposed_vol=(
+            None
+            if hide_future_proposal or prop_vol_raw is None
+            else int(prop_vol_raw)
+        ),
     )
 
 
@@ -278,6 +304,7 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
             LEFT JOIN volume_character_states vcs
                 ON vcs.character_id = c.id AND vcs.volume_id = ?
             WHERE c.series_id = ?
+              AND COALESCE(c.first_seen_vol, 1) <= ?
             ORDER BY
                 CASE WHEN COALESCE(c.first_seen_vol, 1) = ? THEN 0 ELSE 1 END,
                 CASE WHEN vcs.appearance = 'ACTUAL' THEN 0
@@ -285,7 +312,7 @@ def list_volume_characters(volume_id: int) -> list[CharacterWithStateResponse]:
                      ELSE 2 END,
                 c.id ASC
             """,
-            (volume_id, series_id, vol_num),
+            (volume_id, series_id, vol_num, vol_num),
         ).fetchall()
 
     return [
@@ -573,13 +600,21 @@ def list_relationships(
                 filtered.append(r)
             filtered.sort(
                 key=lambda r: (
-                    0 if r["proposed_vol"] is not None else 1,
+                    0
+                    if (
+                        r["proposed_vol"] is not None
+                        and int(r["proposed_vol"]) <= volume_number
+                    )
+                    else 1,
                     0 if r["needs_review"] else 1,
                     0 if r["is_locked"] else 1,
                     int(r["id"]),
                 )
             )
-            return [_row_to_relationship(r, all_pairs) for r in filtered]
+            return [
+                _row_to_relationship(r, all_pairs, max_volume=volume_number)
+                for r in filtered
+            ]
 
         all_pairs = {
             (int(r["source_char_id"]), int(r["target_char_id"]))

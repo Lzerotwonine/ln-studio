@@ -171,6 +171,7 @@ export function TopHeader({
         {/* Tìm trong truyện (VS Code-style Search Sidebar toggle) */}
         <button
           type="button"
+          onMouseDown={(e) => e.preventDefault()}
           onClick={onToggleGlobalSearch}
           disabled={!hasActiveVolume && !globalSearchOpen}
           aria-pressed={globalSearchOpen}

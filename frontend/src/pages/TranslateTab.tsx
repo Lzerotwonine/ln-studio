@@ -42,7 +42,6 @@ import {
   isRequestCanceled,
   pauseTranslationJob,
   resumeTranslationJob,
-  retranslateSingleChapter,
   startTranslationJob,
   stopTranslationJob,
   updatePreset,
@@ -117,12 +116,14 @@ interface SavedTranslateOptions {
   selectedPresetId: string
 }
 
+const DEFAULT_TEMPERATURE = 0.3
+
 const DEFAULT_TRANSLATE_OPTIONS: SavedTranslateOptions = {
   optionsOpen: false,
   onlyUncompleted: true,
   preMask: false,
   matureMode: false,
-  temperature: 0.7,
+  temperature: DEFAULT_TEMPERATURE,
   selectedPresetId: '',
 }
 
@@ -154,7 +155,7 @@ function loadTranslateOptions(seriesId: number | null): SavedTranslateOptions {
       temperature:
         typeof parsed.temperature === 'number' &&
         Number.isFinite(parsed.temperature)
-          ? Math.max(0, Math.min(1.5, parsed.temperature))
+          ? Math.round(Math.max(0, Math.min(1.5, parsed.temperature)) * 100) / 100
           : DEFAULT_TRANSLATE_OPTIONS.temperature,
       selectedPresetId:
         typeof parsed.selectedPresetId === 'string'
@@ -304,6 +305,9 @@ export function TranslateTab({
   const [temperature, setTemperature] = useState<number>(
     initialOpts.temperature,
   )
+  const [temperatureInput, setTemperatureInput] = useState<string>(() =>
+    initialOpts.temperature.toFixed(2),
+  )
   const [onlyUncompleted, setOnlyUncompleted] = useState<boolean>(
     initialOpts.onlyUncompleted,
   )
@@ -379,6 +383,7 @@ export function TranslateTab({
     setPreMask(opts.preMask)
     setMatureMode(opts.matureMode)
     setTemperature(opts.temperature)
+    setTemperatureInput(opts.temperature.toFixed(2))
     setSelectedPresetId(opts.selectedPresetId)
     hydratedSeriesIdRef.current = selectedSeries.id
   }, [selectedSeries?.id])
@@ -996,6 +1001,7 @@ export function TranslateTab({
   }
 
   const handleRetranslateOne = async (ch: TranslateChapterRow) => {
+    if (!selectedVolume) return
     setRetranslatingId(ch.id)
     setErrorMsg(null)
     const isDirtyNow =
@@ -1007,7 +1013,9 @@ export function TranslateTab({
       ? composeStructuredPromptLocal(rolePrompt, taskPrompt, stylePrompt) || null
       : null
     try {
-      const res = await retranslateSingleChapter(ch.id, {
+      const res = await startTranslationJob(selectedVolume.id, {
+        chapter_ids: [ch.id],
+        only_uncompleted: false,
         mode,
         temperature,
         hybrid_config: hybridCfg,
@@ -1016,10 +1024,11 @@ export function TranslateTab({
         mature_mode: matureMode,
         model_override: modelOverride || null,
       })
+      setStatusData(res)
+      void onRefreshJobs?.()
       notify(
-        `Chương ${ch.chapter_index}: ${res.status} (tỷ lệ ${res.char_ratio.toFixed(2)}).`,
+        `Đã khởi chạy dịch lại Chương ${ch.chapter_index} (theo dõi tiến trình tại Nhật ký AI).`,
       )
-      await loadStatus('keep')
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -1468,7 +1477,7 @@ export function TranslateTab({
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500 dark:text-zinc-400">
             {execChannel === 'api' && (
               <span className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-zinc-800">
-                Sáng tạo: {temperature.toFixed(1)}
+                Temperature: {temperature.toFixed(2)}
               </span>
             )}
             {preMask && (
@@ -1676,22 +1685,70 @@ export function TranslateTab({
 
               <div className="flex flex-wrap items-center gap-3">
                 {execChannel === 'api' && (
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5">
                     <span className="text-slate-500 dark:text-zinc-400">
-                      Độ sáng tạo:
+                      Temperature:
                     </span>
                     <input
                       type="range"
+                      aria-label="Thanh trượt Temperature"
                       min={0}
                       max={1.5}
-                      step={0.1}
+                      step={0.01}
                       value={temperature}
-                      onChange={(e) => setTemperature(Number(e.target.value))}
+                      onChange={(e) => {
+                        const v =
+                          Math.round(Number(e.target.value) * 100) / 100
+                        setTemperature(v)
+                        setTemperatureInput(v.toFixed(2))
+                      }}
                       className="w-24 accent-indigo-600 cursor-pointer"
                     />
-                    <span className="font-mono font-bold text-indigo-600 dark:text-indigo-400 w-6">
-                      {temperature.toFixed(1)}
-                    </span>
+                    <input
+                      type="number"
+                      aria-label="Temperature"
+                      data-temperature-input="1"
+                      min={0}
+                      max={1.5}
+                      step={0.01}
+                      value={temperatureInput}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        setTemperatureInput(raw)
+                        const parsed = Number.parseFloat(raw)
+                        if (Number.isFinite(parsed)) {
+                          const clamped =
+                            Math.round(Math.max(0, Math.min(1.5, parsed)) * 100) /
+                            100
+                          setTemperature(clamped)
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = Number.parseFloat(temperatureInput)
+                        const next = Number.isFinite(parsed)
+                          ? Math.round(
+                              Math.max(0, Math.min(1.5, parsed)) * 100,
+                            ) / 100
+                          : DEFAULT_TEMPERATURE
+                        setTemperature(next)
+                        setTemperatureInput(next.toFixed(2))
+                      }}
+                      className="w-16 px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400 text-center focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      data-temperature-reset="1"
+                      onClick={() => {
+                        setTemperature(DEFAULT_TEMPERATURE)
+                        setTemperatureInput(DEFAULT_TEMPERATURE.toFixed(2))
+                      }}
+                      disabled={Math.abs(temperature - DEFAULT_TEMPERATURE) < 0.001}
+                      title="Khôi phục mặc định (0.30)"
+                      aria-label="Khôi phục mặc định (0.30)"
+                      className="!min-h-0 p-1 rounded-md text-slate-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
                   </div>
                 )}
 

@@ -828,7 +828,7 @@ class TranslateStartRequest(BaseModel):
     end_chapter: int | None = Field(default=None, ge=1)
     chapter_ids: list[int] | None = None
     mode: TranslationMode | None = None
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     hybrid_config: HybridConfig | None = None
     system_prompt_override: str | None = None
     pre_mask: bool = False
@@ -844,7 +844,7 @@ class TranslateStopRequest(BaseModel):
 
 class RetranslateChapterRequest(BaseModel):
     mode: TranslationMode | None = None
-    temperature: float = Field(default=0.7, ge=0.0, le=2.0)
+    temperature: float = Field(default=0.3, ge=0.0, le=2.0)
     hybrid_config: HybridConfig | None = None
     system_prompt_override: str | None = None
     pre_mask: bool = False
@@ -1157,6 +1157,30 @@ class RetranslateSelectionResponse(BaseModel):
     original_selection: str
     retranslated_text: str
     used_slot: str
+
+
+QuoteTransformKind = Literal[
+    "double_to_curly",
+    "curly_to_double",
+    "single_to_curly",
+    "curly_to_single",
+    "jp_to_curly",
+]
+
+
+class QuoteTransformRequest(BaseModel):
+    scope: Literal["volume", "series"]
+    kind: QuoteTransformKind
+    volume_id: int | None = None
+    series_id: int | None = None
+
+
+class QuoteTransformResponse(BaseModel):
+    scope: Literal["volume", "series"]
+    kind: QuoteTransformKind
+    chapters_scanned: int
+    chapters_modified: int
+    replacements_count: int
 
 
 # ---------- Batch C: Reference Packs & Media ----------

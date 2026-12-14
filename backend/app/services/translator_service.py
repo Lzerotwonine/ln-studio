@@ -184,7 +184,7 @@ class HybridOptions:
 @dataclass
 class TranslationOptions:
     mode: str | None = None  # None = inherit from series.translation_mode
-    temperature: float = 0.7
+    temperature: float = 0.3
     hybrid_config: HybridOptions | None = None
     system_prompt_override: str | None = None
     pre_mask: bool = False
@@ -1134,7 +1134,7 @@ class VolumeJobState:
     done_in_run: int = 0
     current_chapter_index: int | None = None
     mode: str = "ln_vn"
-    temperature: float = 0.7
+    temperature: float = 0.3
     logs: deque[dict[str, Any]] = field(default_factory=lambda: deque(maxlen=250))
     stop_event: threading.Event = field(default_factory=threading.Event)
     hard_stop_event: threading.Event = field(default_factory=threading.Event)

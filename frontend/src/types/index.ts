@@ -1138,9 +1138,33 @@ export interface ProofreadJumpTarget {
   chapterId: number
   side: 'translated' | 'raw'
   lineNumber: number
+  colStart?: number
+  colEnd?: number
   matchStart: number
   matchEnd: number
   token: number
+}
+
+export interface ProofreadGlobalSearchSeed {
+  side: 'translated' | 'raw'
+  text: string
+  nonce: number
+}
+
+export type BulkQuoteTransformScope = 'volume' | 'series'
+export type QuoteTransformKind =
+  | 'double_to_curly'
+  | 'curly_to_double'
+  | 'single_to_curly'
+  | 'curly_to_single'
+  | 'jp_to_curly'
+
+export interface BulkQuoteTransformResponse {
+  scope: BulkQuoteTransformScope
+  kind: QuoteTransformKind
+  chapters_scanned: number
+  chapters_modified: number
+  replacements_count: number
 }
 
 export type AiLogCategory = 'translate' | 'glossary' | 'continuity'

@@ -11,6 +11,8 @@ from app.models.schemas import (
     ChapterProofreadResponse,
     FindReplaceRequest,
     FindReplaceResponse,
+    QuoteTransformRequest,
+    QuoteTransformResponse,
     RetranslateSelectionRequest,
     RetranslateSelectionResponse,
     SaveTranslationRequest,
@@ -26,6 +28,7 @@ from app.services.export_service import (
     retranslate_selection,
     save_chapter_translation,
     search_volume_chapters,
+    transform_quotes_bulk,
 )
 
 router = APIRouter(prefix="/api", tags=["proofread & export"])
@@ -105,6 +108,25 @@ def volume_find_replace(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return FindReplaceResponse(**res)
+
+
+@router.post(
+    "/proofread/transform-quotes",
+    response_model=QuoteTransformResponse,
+)
+def bulk_transform_quotes(payload: QuoteTransformRequest) -> QuoteTransformResponse:
+    try:
+        res = transform_quotes_bulk(
+            payload.scope,
+            payload.kind,
+            volume_id=payload.volume_id,
+            series_id=payload.series_id,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return QuoteTransformResponse(**res)
 
 
 @router.post(

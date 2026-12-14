@@ -1,6 +1,8 @@
 import {
   AlertTriangle,
   Bold,
+  BookCopy,
+  BookMarked,
   BookOpen,
   CheckCheck,
   ChevronDown,
@@ -13,9 +15,12 @@ import {
   Edit3,
   ExternalLink,
   Eye,
+  FileStack,
   FileText,
   Italic,
   Link2,
+  Loader2,
+  Plus,
   Quote,
   Search,
   SlidersHorizontal,
@@ -43,14 +48,17 @@ import {
   type TranslationCodeEditorHandle,
 } from '../components/TranslationCodeEditor'
 import {
+  createGlossaryTerm,
   extractErrorMessage,
   fetchChapterProofread,
+  fetchGlossary,
   fetchVolumeChapters,
   getVolumeDocxExportUrl,
   getVolumeEpubExportUrl,
   isRequestCanceled,
   retranslateChapterSelection,
   saveChapterTranslation,
+  transformQuotesBulk,
 } from '../lib/api'
 import {
   getCached,
@@ -74,13 +82,19 @@ import type {
   ChapterSummary,
   GlobalSaveState,
   GlossaryHighlightItem,
+  GlossaryStatus,
+  GlossaryTerm,
   ProofreadJumpTarget,
   ProofreadReturnContext,
   ProofreadSearchSnapshot,
   Series,
   Volume,
 } from '../types'
-import { formatChapterDisplayTitle } from '../types'
+import {
+  GLOSSARY_STATUS_META,
+  TERM_TYPES,
+  formatChapterDisplayTitle,
+} from '../types'
 
 interface ProofreadTabProps {
   selectedSeries: Series | null
@@ -101,6 +115,9 @@ interface ProofreadTabProps {
   jumpTarget?: ProofreadJumpTarget | null
   onJumpConsumed?: () => void
   silentReloadToken?: number
+  onSelectionContextChange?: (
+    ctx: { side: 'raw' | 'translated'; text: string } | null,
+  ) => void
 }
 
 type SaveState = 'saved' | 'dirty' | 'saving' | 'error'
@@ -581,9 +598,11 @@ export function ProofreadTab({
   onRestoreConsumed,
   modelOverride = '',
   onSaveStateChange,
+  onNotifySystem,
   jumpTarget = null,
   onJumpConsumed,
   silentReloadToken = 0,
+  onSelectionContextChange,
 }: ProofreadTabProps) {
   const initialCachedChapters = selectedVolume
     ? getCached<ChapterSummary[]>(`proofread:chapters:${selectedVolume.id}`)
@@ -742,7 +761,50 @@ export function ProofreadTab({
   savedTextRef.current = savedText
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
+  const lastExecutedJumpTokenRef = useRef<number>(0)
+  const activeJumpCancelRef = useRef<(() => void) | null>(null)
   const prevSilentReloadRef = useRef<number>(silentReloadToken)
+  const rawFindInputRef = useRef<HTMLInputElement | null>(null)
+
+  // Quote transform scope (chapter default, or bulk volume / series)
+  const [quoteScope, setQuoteScope] = useState<'chapter' | 'volume' | 'series'>(
+    'chapter',
+  )
+  const [quoteBusy, setQuoteBusy] = useState(false)
+
+  // 2-tier Raw Selection Popover (Quick Glossary Lookup + Quick Add Term)
+  const [rawSelPopover, setRawSelPopover] = useState<{
+    text: string
+    anchorRect: PopoverAnchorRect
+    mode: 'actions' | 'lookup' | 'add'
+  } | null>(null)
+  const [rawLookupLoading, setRawLookupLoading] = useState(false)
+  const [rawLookupItems, setRawLookupItems] = useState<GlossaryTerm[]>([])
+  const [rawLookupError, setRawLookupError] = useState<string | null>(null)
+  const [quickTermForm, setQuickTermForm] = useState<{
+    source_term: string
+    vi_term: string
+    reading: string
+    han_viet: string
+    english_meaning: string
+    term_type: string
+    status: GlossaryStatus
+  }>({
+    source_term: '',
+    vi_term: '',
+    reading: '',
+    han_viet: '',
+    english_meaning: '',
+    term_type: 'Character',
+    status: 'approved',
+  })
+  const [quickTermSaving, setQuickTermSaving] = useState(false)
+  const [quickTermError, setQuickTermError] = useState<string | null>(null)
+  const rawSelPopoverRef = useRef<HTMLDivElement | null>(null)
+  const [rawSelPopoverPos, setRawSelPopoverPos] = useState<{
+    left: number
+    top: number
+  } | null>(null)
 
   // In-chapter Search (Left: Bản gốc) — Aa / ab / .* (restored from returnContext / sessionStorage)
   const initialSearchSnap =
@@ -1008,9 +1070,9 @@ export function ProofreadTab({
     }
   }, [toolsMenuOpen, computePortalMenuPos])
 
-  // Close dropdown menus & pinned glossary popover on outside click / Escape
+  // Close dropdown menus, pinned glossary popover, and Raw selection popover on outside click / Escape
   useEffect(() => {
-    if (!toolsMenuOpen && !caseMenuOpen && !hoveredTerm?.pinned) return
+    if (!toolsMenuOpen && !caseMenuOpen && !hoveredTerm?.pinned && !rawSelPopover) return
     const onDocClick = (e: MouseEvent) => {
       const target = e.target as Node
       if (
@@ -1034,12 +1096,20 @@ export function ProofreadTab({
       ) {
         setHoveredTerm(null)
       }
+      if (
+        rawSelPopover &&
+        rawSelPopoverRef.current &&
+        !rawSelPopoverRef.current.contains(target)
+      ) {
+        setRawSelPopover(null)
+      }
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         if (toolsMenuOpen) setToolsMenuOpen(false)
         if (caseMenuOpen) setCaseMenuOpen(false)
         if (hoveredTerm) setHoveredTerm(null)
+        if (rawSelPopover) setRawSelPopover(null)
       }
     }
     document.addEventListener('mousedown', onDocClick)
@@ -1048,7 +1118,37 @@ export function ProofreadTab({
       document.removeEventListener('mousedown', onDocClick)
       document.removeEventListener('keydown', onKey)
     }
-  }, [toolsMenuOpen, caseMenuOpen, hoveredTerm])
+  }, [toolsMenuOpen, caseMenuOpen, hoveredTerm, rawSelPopover])
+
+  // Position 2-tier Raw selection popover inside viewport cleanly
+  useLayoutEffect(() => {
+    if (!rawSelPopover) {
+      setRawSelPopoverPos(null)
+      return
+    }
+    const pop = rawSelPopoverRef.current
+    const popW =
+      pop?.offsetWidth || (rawSelPopover.mode === 'actions' ? 275 : 340)
+    const popH =
+      pop?.offsetHeight ||
+      (rawSelPopover.mode === 'actions'
+        ? 44
+        : rawSelPopover.mode === 'lookup'
+          ? 240
+          : 340)
+    const pad = 12
+    const gap = 8
+    const { anchorRect } = rawSelPopover
+    const vw = window.innerWidth
+    const vh = window.innerHeight
+    let left = Math.max(pad, Math.min(vw - popW - pad, anchorRect.left))
+    let top = anchorRect.bottom + gap
+    if (top + popH > vh - pad) {
+      const aboveTop = anchorRect.top - popH - gap
+      top = aboveTop >= pad ? aboveTop : Math.max(pad, vh - popH - pad)
+    }
+    setRawSelPopoverPos({ left: Math.round(left), top: Math.round(top) })
+  }, [rawSelPopover, rawLookupItems.length, rawLookupLoading])
 
   // Measure real popover dimensions & auto-flip above anchor when near bottom viewport edge
   useLayoutEffect(() => {
@@ -1104,6 +1204,8 @@ export function ProofreadTab({
       if (jumpFlashTimerRef.current) {
         window.clearTimeout(jumpFlashTimerRef.current)
       }
+      activeJumpCancelRef.current?.()
+      activeJumpCancelRef.current = null
     }
   }, [])
 
@@ -1226,6 +1328,7 @@ export function ProofreadTab({
         setLoadingChapter(true)
         setSelectionInfo(null)
         setHoveredTerm(null)
+        setRawSelPopover(null)
         rawTopPadRef.current = 0
         trTopPadRef.current = 0
         setRawTopPadPx(0)
@@ -1379,19 +1482,62 @@ export function ProofreadTab({
     }
   }, [saveState, onSaveStateChange])
 
-  // Keyboard Ctrl+S instant save
+  // Keyboard Ctrl+S instant save & context-aware Ctrl+F (opens Raw vs Translated find with selected text)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
         if (activeChapterId !== null && draftText !== savedText) {
           e.preventDefault()
           void commitSave(activeChapterId, draftText)
+        }
+        return
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
+        const winSel = window.getSelection()
+        const selText = winSel?.toString().trim() ?? ''
+        const anchorNode = winSel?.anchorNode ?? document.activeElement
+        const anchorEl =
+          anchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (anchorNode as HTMLElement)
+            : anchorNode?.parentElement ?? null
+        const sideHost = anchorEl?.closest<HTMLElement>('[data-proofread-side]')
+        const activeSide = sideHost?.dataset.proofreadSide
+
+        if (activeSide === 'raw' || (layoutMode === 'raw' && activeSide !== 'translated')) {
+          e.preventDefault()
+          setRawSearchOpen(true)
+          if (selText && !selText.includes('\n') && selText.length <= 80) {
+            setRawSearchQuery(selText)
+            setRawSearchIdx(0)
+          }
+          window.requestAnimationFrame(() => {
+            rawFindInputRef.current?.focus()
+            rawFindInputRef.current?.select()
+          })
+          return
+        }
+
+        if (activeSide === 'translated' || layoutMode !== 'raw') {
+          e.preventDefault()
+          setTrSearchOpen(true)
+          setTrReplaceExpanded(false)
+          const cmSel = editorRef.current?.getSelection()
+          const chosen =
+            (cmSel && cmSel.text.trim() ? cmSel.text.trim() : selText) || ''
+          if (chosen && !chosen.includes('\n') && chosen.length <= 80) {
+            setTrFind(chosen)
+            setTrSearchIdx(0)
+          }
+          window.requestAnimationFrame(() => {
+            trFindInputRef.current?.focus()
+            trFindInputRef.current?.select()
+          })
         }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeChapterId, draftText, savedText, commitSave])
+  }, [activeChapterId, draftText, savedText, commitSave, layoutMode])
 
   const rawMarkdownLines = useMemo(() => {
     if (!chapterData) return []
@@ -1671,8 +1817,7 @@ export function ProofreadTab({
     const cRect = scroller.getBoundingClientRect()
     const trTops = editor.getDomLineTops()
     const trScrollEl = editor.getScrollElement()
-    if (Object.keys(trTops).length === 0 || !trScrollEl) {
-      // CM6 viewport hasn't rendered lines at current scrollTop yet -> trigger measure and retry cleanly
+    if (!trScrollEl) {
       editor.requestMeasure()
       return
     }
@@ -1703,12 +1848,47 @@ export function ProofreadTab({
       break
     }
 
+    // Self-healing white-view guard: if CM6 rendered 0 lines inside the visible viewport
+    // (e.g. after returning from Glossary or switching volumes straight to a deep scrollTop where
+    // CM6's unvisited virtual heightMap ended above the viewport), anchor off the first visible
+    // Raw matched row and query CM6's heightMap directly via getLineTopInContainer -> pulls CM6
+    // immediately into viewport at 0px delta!
+    if (pureDiff === null) {
+      const trBaseInScroller = trBaseTop - cRect.top + scroller.scrollTop
+      for (const row of diffAnalysis.alignedRows) {
+        if (row.kind !== 'match' || row.rawLine === null || row.trLine === null) {
+          continue
+        }
+        const rawEl = rawHost.querySelector<HTMLElement>(
+          `[data-raw-line="${row.rawLine}"]`,
+        )
+        if (!rawEl) continue
+        const rawRect = rawEl.getBoundingClientRect()
+        if (rawRect.bottom < cRect.top - 20) continue
+        if (rawRect.top > cRect.bottom + 40) break
+        const trLineInScroller = editor.getLineTopInContainer(
+          row.trLine,
+          scroller,
+        )
+        if (trLineInScroller === null) continue
+        const rawOffset = rawRect.top - rawBaseTop
+        const trOffset = trLineInScroller - trBaseInScroller
+        matchedRawOffset = Math.max(0, rawOffset)
+        matchedTrOffset = Math.max(0, trOffset)
+        pureDiff = Math.round(rawOffset - trOffset)
+        break
+      }
+      if (pureDiff === null) {
+        editor.requestMeasure()
+      }
+    }
+
     if (pureDiff !== null) {
       // CM6 heightMap underestimates unvisited wrapped lines above viewport when jumping deep
-      // into a long chapter, so positive trTopPadPx can legitimately be up to ~75% of rawOffset,
+      // into a long chapter, so positive trTopPadPx can legitimately be up to ~85% of rawOffset,
       // while negative rawTopPadPx is strictly bounded so Raw is never pushed off-screen.
       const minNet = -Math.min(240, Math.round(matchedTrOffset * 0.25))
-      const maxNet = Math.max(320, Math.round(matchedRawOffset * 0.75))
+      const maxNet = Math.max(400, Math.round(matchedRawOffset * 0.85))
       let nextNet = Math.max(minNet, Math.min(maxNet, pureDiff))
       if (Math.abs(nextNet) <= 1) {
         nextNet = 0
@@ -1723,6 +1903,8 @@ export function ProofreadTab({
         rawTopPadRef.current = nextRawPad
         setTrTopPadPx(nextTrPad)
         setRawTopPadPx(nextRawPad)
+      } else if (Object.keys(trTops).length === 0) {
+        editor.requestMeasure()
       }
     }
 
@@ -2007,28 +2189,31 @@ export function ProofreadTab({
     pendingAnchorRef.current = captureViewportAnchor()
     const re = new RegExp(trSearchCompiled.re.source, trSearchCompiled.re.flags)
     const count = trMatches.length
-    setDraftText((prev) =>
-      prev.replace(re, (...args) => {
-        const matched = String(args[0])
-        if (trRegex) {
-          try {
-            const singleRe = new RegExp(
-              trSearchCompiled.re!.source,
-              trCase ? 'u' : 'iu',
-            )
-            const resolved = matched.replace(singleRe, trReplace)
-            return trPreserveCase
-              ? applyPreserveCase(matched, resolved)
-              : resolved
-          } catch {
-            return trPreserveCase
-              ? applyPreserveCase(matched, trReplace)
-              : trReplace
-          }
+    const nextText = draftText.replace(re, (...args) => {
+      const matched = String(args[0])
+      if (trRegex) {
+        try {
+          const singleRe = new RegExp(
+            trSearchCompiled.re!.source,
+            trCase ? 'u' : 'iu',
+          )
+          const resolved = matched.replace(singleRe, trReplace)
+          return trPreserveCase
+            ? applyPreserveCase(matched, resolved)
+            : resolved
+        } catch {
+          return trPreserveCase
+            ? applyPreserveCase(matched, trReplace)
+            : trReplace
         }
-        return trPreserveCase ? applyPreserveCase(matched, trReplace) : trReplace
-      }),
-    )
+      }
+      return trPreserveCase ? applyPreserveCase(matched, trReplace) : trReplace
+    })
+    if (viewMode === 'edit' && editorRef.current) {
+      editorRef.current.replaceDocument(nextText, { addToHistory: true })
+    } else {
+      setDraftText(nextText)
+    }
     setTrSearchIdx(0)
     showTrFindFeedback(`Đã thay ${count} vị trí`)
   }
@@ -2042,12 +2227,75 @@ export function ProofreadTab({
     [viewMode],
   )
 
-  const handleApplyQuoteTransform = (
+  const pushQuoteNotification = (
+    level: 'info' | 'success' | 'error',
+    title: string,
+    message: string,
+  ) => {
+    if (onNotifySystem) {
+      onNotifySystem({ level, title, message })
+    } else {
+      notify(message)
+    }
+  }
+
+  const handleApplyQuoteTransform = async (
     kind: QuoteTransformKind,
     label: string,
   ) => {
+    if (quoteBusy) return
     setToolsMenuOpen(false)
-    // Snapshot current scroll/paragraph anchor so quote replacement NEVER jumps back to top
+
+    // Bulk volume / series scope -> execute safely on backend & notify via Notification Center
+    if (quoteScope === 'volume' || quoteScope === 'series') {
+      if (quoteScope === 'volume' && !selectedVolume) return
+      if (quoteScope === 'series' && !selectedSeries) return
+      const scopeLabel =
+        quoteScope === 'volume' ? 'toàn bộ tập hiện tại' : 'toàn bộ bộ truyện'
+      if (activeChapterId !== null && draftText !== savedText) {
+        await commitSave(activeChapterId, draftText)
+      }
+      setQuoteBusy(true)
+      try {
+        const res = await transformQuotesBulk({
+          scope: quoteScope,
+          kind,
+          volume_id: selectedVolume?.id,
+          series_id: selectedSeries?.id,
+        })
+        invalidateCachePrefix('proofread:')
+        invalidateCachePrefix('chapters:')
+        invalidateCachePrefix('translate:')
+        if (activeChapterId !== null) {
+          pendingAnchorRef.current = captureViewportAnchor()
+          await loadChapterData(activeChapterId, { silent: true })
+        }
+        if (res.replacements_count === 0) {
+          pushQuoteNotification(
+            'info',
+            'Đổi dấu ngoặc',
+            `Không tìm thấy dấu ngoặc phù hợp trong ${scopeLabel}.`,
+          )
+        } else {
+          pushQuoteNotification(
+            'success',
+            'Đổi dấu ngoặc hoàn tất',
+            `Đã áp dụng “${label}” trên ${res.chapters_modified}/${res.chapters_scanned} chương (${res.replacements_count.toLocaleString('vi-VN')} dấu) trong ${scopeLabel}.`,
+          )
+        }
+      } catch (err) {
+        pushQuoteNotification(
+          'error',
+          'Lỗi đổi dấu ngoặc',
+          extractErrorMessage(err),
+        )
+      } finally {
+        setQuoteBusy(false)
+      }
+      return
+    }
+
+    // Chapter scope (prefers active selection if any)
     const trScroller = getTranslatedScrollElement()
     const rawScroller = getActiveRawScrollContainer()
     const savedTrTop = trScroller?.scrollTop ?? 0
@@ -2081,13 +2329,21 @@ export function ProofreadTab({
         if (trScroller) {
           if (trParaAnchor) {
             if (viewMode === 'edit') {
-              editorRef.current?.scrollToParaIdx(trParaAnchor.paraIdx, trScroller, {
-                offsetInViewport: trParaAnchor.offsetInViewport,
-              })
+              editorRef.current?.scrollToParaIdx(
+                trParaAnchor.paraIdx,
+                trScroller,
+                {
+                  offsetInViewport: trParaAnchor.offsetInViewport,
+                },
+              )
             } else {
-              scrollDomContainerToParaIdx(previewScrollRef.current, trParaAnchor.paraIdx, {
-                offsetInViewport: trParaAnchor.offsetInViewport,
-              })
+              scrollDomContainerToParaIdx(
+                previewScrollRef.current,
+                trParaAnchor.paraIdx,
+                {
+                  offsetInViewport: trParaAnchor.offsetInViewport,
+                },
+              )
             }
           } else {
             trScroller.scrollTop = savedTrTop
@@ -2102,7 +2358,11 @@ export function ProofreadTab({
       const chunk = draftText.slice(sel.from, sel.to)
       const converted = transformQuotes(chunk, kind)
       if (converted === chunk) {
-        notify('Không tìm thấy dấu ngoặc phù hợp trong đoạn bôi đen.')
+        pushQuoteNotification(
+          'info',
+          'Đổi dấu ngoặc',
+          'Không tìm thấy dấu ngoặc phù hợp trong đoạn bôi đen.',
+        )
         return
       }
       pendingAnchorRef.current = savedAnchor
@@ -2110,17 +2370,33 @@ export function ProofreadTab({
         scrollIntoView: false,
       })
       restoreAfterTransform()
-      notify(`Đã áp dụng “${label}” cho đoạn đang bôi đen.`)
+      pushQuoteNotification(
+        'success',
+        'Đổi dấu ngoặc hoàn tất',
+        `Đã áp dụng “${label}” cho đoạn đang bôi đen.`,
+      )
     } else {
       const converted = transformQuotes(draftText, kind)
       if (converted === draftText) {
-        notify('Không tìm thấy dấu ngoặc phù hợp trong toàn chương.')
+        pushQuoteNotification(
+          'info',
+          'Đổi dấu ngoặc',
+          'Không tìm thấy dấu ngoặc phù hợp trong toàn chương hiện tại.',
+        )
         return
       }
       pendingAnchorRef.current = savedAnchor
-      setDraftText(converted)
+      if (viewMode === 'edit' && editorRef.current) {
+        editorRef.current.replaceDocument(converted, { addToHistory: true })
+      } else {
+        setDraftText(converted)
+      }
       restoreAfterTransform()
-      notify(`Đã áp dụng “${label}” cho toàn bộ chương hiện tại.`)
+      pushQuoteNotification(
+        'success',
+        'Đổi dấu ngoặc hoàn tất',
+        `Đã áp dụng “${label}” cho toàn bộ chương hiện tại.`,
+      )
     }
   }
 
@@ -2150,15 +2426,19 @@ export function ProofreadTab({
   const handleEditorSelectionChange = useCallback(
     (sel: EditorSelectionRange | null) => {
       if (sel && sel.text.trim().length >= 2) {
+        const cleaned = sel.text.trim()
         setSelectionInfo({
-          text: sel.text.trim(),
+          text: cleaned,
           side: 'translated',
           start: sel.from,
           end: sel.to,
         })
+        if (!cleaned.includes('\n') && cleaned.length <= 80) {
+          onSelectionContextChange?.({ side: 'translated', text: cleaned })
+        }
       }
     },
-    [],
+    [onSelectionContextChange],
   )
 
   const handleRequestEditorFind = useCallback((withReplace: boolean) => {
@@ -2453,9 +2733,22 @@ export function ProofreadTab({
     const t1 = window.setTimeout(() => {
       apply(true)
     }, 150)
+    // Self-healing second pass: guarantee CM6 never stays blank after deep scroll restore
+    // (returning from Glossary or switching volumes back with SWR cache)
+    const t2 = window.setTimeout(() => {
+      if (pendingJumpRef.current) return
+      if (unifiedScrollActive && sharedScrollRef.current && editorRef.current) {
+        if (editorRef.current.getVisibleLineCount(sharedScrollRef.current) === 0) {
+          computeAlignmentSpacers()
+          editorRef.current.requestMeasure()
+          verifyAndCompensateAlignmentRef.current()
+        }
+      }
+    }, 320)
     return () => {
       window.cancelAnimationFrame(raf1)
       window.clearTimeout(t1)
+      window.clearTimeout(t2)
     }
   }, [
     loadingChapter,
@@ -2515,20 +2808,36 @@ export function ProofreadTab({
     onActiveChapterChange,
   ])
 
-  // Execute pending jump once target chapter is loaded (always centered with >= 130px top clearance, never white-view)
+  // Execute pending jump once target chapter is loaded (always centered with >= 130px top clearance,
+  // handles repeated/same-chapter/post-scroll jumps cleanly via monotonic token & zero spacer thrashing!)
   useEffect(() => {
-    const target = pendingJumpRef.current
+    const target = pendingJumpRef.current ?? jumpTarget
     if (!target || loadingChapter || !chapterData) return
     if (chapterData.id !== target.chapterId) return
+    if (target.token === lastExecutedJumpTokenRef.current) return
 
+    // Cancel any previous in-flight jump BEFORE starting this one; store cleanup in ref so
+    // calling onJumpConsumed() (which flips jumpTarget -> null) NEVER cancels this jump!
+    activeJumpCancelRef.current?.()
+    activeJumpCancelRef.current = null
+
+    lastExecutedJumpTokenRef.current = target.token
     pendingJumpRef.current = null
     pendingScrollRestoreRef.current = null
     onJumpConsumed?.()
 
     let cancelled = false
+    let innerRaf1 = 0
+    let innerRaf2 = 0
+
     const executeJump = () => {
       if (cancelled) return
-      if (unifiedScrollActive) {
+      // Avoid thrashing alignment spacers on rapid clicks within an already-aligned chapter
+      if (
+        unifiedScrollActive &&
+        Object.keys(rawSpacersRef.current).length === 0 &&
+        trWidgetsRef.current.length === 0
+      ) {
         computeAlignmentSpacers()
       }
 
@@ -2540,8 +2849,15 @@ export function ProofreadTab({
           rawContentRef.current ?? scroller
         )?.querySelector<HTMLElement>(`[data-raw-line="${target.lineNumber}"]`)
         if (scroller && lineEl) {
-          lockScrollDriver('programmatic', 240)
-          scrollChildIntoLocalContainer(scroller, lineEl)
+          lockScrollDriver('programmatic', 220)
+          const cRect = scroller.getBoundingClientRect()
+          const lRect = lineEl.getBoundingClientRect()
+          const lineTop = lRect.top - cRect.top + scroller.scrollTop
+          const centerOffset = Math.max(
+            130,
+            Math.round(scroller.clientHeight * 0.45),
+          )
+          scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
           editorRef.current?.requestMeasure()
           setJumpFlashRawLine(target.lineNumber)
           if (jumpFlashTimerRef.current) {
@@ -2551,7 +2867,7 @@ export function ProofreadTab({
             setJumpFlashRawLine(null)
             jumpFlashTimerRef.current = null
           }, 2000)
-          window.requestAnimationFrame(() => {
+          innerRaf1 = window.requestAnimationFrame(() => {
             if (cancelled) return
             editorRef.current?.requestMeasure()
             scheduleDomAlignmentVerify()
@@ -2561,7 +2877,7 @@ export function ProofreadTab({
       }
 
       // target.side === 'translated'
-      const textLen = draftText.length
+      const textLen = draftTextRef.current.length
       const from = Math.max(0, Math.min(target.matchStart, textLen))
       const to = Math.max(from, Math.min(target.matchEnd, textLen))
       const scroller = unifiedScrollActive
@@ -2569,8 +2885,8 @@ export function ProofreadTab({
         : getTranslatedScrollElement()
 
       if (viewMode === 'edit' && editorRef.current && scroller) {
-        lockScrollDriver('programmatic', 260)
-        // Compute exact line Y via CM6 heightMap (works even if line is outside virtual viewport!)
+        lockScrollDriver('programmatic', 240)
+        // Compute exact line Y via CM6 heightMap (works even outside virtual viewport)
         const lineTop = editorRef.current.getLineTopInContainer(
           target.lineNumber,
           scroller,
@@ -2584,11 +2900,11 @@ export function ProofreadTab({
         }
         editorRef.current.requestMeasure()
 
-        // After CM6 renders DOM lines at the new scrollTop, select match without snapping scroll & verify alignment
-        window.requestAnimationFrame(() => {
+        // After CM6 paints DOM at target scrollTop, select exact match without snapping scroll & verify alignment once
+        innerRaf1 = window.requestAnimationFrame(() => {
           if (cancelled) return
           editorRef.current?.requestMeasure()
-          window.requestAnimationFrame(() => {
+          innerRaf2 = window.requestAnimationFrame(() => {
             if (cancelled) return
             editorRef.current?.selectRange(from, to, {
               focus: true,
@@ -2602,24 +2918,26 @@ export function ProofreadTab({
       }
     }
 
-    const timer = window.setTimeout(executeJump, 80)
+    const startRaf = window.requestAnimationFrame(executeJump)
     const settleTimer = window.setTimeout(() => {
       if (cancelled) return
       editorRef.current?.requestMeasure()
       if (unifiedScrollActive) {
         scheduleDomAlignmentVerify()
       }
-    }, 240)
+    }, 180)
 
-    return () => {
+    activeJumpCancelRef.current = () => {
       cancelled = true
-      window.clearTimeout(timer)
+      window.cancelAnimationFrame(startRaf)
       window.clearTimeout(settleTimer)
+      if (innerRaf1) window.cancelAnimationFrame(innerRaf1)
+      if (innerRaf2) window.cancelAnimationFrame(innerRaf2)
     }
   }, [
+    jumpTarget,
     chapterData,
     loadingChapter,
-    draftText,
     unifiedScrollActive,
     viewMode,
     lockScrollDriver,
@@ -2779,7 +3097,7 @@ export function ProofreadTab({
     [viewMode],
   )
 
-  // Capture selection & click anchor inside Raw pane for cursor-aware search
+  // Capture selection & click anchor inside Raw pane for cursor-aware search & 2-tier Glossary Popover
   const captureRawSelection = (e?: React.MouseEvent<HTMLDivElement>) => {
     const scroller = getActiveRawScrollContainer()
     if (e && scroller) {
@@ -2787,10 +3105,122 @@ export function ProofreadTab({
       rawAnchorYRef.current = e.clientY - cRect.top + scroller.scrollTop
       rawUseAnchorOnNextSearchRef.current = true
     }
-    const sel = window.getSelection()?.toString().trim() ?? ''
-    if (sel.length >= 2) {
-      setSelectionInfo({ text: sel, side: 'raw', start: -1, end: -1 })
+    const winSel = window.getSelection()
+    const sel = winSel?.toString().trim() ?? ''
+    if (sel.length >= 1) {
+      if (sel.length >= 2) {
+        setSelectionInfo({ text: sel, side: 'raw', start: -1, end: -1 })
+      }
+      if (!sel.includes('\n') && sel.length <= 80) {
+        onSelectionContextChange?.({ side: 'raw', text: sel })
+        if (winSel && winSel.rangeCount > 0) {
+          const rect = winSel.getRangeAt(0).getBoundingClientRect()
+          if (rect.width > 0 || rect.height > 0) {
+            setHoveredTerm(null)
+            setRawLookupError(null)
+            setQuickTermError(null)
+            setRawSelPopover({
+              text: sel,
+              anchorRect: {
+                left: rect.left,
+                right: rect.right,
+                top: rect.top,
+                bottom: rect.bottom,
+                width: rect.width,
+                height: rect.height,
+              },
+              mode: 'actions',
+            })
+          }
+        }
+      }
     }
+  }
+
+  const handleOpenRawQuickLookup = async () => {
+    if (!rawSelPopover || !selectedSeries) return
+    const q = rawSelPopover.text.trim()
+    setRawSelPopover((prev) => (prev ? { ...prev, mode: 'lookup' } : null))
+    setRawLookupLoading(true)
+    setRawLookupError(null)
+    try {
+      const res = await fetchGlossary(selectedSeries.id, {
+        search: q,
+        limit: 12,
+      })
+      setRawLookupItems(res.items)
+    } catch (err) {
+      setRawLookupError(extractErrorMessage(err))
+      setRawLookupItems([])
+    } finally {
+      setRawLookupLoading(false)
+    }
+  }
+
+  const handleOpenRawQuickAdd = () => {
+    if (!rawSelPopover) return
+    setQuickTermError(null)
+    setQuickTermForm({
+      source_term: rawSelPopover.text.trim(),
+      vi_term: '',
+      reading: '',
+      han_viet: '',
+      english_meaning: '',
+      term_type: 'Character',
+      status: 'approved',
+    })
+    setRawSelPopover((prev) => (prev ? { ...prev, mode: 'add' } : null))
+  }
+
+  const handleSaveQuickTerm = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedSeries || !quickTermForm.source_term.trim() || quickTermSaving) {
+      return
+    }
+    setQuickTermSaving(true)
+    setQuickTermError(null)
+    try {
+      const created = await createGlossaryTerm(selectedSeries.id, {
+        source_term: quickTermForm.source_term.trim(),
+        vi_term: quickTermForm.vi_term.trim(),
+        reading: quickTermForm.reading.trim(),
+        han_viet: quickTermForm.han_viet.trim(),
+        english_meaning: quickTermForm.english_meaning.trim(),
+        term_type: quickTermForm.term_type,
+        status: quickTermForm.status,
+        first_seen_vol: selectedVolume?.volume_number ?? 1,
+      })
+      invalidateCachePrefix('glossary:')
+      invalidateCachePrefix('proofread:ch:')
+      setRawSelPopover(null)
+      if (activeChapterId !== null) {
+        await loadChapterData(activeChapterId, { silent: true })
+      }
+      pushQuoteNotification(
+        'success',
+        'Đã thêm thuật ngữ mới',
+        `Đã thêm “${created.source_term}”${created.vi_term ? ` → ${created.vi_term}` : ''} vào Kho thuật ngữ.`,
+      )
+    } catch (err) {
+      setQuickTermError(extractErrorMessage(err))
+    } finally {
+      setQuickTermSaving(false)
+    }
+  }
+
+  const handleOpenQueryInGlossary = (searchText: string) => {
+    if (!selectedVolume || !onOpenTermInGlossary) return
+    setRawSelPopover(null)
+    handleOpenTermInGlossary({
+      id: 0,
+      source_term: searchText,
+      vi_term: '',
+      reading: '',
+      han_viet: '',
+      english_meaning: '',
+      term_type: 'Term',
+      status: 'new',
+    })
   }
 
   const openRetranslateModal = () => {
@@ -3273,6 +3703,7 @@ export function ProofreadTab({
     >
       <div className="flex-1 min-w-0 flex items-center rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 px-2 py-0.5 focus-within:border-indigo-500">
         <input
+          ref={rawFindInputRef}
           type="text"
           autoFocus
           value={rawSearchQuery}
@@ -3744,10 +4175,10 @@ export function ProofreadTab({
       <header className="shrink-0 border-b border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-3 py-2 space-y-1.5">
         <div
           data-proofread-toolbar-row="1"
-          className="flex flex-wrap xl:flex-nowrap items-center justify-between gap-2 text-xs"
+          className="flex flex-wrap items-center justify-between gap-2 text-xs"
         >
           {/* Left Group */}
-          <div className="flex flex-wrap xl:flex-nowrap items-center gap-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
             {chapters.length > 0 && (
               <div className="inline-flex items-center gap-1 shrink-0">
                 <button
@@ -4012,7 +4443,10 @@ export function ProofreadTab({
             >
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 items-stretch min-h-full">
                 {/* LEFT COLUMN: BẢN GỐC (NO overflow-hidden so CM6 & sharedScrollRef stay 100% consistent) */}
-                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 shadow-xs overflow-visible">
+                <section
+                  data-proofread-side="raw"
+                  className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 shadow-xs overflow-visible"
+                >
                   {rawTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -4043,7 +4477,10 @@ export function ProofreadTab({
                 </section>
 
                 {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT (NO overflow-hidden so CM6 resolves sharedScrollRef as scrollAncestor!) */}
-                <section className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-visible">
+                <section
+                  data-proofread-side="translated"
+                  className="min-w-0 min-h-full rounded-b-2xl border border-t-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 shadow-xs overflow-visible"
+                >
                   {trTopPadPx > 0 && (
                     <div
                       aria-hidden="true"
@@ -4052,6 +4489,11 @@ export function ProofreadTab({
                   )}
                   <TranslationCodeEditor
                     ref={editorRef}
+                    docKey={
+                      chapterData
+                        ? `${volumeId ?? 0}:${chapterData.id}`
+                        : `empty:${volumeId ?? 0}`
+                    }
                     value={draftText}
                     fontSize={fontSize}
                     autoHeight
@@ -4089,7 +4531,10 @@ export function ProofreadTab({
         >
           {/* LEFT COLUMN: BẢN GỐC */}
           {showRawPane && (
-            <section className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 overflow-hidden shadow-xs">
+            <section
+              data-proofread-side="raw"
+              className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 overflow-hidden shadow-xs"
+            >
               {rawHeaderBar}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -4154,7 +4599,10 @@ export function ProofreadTab({
 
           {/* RIGHT COLUMN: BẢN DỊCH TIẾNG VIỆT */}
           {showTranslatedPane && (
-            <section className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
+            <section
+              data-proofread-side="translated"
+              className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs"
+            >
               {trHeaderBar}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
@@ -4182,6 +4630,11 @@ export function ProofreadTab({
                   <div className="flex-1 min-h-0 flex flex-col">
                     <TranslationCodeEditor
                       ref={editorRef}
+                      docKey={
+                        chapterData
+                          ? `${volumeId ?? 0}:${chapterData.id}`
+                          : `empty:${volumeId ?? 0}`
+                      }
                       value={draftText}
                       fontSize={fontSize}
                       autoHeight={false}
@@ -4299,9 +4752,65 @@ export function ProofreadTab({
               </div>
             </div>
 
-            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-              <Quote className="w-3 h-3" />
-              Đổi dấu ngoặc (bôi đen / toàn chương)
+            <div className="px-3 py-1 flex items-center justify-between gap-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
+                <Quote className="w-3 h-3" />
+                <span>Đổi dấu ngoặc</span>
+              </div>
+              <div
+                className="inline-flex items-center rounded-md bg-slate-100 dark:bg-zinc-800 p-0.5 gap-0.5"
+                role="group"
+                aria-label="Phạm vi đổi dấu ngoặc"
+              >
+                <button
+                  type="button"
+                  data-quote-scope="chapter"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuoteScope('chapter')}
+                  title="Toàn chương (ưu tiên đoạn đang bôi đen)"
+                  aria-label="Phạm vi toàn chương"
+                  aria-pressed={quoteScope === 'chapter'}
+                  className={`!min-h-0 p-1 rounded cursor-pointer transition-colors ${
+                    quoteScope === 'chapter'
+                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-quote-scope="volume"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuoteScope('volume')}
+                  title="Toàn tập hiện tại"
+                  aria-label="Phạm vi toàn tập"
+                  aria-pressed={quoteScope === 'volume'}
+                  className={`!min-h-0 p-1 rounded cursor-pointer transition-colors ${
+                    quoteScope === 'volume'
+                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <FileStack className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  data-quote-scope="series"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setQuoteScope('series')}
+                  title="Toàn bộ truyện"
+                  aria-label="Phạm vi toàn bộ truyện"
+                  aria-pressed={quoteScope === 'series'}
+                  className={`!min-h-0 p-1 rounded cursor-pointer transition-colors ${
+                    quoteScope === 'series'
+                      ? 'bg-white dark:bg-zinc-900 text-indigo-600 dark:text-indigo-400 shadow-xs'
+                      : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                  }`}
+                >
+                  <BookCopy className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
             {(
               [
@@ -4316,13 +4825,341 @@ export function ProofreadTab({
                 key={kind}
                 type="button"
                 role="menuitem"
+                disabled={quoteBusy}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => handleApplyQuoteTransform(kind, label)}
-                className="w-full !min-h-0 text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                onClick={() => void handleApplyQuoteTransform(kind, label)}
+                className="w-full !min-h-0 text-left px-3 py-1.5 text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 disabled:opacity-45 cursor-pointer"
               >
                 {label}
               </button>
             ))}
+          </div>,
+          document.body,
+        )}
+
+      {/* 2-Tier Portal Popover when highlighting text in Raw pane (Quick Lookup + Quick Add Term) */}
+      {rawSelPopover &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={rawSelPopoverRef}
+            data-raw-selection-popover="1"
+            role="dialog"
+            aria-label="Tra nhanh hoặc thêm thuật ngữ từ Bản gốc"
+            style={{
+              position: 'fixed',
+              left: `${rawSelPopoverPos?.left ?? rawSelPopover.anchorRect.left}px`,
+              top: `${rawSelPopoverPos?.top ?? rawSelPopover.anchorRect.bottom + 8}px`,
+              zIndex: 70,
+            }}
+            className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl text-xs"
+          >
+            {rawSelPopover.mode === 'actions' && (
+              <div className="p-1.5 flex items-center gap-1 whitespace-nowrap">
+                <button
+                  type="button"
+                  data-raw-sel-lookup-btn="1"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => void handleOpenRawQuickLookup()}
+                  className="!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-700 dark:text-zinc-200 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 hover:text-indigo-700 dark:hover:text-indigo-300 font-medium cursor-pointer"
+                >
+                  <BookMarked className="w-3.5 h-3.5 text-indigo-500" />
+                  Tra kho thuật ngữ
+                </button>
+                <div className="w-px h-4 bg-slate-200 dark:bg-zinc-700" />
+                <button
+                  type="button"
+                  data-raw-sel-add-btn="1"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={handleOpenRawQuickAdd}
+                  className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-500/15 font-semibold cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Thêm thuật ngữ
+                </button>
+              </div>
+            )}
+
+            {rawSelPopover.mode === 'lookup' && (
+              <div className="w-[340px] max-w-[92vw] p-3 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100 dark:border-zinc-800">
+                  <div className="min-w-0 flex items-center gap-1.5">
+                    <BookMarked className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+                    <span className="font-semibold text-slate-800 dark:text-zinc-100 truncate">
+                      Tra: “{rawSelPopover.text}”
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {onOpenTermInGlossary && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleOpenQueryInGlossary(rawSelPopover.text)
+                        }
+                        title="Mở trong Thuật ngữ"
+                        aria-label="Mở trong Thuật ngữ"
+                        className="!min-h-0 p-1 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => setRawSelPopover(null)}
+                      aria-label="Đóng"
+                      className="!min-h-0 p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {rawLookupLoading ? (
+                  <div className="py-4 flex items-center justify-center gap-2 text-slate-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-indigo-500" />
+                    Đang tra Kho thuật ngữ...
+                  </div>
+                ) : rawLookupError ? (
+                  <div className="text-rose-600 dark:text-rose-400 text-[11px]">
+                    {rawLookupError}
+                  </div>
+                ) : rawLookupItems.length === 0 ? (
+                  <div className="py-2 space-y-2 text-center">
+                    <p className="text-slate-500 dark:text-zinc-400 text-[11px]">
+                      Chưa có thuật ngữ nào khớp với “{rawSelPopover.text}”.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleOpenRawQuickAdd}
+                      className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-semibold cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      Thêm thuật ngữ này
+                    </button>
+                  </div>
+                ) : (
+                  <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800 space-y-1">
+                    {rawLookupItems.map((item) => (
+                      <div key={item.id} className="pt-1.5 first:pt-0 space-y-0.5">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <span className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                            {item.source_term}
+                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300">
+                              {item.term_type}
+                            </span>
+                            {onOpenTermInGlossary && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleOpenQueryInGlossary(item.source_term)
+                                }
+                                title="Mở trong Thuật ngữ"
+                                className="!min-h-0 p-0.5 rounded text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
+                              >
+                                <ExternalLink className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="text-indigo-700 dark:text-indigo-300 font-medium">
+                          {item.vi_term || '(Chưa dịch)'}
+                        </div>
+                        {(item.han_viet || item.reading) && (
+                          <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                            {[
+                              item.han_viet ? `HV: ${item.han_viet}` : '',
+                              item.reading ? `Âm: ${item.reading}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {rawSelPopover.mode === 'add' && (
+              <form
+                onSubmit={(e) => void handleSaveQuickTerm(e)}
+                className="w-[350px] max-w-[92vw] p-3 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-100 dark:border-zinc-800">
+                  <span className="font-semibold text-slate-800 dark:text-zinc-100 flex items-center gap-1">
+                    <Plus className="w-3.5 h-3.5 text-emerald-600" />
+                    Thêm thuật ngữ nhanh
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRawSelPopover(null)}
+                    aria-label="Đóng"
+                    className="!min-h-0 p-1 rounded text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {quickTermError && (
+                  <div className="px-2 py-1 rounded bg-rose-50 dark:bg-rose-500/15 text-rose-700 dark:text-rose-300 text-[11px]">
+                    {quickTermError}
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-1.5">
+                  <label className="col-span-2 block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Từ gốc *
+                    </span>
+                    <input
+                      type="text"
+                      required
+                      value={quickTermForm.source_term}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          source_term: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
+                    />
+                  </label>
+                  <label className="col-span-2 block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Nghĩa Việt
+                    </span>
+                    <input
+                      type="text"
+                      autoFocus
+                      value={quickTermForm.vi_term}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          vi_term: e.target.value,
+                        }))
+                      }
+                      placeholder="Nhập nghĩa tiếng Việt..."
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Phiên âm
+                    </span>
+                    <input
+                      type="text"
+                      value={quickTermForm.reading}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          reading: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Hán-Việt
+                    </span>
+                    <input
+                      type="text"
+                      value={quickTermForm.han_viet}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          han_viet: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    />
+                  </label>
+                  <label className="col-span-2 block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Tiếng Anh
+                    </span>
+                    <input
+                      type="text"
+                      value={quickTermForm.english_meaning}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          english_meaning: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    />
+                  </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Loại
+                    </span>
+                    <select
+                      value={quickTermForm.term_type}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          term_type: e.target.value,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    >
+                      {TERM_TYPES.map((t) => (
+                        <option key={t} value={t}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="block space-y-0.5">
+                    <span className="text-[10px] font-semibold text-slate-500">
+                      Trạng thái
+                    </span>
+                    <select
+                      value={quickTermForm.status}
+                      onChange={(e) =>
+                        setQuickTermForm((f) => ({
+                          ...f,
+                          status: e.target.value as GlossaryStatus,
+                        }))
+                      }
+                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                    >
+                      {(
+                        ['approved', 'translated', 'new', 'ignored'] as GlossaryStatus[]
+                      ).map((st) => (
+                        <option key={st} value={st}>
+                          {GLOSSARY_STATUS_META[st].label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <div className="pt-1 flex items-center justify-end gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setRawSelPopover(null)}
+                    className="!min-h-0 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={quickTermSaving || !quickTermForm.source_term.trim()}
+                    className="!min-h-0 inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white font-semibold cursor-pointer"
+                  >
+                    {quickTermSaving && (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    )}
+                    Lưu
+                  </button>
+                </div>
+              </form>
+            )}
           </div>,
           document.body,
         )}

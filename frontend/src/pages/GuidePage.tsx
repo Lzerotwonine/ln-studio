@@ -49,7 +49,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Quản lý truyện',
     icon: BookOpen,
     summary:
-      'Tạo bộ truyện, chọn ngôn ngữ gốc, tổ chức danh sách tập/quyển, nhập tệp sách gốc và theo dõi tiến độ.',
+      'Tạo bộ truyện, chọn ngôn ngữ gốc, tổ chức từng tập và nhập tệp sách gốc.',
   },
   {
     step: '02',
@@ -57,7 +57,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Kho chương',
     icon: FileStack,
     summary:
-      'Kiểm tra danh sách chương, dán thêm chương thủ công, xem trước bản gốc, đổi tên, tách hoặc gộp chương.',
+      'Kiểm tra danh sách chương, dán thêm chương mới, xem trước bản gốc, đổi tên, tách hoặc gộp chương.',
   },
   {
     step: '03',
@@ -65,7 +65,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Thuật ngữ',
     icon: BookMarked,
     summary:
-      'Đếm từ theo đúng từng tập, dịch AI hàng loạt, nhập/xuất TSV/CSV có xem trước và chốt chuẩn tên riêng.',
+      'Đếm từ theo từng tập, dịch AI hàng loạt, nhập xuất bảng từ và duyệt chuẩn tên riêng.',
   },
   {
     step: '04',
@@ -73,7 +73,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Nhân vật và Xưng hô',
     icon: Users,
     summary:
-      'Phân tích từng chương và tổng hợp cả tập để khóa chặt cặp xưng hô hai chiều xuyên suốt nhiều tập.',
+      'Phân tích hội thoại từng chương, tổng hợp cả tập và khóa các cặp xưng hô hai chiều theo mốc tập.',
   },
   {
     step: '05',
@@ -81,7 +81,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Dịch thuật',
     icon: Languages,
     summary:
-      'Chọn Prompt mẫu 3 phần, dịch hàng loạt qua API (có 2 nút dừng an toàn) hoặc sao chép gói sang Dịch qua Web.',
+      'Chọn Prompt mẫu, chỉnh mức Temperature, dịch hàng loạt hoặc dịch lại từng chương và theo dõi qua Nhật ký AI.',
   },
   {
     step: '06',
@@ -89,7 +89,7 @@ const WORKFLOW_STEPS: Array<{
     title: 'Hiệu đính và Xuất bản',
     icon: CheckCheck,
     summary:
-      'Biên tập 2 khung bo tròn với Đồng bộ cuộn thẳng hàng cứng, Tìm trong truyện kiểu VS Code (Ctrl+Shift+F), đổi kiểu chữ và xuất Docx / Epub.',
+      'Đối chiếu song song Bản gốc và Bản dịch, tra và thêm thuật ngữ nhanh, chuẩn hóa dấu ngoặc rồi xuất DOCX hoặc EPUB.',
   },
 ]
 
@@ -176,7 +176,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
           row.bestFor,
           row.recommendedLang,
           row.tokenCost,
-          'LN-VN-Translator thangdam97 master_prompt_vn.xml',
+          'LN-VN-Translator thangdam97',
         ),
       ),
     [qNorm],
@@ -254,7 +254,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
     if (filteredShortcuts.length > 0) {
       list.push({
         id: 'guide-shortcuts',
-        label: 'Phím tắt soạn thảo & hiệu đính',
+        label: 'Phím tắt',
       })
     }
     if (filteredTerms.length > 0) {
@@ -578,16 +578,11 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
               </div>
 
               <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/50 dark:bg-indigo-500/10 px-4 py-3 text-xs text-indigo-900 dark:text-indigo-200 leading-relaxed">
-                <strong>Ghi công nguồn quy tắc chuẩn:</strong> Chế độ{' '}
-                <strong>Chuẩn xuất bản</strong> trong LN-Studio tích hợp bộ quy
-                tắc bản địa hóa Light Novel từ{' '}
-                <strong>
-                  Hệ thống LN-VN-Translator của thangdam97
-                  (master_prompt_vn.xml)
-                </strong>
-                . Khi dịch truyện Tiếng Trung hoặc Tiếng Hàn, khuyến nghị chuyển
-                sang chế độ <strong>Tùy chọn linh hoạt</strong> để giữ trọn vẹn
-                Kho thuật ngữ và Xưng hô mà vẫn sử dụng đúng văn phong thể loại.
+                <strong>Ghi công nguồn quy tắc:</strong> Chế độ “Chuẩn xuất bản”
+                tích hợp bộ quy tắc bản địa hóa Light Novel từ hệ thống{' '}
+                <strong>LN-VN-Translator của thangdam97</strong>. Với truyện
+                Tiếng Trung hoặc Tiếng Hàn, nên chọn chế độ “Tùy chọn linh hoạt”
+                để kết hợp Kho thuật ngữ và Xưng hô cùng văn phong đúng thể loại.
               </div>
             </section>
           )}
@@ -599,7 +594,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
               <div className="flex items-center gap-2">
                 <Layers className="w-5 h-5 text-indigo-500" />
                 <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
-                  Cơ chế Ngữ cảnh (Tập vs Chương) & Giữ văn phong đa ngôn ngữ
+                  Ngữ cảnh và văn phong theo ngôn ngữ
                 </h3>
               </div>
 
@@ -831,11 +826,10 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 </div>
                 <div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
-                    Phím tắt soạn thảo và hiệu đính
+                    Phím tắt
                   </h3>
                   <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Tăng tốc biên tập văn bản, tìm thay thế chuẩn VS Code và chọn
-                    nhiều dòng trên bảng dữ liệu.
+                    Bảng tra cứu toàn bộ phím tắt sử dụng trong ứng dụng.
                   </p>
                 </div>
               </div>
@@ -844,7 +838,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-zinc-950/70 text-[11px] uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
                     <tr>
-                      <th className="px-3.5 py-2.5 font-semibold">Phím tắt / Công tắc</th>
+                      <th className="px-3.5 py-2.5 font-semibold">Phím tắt</th>
                       <th className="px-3.5 py-2.5 font-semibold">Màn hình</th>
                       <th className="px-3.5 py-2.5 font-semibold">Chức năng</th>
                     </tr>

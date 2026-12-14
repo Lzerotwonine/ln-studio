@@ -14,6 +14,7 @@ import {
   RangeSetBuilder,
   StateEffect,
   StateField,
+  Transaction,
 } from '@codemirror/state'
 import {
   BlockType,
@@ -21,7 +22,6 @@ import {
   type DecorationSet,
   EditorView,
   GutterMarker,
-  WidgetType,
   drawSelection,
   gutter,
   keymap,
@@ -81,11 +81,16 @@ export interface TranslationCodeEditorHandle {
     nextMatch?: { from: number; to: number } | null,
     opts?: { scrollIntoView?: boolean },
   ) => void
+  replaceDocument: (
+    nextText: string,
+    opts?: { addToHistory?: boolean },
+  ) => void
   changeCase: (mode: ChangeCaseMode) => boolean
   getScrollElement: () => HTMLElement | null
   setScrollTop: (top: number) => void
   getViewportTextLineHeights: () => Record<number, number>
   getDomLineTops: () => Record<number, number>
+  getVisibleLineCount: (container?: HTMLElement | null) => number
   getLineNumberAtOffset: (offset: number) => number
   getLineTopInContainer: (
     lineNumber: number,
@@ -104,6 +109,7 @@ export interface TranslationCodeEditorHandle {
 }
 
 interface TranslationCodeEditorProps {
+  docKey?: string | number | null
   value: string
   fontSize: number
   autoHeight?: boolean
@@ -215,95 +221,129 @@ const paragraphNumberGutter = gutter({
   },
 })
 
-class AlignmentSpacerWidget extends WidgetType {
-  readonly height: number
-  readonly kind: 'spacer' | 'missing'
-  readonly label: string
-
-  constructor(height: number, kind: 'spacer' | 'missing', label = '') {
-    super()
-    this.height = Math.max(2, Math.round(height))
-    this.kind = kind
-    this.label = label
-  }
-
-  eq(other: AlignmentSpacerWidget): boolean {
-    return (
-      other.height === this.height &&
-      other.kind === this.kind &&
-      other.label === this.label
-    )
-  }
-
-  get estimatedHeight(): number {
-    return this.height
-  }
-
-  toDOM(): HTMLElement {
-    const el = document.createElement('div')
-    el.className =
-      this.kind === 'missing' ? 'cm-ln-align-missing' : 'cm-ln-align-spacer'
-    el.style.height = `${this.height}px`
-    el.setAttribute('aria-hidden', 'true')
-    if (this.kind === 'missing') {
-      el.textContent = this.label || 'Thiếu 1 đoạn tương ứng'
-    }
-    return el
-  }
-
-  ignoreEvent(): boolean {
-    return true
-  }
+interface AlignmentLinePadInfo {
+  topPad: number
+  bottomPad: number
+  topMissingH: number
+  topMissingLabel: string
+  bottomMissingH: number
+  bottomMissingLabel: string
 }
 
-const alignmentWidgetField = StateField.define<DecorationSet>({
-  create() {
-    return Decoration.none
-  },
-  update(decos, tr) {
-    let next = decos.map(tr.changes)
-    for (const ef of tr.effects) {
-      if (ef.is(setAlignmentWidgetsEffect)) {
-        const specs = ef.value
-        if (!specs || specs.length === 0) {
-          next = Decoration.none
-          continue
-        }
-        const totalLines = tr.state.doc.lines
-        const resolved = specs
-          .filter((s) => Number.isFinite(s.height) && s.height >= 2)
-          .map((s, order) => {
-            if (s.afterLine <= 0 || totalLines === 0) {
-              return { pos: 0, side: -1, order, spec: s }
-            }
-            const clamped = Math.min(totalLines, s.afterLine)
-            const line = tr.state.doc.line(clamped)
-            return { pos: line.to, side: 1, order, spec: s }
-          })
-          .sort((a, b) => a.pos - b.pos || a.side - b.side || a.order - b.order)
+interface AlignmentLineState {
+  decos: DecorationSet
+  padByLine: Map<number, number>
+}
 
-        const builder = new RangeSetBuilder<Decoration>()
-        for (const item of resolved) {
-          builder.add(
-            item.pos,
-            item.pos,
-            Decoration.widget({
-              widget: new AlignmentSpacerWidget(
-                item.spec.height,
-                item.spec.kind,
-                item.spec.label,
-              ),
-              block: true,
-              side: item.side,
-            }),
-          )
-        }
-        next = builder.finish()
+function buildAlignmentLineState(
+  doc: EditorState['doc'],
+  specs: AlignmentWidgetSpec[],
+): AlignmentLineState {
+  const padByLine = new Map<number, number>()
+  const totalLines = doc.lines
+  if (!specs || specs.length === 0 || totalLines === 0) {
+    return { decos: Decoration.none, padByLine }
+  }
+
+  const byLine = new Map<number, AlignmentLinePadInfo>()
+  const ensure = (ln: number): AlignmentLinePadInfo => {
+    let info = byLine.get(ln)
+    if (!info) {
+      info = {
+        topPad: 0,
+        bottomPad: 0,
+        topMissingH: 0,
+        topMissingLabel: '',
+        bottomMissingH: 0,
+        bottomMissingLabel: '',
+      }
+      byLine.set(ln, info)
+    }
+    return info
+  }
+
+  for (const s of specs) {
+    if (!Number.isFinite(s.height) || s.height < 2) continue
+    const h = Math.max(2, Math.round(s.height))
+    if (s.afterLine <= 0) {
+      const info = ensure(1)
+      info.topPad += h
+      if (s.kind === 'missing') {
+        info.topMissingH += h
+        info.topMissingLabel = s.label || 'Thiếu 1 đoạn tương ứng'
+      }
+    } else {
+      const clamped = Math.min(totalLines, s.afterLine)
+      const info = ensure(clamped)
+      info.bottomPad += h
+      if (s.kind === 'missing') {
+        info.bottomMissingH += h
+        info.bottomMissingLabel = s.label || 'Thiếu 1 đoạn tương ứng'
       }
     }
-    return next
+  }
+
+  const sortedLines = Array.from(byLine.keys()).sort((a, b) => a - b)
+  const builder = new RangeSetBuilder<Decoration>()
+  for (const ln of sortedLines) {
+    const info = byLine.get(ln)!
+    const totalPad = info.topPad + info.bottomPad
+    if (totalPad <= 0) continue
+    padByLine.set(ln, totalPad)
+    const line = doc.line(ln)
+    const styles: string[] = []
+    const classes: string[] = []
+    const attrs: Record<string, string> = {}
+
+    if (info.bottomPad > 0) {
+      styles.push(`padding-bottom: ${info.bottomPad}px`)
+      attrs['data-spacer-bottom'] = String(info.bottomPad)
+      if (info.bottomMissingH > 0) {
+        classes.push('cm-ln-has-missing')
+        styles.push(`--ln-missing-h: ${info.bottomMissingH}px`)
+        attrs['data-missing-label'] = info.bottomMissingLabel
+      }
+    }
+    if (info.topPad > 0) {
+      styles.push(`padding-top: ${info.topPad}px`)
+      attrs['data-spacer-top'] = String(info.topPad)
+      if (info.topMissingH > 0) {
+        classes.push('cm-ln-has-missing-top')
+        styles.push(`--ln-missing-top-h: ${info.topMissingH}px`)
+        attrs['data-missing-top-label'] = info.topMissingLabel
+      }
+    }
+    if (styles.length > 0) {
+      attrs.style = styles.join('; ')
+    }
+    if (classes.length > 0) {
+      attrs.class = classes.join(' ')
+    }
+    builder.add(line.from, line.from, Decoration.line({ attributes: attrs }))
+  }
+
+  return { decos: builder.finish(), padByLine }
+}
+
+// Pure CSS Decoration.line alignment spacing (ZERO block widgets -> eliminates CM6 DOMReader newline-eating bug when typing at line.to!)
+const alignmentWidgetField = StateField.define<AlignmentLineState>({
+  create() {
+    return { decos: Decoration.none, padByLine: new Map() }
   },
-  provide: (f) => EditorView.decorations.from(f),
+  update(prev, tr) {
+    let nextDecos = prev.decos.map(tr.changes)
+    let nextPadMap = prev.padByLine
+    for (const ef of tr.effects) {
+      if (ef.is(setAlignmentWidgetsEffect)) {
+        const built = buildAlignmentLineState(tr.state.doc, ef.value ?? [])
+        nextDecos = built.decos
+        nextPadMap = built.padByLine
+      }
+    }
+    if (nextDecos === prev.decos && nextPadMap === prev.padByLine) return prev
+    return { decos: nextDecos, padByLine: nextPadMap }
+  },
+  provide: (f) => EditorView.decorations.from(f, (v) => v.decos),
 })
 
 const searchMatchMark = Decoration.mark({ class: 'cm-ln-search-match' })
@@ -582,26 +622,54 @@ const baseEditorTheme = EditorView.theme({
   '.cm-ln-diff-warning': {
     boxShadow: 'inset 3px 0 0 rgba(245, 158, 11, 0.85)',
     backgroundColor: 'rgba(245, 158, 11, 0.08)',
+    backgroundClip: 'content-box',
     borderRadius: '3px',
   },
   '.cm-ln-diff-error': {
     boxShadow: 'inset 3px 0 0 rgba(244, 63, 94, 0.85)',
     backgroundColor: 'rgba(244, 63, 94, 0.09)',
+    backgroundClip: 'content-box',
     borderRadius: '3px',
   },
-  '.cm-ln-align-spacer': {
-    display: 'block',
-    margin: 0,
-    padding: 0,
-    boxSizing: 'border-box',
-    pointerEvents: 'none',
-    userSelect: 'none',
+  '.cm-ln-has-missing': {
+    position: 'relative',
   },
-  '.cm-ln-align-missing': {
+  '.cm-ln-has-missing::after': {
+    content: 'attr(data-missing-label)',
+    position: 'absolute',
+    left: '0',
+    right: '0',
+    bottom: '0',
+    height: 'var(--ln-missing-h, 28px)',
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    margin: 0,
+    padding: '0 8px',
+    boxSizing: 'border-box',
+    pointerEvents: 'none',
+    userSelect: 'none',
+    borderRadius: '6px',
+    border: '1px dashed rgba(244, 63, 94, 0.45)',
+    backgroundImage:
+      'repeating-linear-gradient(-45deg, rgba(244, 63, 94, 0.045), rgba(244, 63, 94, 0.045) 6px, rgba(244, 63, 94, 0.11) 6px, rgba(244, 63, 94, 0.11) 12px)',
+    color: 'rgba(190, 18, 60, 0.72)',
+    fontSize: '11px',
+    fontStyle: 'italic',
+    fontFamily: 'system-ui, sans-serif',
+  },
+  '.cm-ln-has-missing-top': {
+    position: 'relative',
+  },
+  '.cm-ln-has-missing-top::before': {
+    content: 'attr(data-missing-top-label)',
+    position: 'absolute',
+    left: '0',
+    right: '0',
+    top: '0',
+    height: 'var(--ln-missing-top-h, 28px)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
     padding: '0 8px',
     boxSizing: 'border-box',
     pointerEvents: 'none',
@@ -641,6 +709,7 @@ export const TranslationCodeEditor = forwardRef<
   TranslationCodeEditorProps
 >(function TranslationCodeEditor(
   {
+    docKey = null,
     value,
     fontSize,
     autoHeight = false,
@@ -661,6 +730,11 @@ export const TranslationCodeEditor = forwardRef<
   const viewRef = useRef<EditorView | null>(null)
   const heightCompartmentRef = useRef<Compartment>(new Compartment())
   const isExternalSyncRef = useRef(false)
+  const lastDocKeyRef = useRef<string | number | null>(docKey)
+  const autoHeightRef = useRef(autoHeight)
+  const placeholderRef = useRef(placeholder)
+  autoHeightRef.current = autoHeight
+  placeholderRef.current = placeholder
 
   // Latest callback refs so CM6 extensions never go stale
   const onChangeRef = useRef(onChange)
@@ -676,10 +750,7 @@ export const TranslationCodeEditor = forwardRef<
   onScrollRef.current = onScroll
   onGeometryChangeRef.current = onGeometryChange
 
-  useEffect(() => {
-    const host = hostRef.current
-    if (!host) return
-
+  const buildFreshEditorState = (docText: string): EditorState => {
     const customKeymap = keymap.of([
       {
         key: 'Mod-d',
@@ -722,8 +793,8 @@ export const TranslationCodeEditor = forwardRef<
       },
     ])
 
-    const state = EditorState.create({
-      doc: value,
+    return EditorState.create({
+      doc: docText,
       extensions: [
         EditorState.allowMultipleSelections.of(true),
         EditorView.lineWrapping,
@@ -736,10 +807,10 @@ export const TranslationCodeEditor = forwardRef<
         paragraphAttrField,
         paragraphNumberGutter,
         alignmentWidgetField,
-        cmPlaceholder(placeholder),
+        cmPlaceholder(placeholderRef.current),
         baseEditorTheme,
         heightCompartmentRef.current.of(
-          autoHeight ? autoHeightScrollTheme : independentScrollTheme,
+          autoHeightRef.current ? autoHeightScrollTheme : independentScrollTheme,
         ),
         customKeymap,
         keymap.of([...historyKeymap, ...defaultKeymap]),
@@ -767,9 +838,19 @@ export const TranslationCodeEditor = forwardRef<
         }),
       ],
     })
+  }
 
+  const buildFreshEditorStateRef = useRef(buildFreshEditorState)
+  buildFreshEditorStateRef.current = buildFreshEditorState
+
+  useEffect(() => {
+    const host = hostRef.current
+    if (!host) return
+
+    const state = buildFreshEditorStateRef.current(value)
     const view = new EditorView({ state, parent: host })
     viewRef.current = view
+    lastDocKeyRef.current = docKey
 
     const scroller = view.scrollDOM
     const handleScroll = () => {
@@ -782,9 +863,36 @@ export const TranslationCodeEditor = forwardRef<
       view.destroy()
       viewRef.current = null
     }
-    // Mount once; value/highlight synced via dedicated effects below
+    // Mount once; chapter/volume switches reset state cleanly via docKey effect below
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+
+  // Reset EditorState completely on chapter/volume change (docKey) -> fresh undo history & clean viewport/heightMap
+  useEffect(() => {
+    const view = viewRef.current
+    if (!view) return
+    if (lastDocKeyRef.current === docKey) return
+    lastDocKeyRef.current = docKey
+    isExternalSyncRef.current = true
+    try {
+      const freshState = buildFreshEditorStateRef.current(value)
+      view.setState(freshState)
+      view.dispatch({
+        effects: [
+          setSearchHighlightsEffect.of(
+            searchHighlight ?? { ranges: [], activeIndex: -1 },
+          ),
+          setDiffLinesEffect.of(diffLineHighlights ?? {}),
+          setAlignmentWidgetsEffect.of(alignmentWidgets ?? []),
+        ],
+        annotations: Transaction.addToHistory.of(false),
+      })
+      view.requestMeasure()
+    } finally {
+      isExternalSyncRef.current = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docKey])
 
   // Switch height/overflow theme cleanly when autoHeight toggles
   useEffect(() => {
@@ -806,7 +914,8 @@ export const TranslationCodeEditor = forwardRef<
     return () => window.cancelAnimationFrame(raf)
   }, [fontSize])
 
-  // Sync external value changes with minimal prefix/suffix diff so CM6 preserves heightMap & widgets
+  // Sync external value changes with Transaction.addToHistory.of(false) so initial loads/reloads
+  // NEVER pollute Ctrl+Z history (user edits use CM6 directly or replaceDocument({ addToHistory: true }))
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -814,6 +923,22 @@ export const TranslationCodeEditor = forwardRef<
     if (current === value) return
     isExternalSyncRef.current = true
     try {
+      // If hydrating from empty doc on first load, reset state completely so Undo stack starts 100% empty
+      if (current.length === 0 && value.length > 0) {
+        view.setState(buildFreshEditorStateRef.current(value))
+        view.dispatch({
+          effects: [
+            setSearchHighlightsEffect.of(
+              searchHighlight ?? { ranges: [], activeIndex: -1 },
+            ),
+            setDiffLinesEffect.of(diffLineHighlights ?? {}),
+            setAlignmentWidgetsEffect.of(alignmentWidgets ?? []),
+          ],
+          annotations: Transaction.addToHistory.of(false),
+        })
+        view.requestMeasure()
+        return
+      }
       let start = 0
       const minLen = Math.min(current.length, value.length)
       while (
@@ -840,10 +965,13 @@ export const TranslationCodeEditor = forwardRef<
           insert: value.slice(start, endNext),
         },
         selection: { anchor: selAnchor },
+        annotations: Transaction.addToHistory.of(false),
       })
+      view.requestMeasure()
     } finally {
       isExternalSyncRef.current = false
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value])
 
   // Sync custom search highlights
@@ -855,7 +983,7 @@ export const TranslationCodeEditor = forwardRef<
         searchHighlight ?? { ranges: [], activeIndex: -1 },
       ),
     })
-  }, [searchHighlight])
+  }, [searchHighlight, docKey])
 
   // Sync paragraph-diff line highlights (left bar + soft tint, non-intrusive)
   useEffect(() => {
@@ -864,9 +992,9 @@ export const TranslationCodeEditor = forwardRef<
     view.dispatch({
       effects: setDiffLinesEffect.of(diffLineHighlights ?? {}),
     })
-  }, [diffLineHighlights, value])
+  }, [diffLineHighlights, docKey])
 
-  // Sync paragraph alignment spacer / missing-paragraph block widgets
+  // Sync paragraph alignment line-padding decorations (only when specs or docKey change, NOT every keystroke)
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -874,7 +1002,7 @@ export const TranslationCodeEditor = forwardRef<
       effects: setAlignmentWidgetsEffect.of(alignmentWidgets ?? []),
     })
     view.requestMeasure()
-  }, [alignmentWidgets, value])
+  }, [alignmentWidgets, docKey])
 
   useImperativeHandle(
     ref,
@@ -1007,6 +1135,48 @@ export const TranslationCodeEditor = forwardRef<
           }
           view.requestMeasure()
         },
+        replaceDocument: (
+          nextText: string,
+          opts?: { addToHistory?: boolean },
+        ) => {
+          const view = viewRef.current
+          if (!view) return
+          const current = view.state.doc.toString()
+          if (current === nextText) return
+          const addToHist = opts?.addToHistory !== false
+          let start = 0
+          const minLen = Math.min(current.length, nextText.length)
+          while (
+            start < minLen &&
+            current.charCodeAt(start) === nextText.charCodeAt(start)
+          ) {
+            start += 1
+          }
+          let endCur = current.length
+          let endNext = nextText.length
+          while (
+            endCur > start &&
+            endNext > start &&
+            current.charCodeAt(endCur - 1) === nextText.charCodeAt(endNext - 1)
+          ) {
+            endCur -= 1
+            endNext -= 1
+          }
+          const selAnchor = Math.min(
+            view.state.selection.main.anchor,
+            nextText.length,
+          )
+          view.dispatch({
+            changes: {
+              from: start,
+              to: endCur,
+              insert: nextText.slice(start, endNext),
+            },
+            selection: { anchor: selAnchor },
+            annotations: Transaction.addToHistory.of(addToHist),
+          })
+          view.requestMeasure()
+        },
         changeCase: (mode: ChangeCaseMode) => {
           const view = viewRef.current
           if (!view) return false
@@ -1023,18 +1193,21 @@ export const TranslationCodeEditor = forwardRef<
           const view = viewRef.current
           const out: Record<number, number> = {}
           if (!view) return out
-          // Prefer exact rendered DOM .cm-line[data-tr-line] heights (never includes block widgets)
+          // Measure pure text height of rendered DOM .cm-line[data-tr-line] by subtracting CSS alignment padding
           const domLines =
             view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
           domLines.forEach((el) => {
             const ln = Number(el.dataset.trLine)
-            const h = el.getBoundingClientRect().height
-            if (Number.isFinite(ln) && ln >= 1 && h > 0) {
+            const padBottom = Number(el.dataset.spacerBottom || 0)
+            const padTop = Number(el.dataset.spacerTop || 0)
+            const h = el.getBoundingClientRect().height - padBottom - padTop
+            if (Number.isFinite(ln) && ln >= 1 && h > 1) {
               out[ln] = h
             }
           })
           const doc = view.state.doc
           if (doc.lines === 0) return out
+          const padMap = view.state.field(alignmentWidgetField).padByLine
           const { from: vpFrom, to: vpTo } = view.viewport
           const startLn = doc.lineAt(Math.max(0, vpFrom)).number
           const endLn = doc.lineAt(Math.min(doc.length, vpTo)).number
@@ -1052,8 +1225,10 @@ export const TranslationCodeEditor = forwardRef<
             } else if (block.type === BlockType.Text) {
               pureH = block.height
             }
-            if (pureH > 0) {
-              out[ln] = pureH
+            const pad = padMap.get(ln) ?? 0
+            const stripped = pureH - pad
+            if (stripped > 1) {
+              out[ln] = stripped
             }
           }
           return out
@@ -1067,10 +1242,27 @@ export const TranslationCodeEditor = forwardRef<
           domLines.forEach((el) => {
             const ln = Number(el.dataset.trLine)
             if (Number.isFinite(ln) && ln >= 1) {
-              out[ln] = el.getBoundingClientRect().top
+              const padTop = Number(el.dataset.spacerTop || 0)
+              out[ln] = el.getBoundingClientRect().top + padTop
             }
           })
           return out
+        },
+        getVisibleLineCount: (container?: HTMLElement | null) => {
+          const view = viewRef.current
+          if (!view) return 0
+          const scroller = container ?? view.scrollDOM
+          const cRect = scroller.getBoundingClientRect()
+          const domLines =
+            view.contentDOM.querySelectorAll<HTMLElement>('[data-tr-line]')
+          let count = 0
+          domLines.forEach((el) => {
+            const r = el.getBoundingClientRect()
+            if (r.bottom > cRect.top && r.top < cRect.bottom) {
+              count += 1
+            }
+          })
+          return count
         },
         getLineNumberAtOffset: (offset: number) => {
           const view = viewRef.current

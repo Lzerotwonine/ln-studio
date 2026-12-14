@@ -31,6 +31,7 @@ import type {
   BackgroundJobItem,
   GlobalSaveState,
   NavSection,
+  ProofreadGlobalSearchSeed,
   ProofreadJumpTarget,
   ProofreadReturnContext,
   Series,
@@ -193,6 +194,53 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [globalSearchOpen, setGlobalSearchOpen] = useState(false)
+  const [globalSearchSeed, setGlobalSearchSeed] =
+    useState<ProofreadGlobalSearchSeed | null>(null)
+  const globalSearchSeedNonceRef = useRef(0)
+  const latestProofreadSelectionRef = useRef<{
+    side: 'raw' | 'translated'
+    text: string
+  } | null>(null)
+
+  const readLiveProofreadSelection = useCallback((): {
+    side: 'raw' | 'translated'
+    text: string
+  } | null => {
+    const sel = window.getSelection()
+    const txt = sel?.toString().trim() ?? ''
+    if (txt.length >= 1 && txt.length <= 80 && !txt.includes('\n')) {
+      const anchor = sel?.anchorNode
+      const el =
+        anchor?.nodeType === Node.ELEMENT_NODE
+          ? (anchor as HTMLElement)
+          : anchor?.parentElement ?? null
+      const sideHost = el?.closest<HTMLElement>('[data-proofread-side]')
+      const sideAttr = sideHost?.dataset.proofreadSide
+      if (sideAttr === 'raw' || sideAttr === 'translated') {
+        return { side: sideAttr, text: txt }
+      }
+    }
+    return latestProofreadSelectionRef.current
+  }, [])
+
+  const openOrToggleGlobalSearch = useCallback(
+    (forceOpen = false) => {
+      const captured = readLiveProofreadSelection()
+      setGlobalSearchOpen((prev) => {
+        const nextOpen = forceOpen ? true : !prev
+        if (nextOpen && captured && captured.text.trim()) {
+          globalSearchSeedNonceRef.current += 1
+          setGlobalSearchSeed({
+            side: captured.side,
+            text: captured.text.trim(),
+            nonce: globalSearchSeedNonceRef.current,
+          })
+        }
+        return nextOpen
+      })
+    },
+    [readLiveProofreadSelection],
+  )
   const [aiLogOpen, setAiLogOpen] = useState(false)
   const [modelOverrides, setModelOverrides] = useState<
     Partial<Record<TaskModelKey, string>>
@@ -288,19 +336,21 @@ export function App() {
     }
   }, [activeSection])
 
-  // Global shortcut Ctrl+Shift+F -> toggle Tìm trong truyện
+  // Global shortcut Ctrl+Shift+F -> open/toggle Tìm trong truyện (syncing highlighted text if any)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') {
         if (selectedVolume) {
           e.preventDefault()
-          setGlobalSearchOpen((v) => !v)
+          const captured = readLiveProofreadSelection()
+          // If text is actively highlighted, always open/focus Global Search with that seed
+          openOrToggleGlobalSearch(Boolean(captured && captured.text.trim()))
         }
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [selectedVolume])
+  }, [selectedVolume, openOrToggleGlobalSearch, readLiveProofreadSelection])
 
   // Mark this browser tab session alive so F5 reload restores activeTab cleanly
   useEffect(() => {
@@ -842,7 +892,7 @@ export function App() {
           globalSaveState={globalSaveState}
           continuityProgress={continuityProgress}
           globalSearchOpen={globalSearchOpen}
-          onToggleGlobalSearch={() => setGlobalSearchOpen((v) => !v)}
+          onToggleGlobalSearch={() => openOrToggleGlobalSearch(false)}
           aiLogOpen={aiLogOpen}
           onToggleAiLog={() => setAiLogOpen((v) => !v)}
           runningJobs={runningJobs}
@@ -861,6 +911,7 @@ export function App() {
           <GlobalSearchSidebar
             open={globalSearchOpen}
             volume={selectedVolume}
+            incomingSeed={globalSearchSeed}
             onClose={() => setGlobalSearchOpen(false)}
             onJumpToMatch={handleJumpFromGlobalSearch}
             onDidReplace={({ totalMatches, chaptersAffected }) => {
@@ -972,6 +1023,9 @@ export function App() {
                 jumpTarget={proofreadJumpTarget}
                 onJumpConsumed={handleConsumeProofreadJump}
                 silentReloadToken={proofreadSilentReloadToken}
+                onSelectionContextChange={(ctx) => {
+                  latestProofreadSelectionRef.current = ctx
+                }}
               />
             )}
 
