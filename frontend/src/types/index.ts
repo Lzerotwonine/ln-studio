@@ -1,4 +1,4 @@
-export type SourceLang = 'ja' | 'zh' | 'ko'
+export type SourceLang = 'ja' | 'zh' | 'ko' | 'en'
 export type PresetSourceLang = SourceLang | 'any'
 export type TranslationMode = 'ln_vn' | 'freeform' | 'hybrid'
 export type VolumeStatus =
@@ -24,6 +24,7 @@ export interface HybridConfig {
   use_relationships: boolean
   use_subarc: boolean
   rolling_context_lines: number
+  en_han_viet_mode?: boolean
 }
 
 export interface Series {
@@ -223,6 +224,12 @@ export const LANG_META: Record<
     short: 'Hàn',
     badgeClass:
       'bg-sky-100 text-sky-700 border-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-500/30',
+  },
+  en: {
+    label: 'Tiếng Anh',
+    short: 'Anh',
+    badgeClass:
+      'bg-emerald-100 text-emerald-800 border-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:border-emerald-500/30',
   },
 }
 
@@ -819,7 +826,7 @@ export interface DebugContextResponse {
   ignored_shared_parts: string[]
 }
 
-export type MaskSourceLang = 'all' | 'ja' | 'zh' | 'ko'
+export type MaskSourceLang = 'all' | 'ja' | 'zh' | 'ko' | 'en'
 
 export interface SensitiveMaskItem {
   id: number

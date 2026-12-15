@@ -219,6 +219,63 @@ export function GlossaryTab({
   // Virtual scroll state (active when terms.length > VIRTUAL_THRESHOLD)
   const viewport = useViewportLayout()
   const isCardMode = viewport.width < 768
+  const isEnglishSeries = selectedSeries?.source_lang === 'en'
+  const [showEnHanViet, setShowEnHanViet] = useState<boolean>(() => {
+    if (!selectedSeries) return false
+    try {
+      const saved = window.localStorage.getItem(
+        `ln-studio-en-hv-col:${selectedSeries.id}`,
+      )
+      if (saved === '1') return true
+      if (saved === '0') return false
+    } catch {
+      // ignore
+    }
+    return Boolean(selectedSeries.hybrid_config?.en_han_viet_mode)
+  })
+  useEffect(() => {
+    if (!selectedSeries) return
+    try {
+      const saved = window.localStorage.getItem(
+        `ln-studio-en-hv-col:${selectedSeries.id}`,
+      )
+      if (saved === '1') {
+        setShowEnHanViet(true)
+        return
+      }
+      if (saved === '0') {
+        setShowEnHanViet(false)
+        return
+      }
+    } catch {
+      // ignore
+    }
+    setShowEnHanViet(Boolean(selectedSeries.hybrid_config?.en_han_viet_mode))
+  }, [selectedSeries?.id, selectedSeries?.hybrid_config?.en_han_viet_mode])
+
+  const handleToggleEnHanVietCol = () => {
+    setShowEnHanViet((prev) => {
+      const next = !prev
+      if (selectedSeries) {
+        try {
+          window.localStorage.setItem(
+            `ln-studio-en-hv-col:${selectedSeries.id}`,
+            next ? '1' : '0',
+          )
+        } catch {
+          // ignore
+        }
+      }
+      return next
+    })
+  }
+
+  const showReadingCol = !isEnglishSeries
+  const showEnglishCol = !isEnglishSeries
+  const showHanVietCol = !isEnglishSeries || showEnHanViet
+  const tableColCount =
+    9 + (showReadingCol ? 1 : 0) + (showHanVietCol ? 1 : 0) + (showEnglishCol ? 1 : 0)
+
   const [expandedCardId, setExpandedCardId] = useState<number | null>(null)
   const tableContainerRef = useRef<HTMLDivElement | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -1643,17 +1700,36 @@ export function GlossaryTab({
             Chưa dịch Việt
           </button>
 
-          <button
-            type="button"
-            onClick={() => setMissingHanViet((prev) => !prev)}
-            className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
-              missingHanViet
-                ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
-            }`}
-          >
-            Chưa có Hán-Việt
-          </button>
+          {showHanVietCol && (
+            <button
+              type="button"
+              onClick={() => setMissingHanViet((prev) => !prev)}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                missingHanViet
+                  ? 'border-amber-500 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                  : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              Chưa có Hán-Việt
+            </button>
+          )}
+
+          {isEnglishSeries && (
+            <button
+              type="button"
+              data-en-han-viet-toggle="1"
+              aria-pressed={showEnHanViet}
+              title="Bật/tắt cột gợi ý Hán-Việt (hữu ích khi dịch Fantasy cổ điển hoặc truyện dịch bắc cầu Trung/Nhật → Anh → Việt)"
+              onClick={handleToggleEnHanVietCol}
+              className={`px-2.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
+                showEnHanViet
+                  ? 'border-emerald-500 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 font-semibold'
+                  : 'border-slate-200 dark:border-zinc-700 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              Cột Hán-Việt
+            </button>
+          )}
 
           {hasAdvancedFilters && (
             <button
@@ -1831,50 +1907,56 @@ export function GlossaryTab({
                             ))}
                           </select>
                         </div>
-                        <div>
-                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
-                            Phiên âm
+                        {showReadingCol && (
+                          <div>
+                            <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                              Phiên âm
+                            </div>
+                            <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                              <InlineCellInput
+                                value={term.reading}
+                                placeholder="Romaji/Pinyin..."
+                                onCommit={(v) =>
+                                  void handleInlinePatch(term, { reading: v })
+                                }
+                              />
+                            </div>
                           </div>
-                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
-                            <InlineCellInput
-                              value={term.reading}
-                              placeholder="Romaji/Pinyin..."
-                              onCommit={(v) =>
-                                void handleInlinePatch(term, { reading: v })
-                              }
-                            />
+                        )}
+                        {showHanVietCol && (
+                          <div>
+                            <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                              Hán-Việt
+                            </div>
+                            <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                              <InlineCellInput
+                                value={term.han_viet}
+                                placeholder="Hán-Việt..."
+                                onCommit={(v) =>
+                                  void handleInlinePatch(term, { han_viet: v })
+                                }
+                              />
+                            </div>
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
-                            Hán-Việt
+                        )}
+                        {showEnglishCol && (
+                          <div>
+                            <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
+                              Nghĩa Anh
+                            </div>
+                            <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
+                              <InlineCellInput
+                                value={term.english_meaning}
+                                placeholder="English..."
+                                onCommit={(v) =>
+                                  void handleInlinePatch(term, {
+                                    english_meaning: v,
+                                  })
+                                }
+                              />
+                            </div>
                           </div>
-                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
-                            <InlineCellInput
-                              value={term.han_viet}
-                              placeholder="Hán-Việt..."
-                              onCommit={(v) =>
-                                void handleInlinePatch(term, { han_viet: v })
-                              }
-                            />
-                          </div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] font-semibold text-slate-400 mb-0.5">
-                            Nghĩa Anh
-                          </div>
-                          <div className="rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950">
-                            <InlineCellInput
-                              value={term.english_meaning}
-                              placeholder="English..."
-                              onCommit={(v) =>
-                                void handleInlinePatch(term, {
-                                  english_meaning: v,
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
+                        )}
                         <div className="sm:col-span-2 flex justify-end pt-1">
                           <button
                             type="button"
@@ -1960,15 +2042,26 @@ export function GlossaryTab({
                     Bản dịch Việt {renderSortIcon('vi_term')}
                   </button>
                 </th>
-                <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[90px]">
-                  Phiên âm
-                </th>
-                <th className="hidden lg:table-cell px-2 py-2.5 font-semibold min-w-[85px]">
-                  Hán-Việt
-                </th>
-                <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[95px]">
-                  Nghĩa Anh
-                </th>
+                {showReadingCol && (
+                  <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[90px]">
+                    Phiên âm
+                  </th>
+                )}
+                {showHanVietCol && (
+                  <th
+                    data-glossary-hv-col="1"
+                    className={`${
+                      isEnglishSeries ? '' : 'hidden lg:table-cell '
+                    }px-2 py-2.5 font-semibold min-w-[95px]`}
+                  >
+                    Hán-Việt
+                  </th>
+                )}
+                {showEnglishCol && (
+                  <th className="hidden xl:table-cell px-2 py-2.5 font-semibold min-w-[95px]">
+                    Nghĩa Anh
+                  </th>
+                )}
                 <th className="px-1.5 py-2.5 font-semibold w-24 whitespace-nowrap">
                   <button
                     type="button"
@@ -1992,11 +2085,11 @@ export function GlossaryTab({
             </thead>
             <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
               {!hasLoaded && loading && terms.length === 0 ? (
-                <TableSkeletonRows rows={10} cols={12} rowHeightClass="h-[46px]" />
+                <TableSkeletonRows rows={10} cols={tableColCount} rowHeightClass="h-[46px]" />
               ) : terms.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={12}
+                    colSpan={tableColCount}
                     className="p-12 text-center text-sm text-slate-500 dark:text-zinc-400"
                   >
                     {effectiveVolumeId
@@ -2008,7 +2101,7 @@ export function GlossaryTab({
                 <>
                   {topSpacerHeight > 0 && (
                     <tr aria-hidden="true">
-                      <td colSpan={12} style={{ height: `${topSpacerHeight}px`, padding: 0 }} />
+                      <td colSpan={tableColCount} style={{ height: `${topSpacerHeight}px`, padding: 0 }} />
                     </tr>
                   )}
                   {visibleSlice.map((term, localIdx) => {
@@ -2108,37 +2201,47 @@ export function GlossaryTab({
                           />
                         </td>
 
-                        <td className="hidden xl:table-cell px-1.5 py-1">
-                          <InlineCellInput
-                            value={term.reading}
-                            placeholder="Romaji/Pinyin..."
-                            onCommit={(v) =>
-                              void handleInlinePatch(term, { reading: v })
-                            }
-                          />
-                        </td>
+                        {showReadingCol && (
+                          <td className="hidden xl:table-cell px-1.5 py-1">
+                            <InlineCellInput
+                              value={term.reading}
+                              placeholder="Romaji/Pinyin..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, { reading: v })
+                              }
+                            />
+                          </td>
+                        )}
 
-                        <td className="hidden lg:table-cell px-1.5 py-1">
-                          <InlineCellInput
-                            value={term.han_viet}
-                            placeholder="Hán-Việt..."
-                            onCommit={(v) =>
-                              void handleInlinePatch(term, { han_viet: v })
-                            }
-                          />
-                        </td>
+                        {showHanVietCol && (
+                          <td
+                            className={`${
+                              isEnglishSeries ? '' : 'hidden lg:table-cell '
+                            }px-1.5 py-1`}
+                          >
+                            <InlineCellInput
+                              value={term.han_viet}
+                              placeholder="Hán-Việt..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, { han_viet: v })
+                              }
+                            />
+                          </td>
+                        )}
 
-                        <td className="hidden xl:table-cell px-1.5 py-1">
-                          <InlineCellInput
-                            value={term.english_meaning}
-                            placeholder="English..."
-                            onCommit={(v) =>
-                              void handleInlinePatch(term, {
-                                english_meaning: v,
-                              })
-                            }
-                          />
-                        </td>
+                        {showEnglishCol && (
+                          <td className="hidden xl:table-cell px-1.5 py-1">
+                            <InlineCellInput
+                              value={term.english_meaning}
+                              placeholder="English..."
+                              onCommit={(v) =>
+                                void handleInlinePatch(term, {
+                                  english_meaning: v,
+                                })
+                              }
+                            />
+                          </td>
+                        )}
 
                         <td className="px-1.5 py-1">
                           <select
@@ -2209,7 +2312,7 @@ export function GlossaryTab({
                   {bottomSpacerHeight > 0 && (
                     <tr aria-hidden="true">
                       <td
-                        colSpan={12}
+                        colSpan={tableColCount}
                         style={{ height: `${bottomSpacerHeight}px`, padding: 0 }}
                       />
                     </tr>
@@ -2536,30 +2639,37 @@ export function GlossaryTab({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
+              <div className={`grid ${isEnglishSeries ? 'grid-cols-1' : 'grid-cols-2'} gap-3`}>
+                {!isEnglishSeries && (
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Phiên âm
+                    </label>
+                    <input
+                      type="text"
+                      value={newTermForm.reading}
+                      onChange={(e) =>
+                        setNewTermForm({
+                          ...newTermForm,
+                          reading: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Phiên âm
-                  </label>
-                  <input
-                    type="text"
-                    value={newTermForm.reading}
-                    onChange={(e) =>
-                      setNewTermForm({
-                        ...newTermForm,
-                        reading: e.target.value,
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Hán-Việt
+                    {isEnglishSeries ? 'Hán-Việt (tùy chọn)' : 'Hán-Việt'}
                   </label>
                   <input
                     type="text"
                     value={newTermForm.han_viet}
+                    placeholder={
+                      isEnglishSeries
+                        ? 'VD: Tử Thần Thực Tử, Kim Đan...'
+                        : undefined
+                    }
                     onChange={(e) =>
                       setNewTermForm({
                         ...newTermForm,
@@ -2571,23 +2681,25 @@ export function GlossaryTab({
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                <div className="col-span-2 sm:col-span-1">
-                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Nghĩa Anh
-                  </label>
-                  <input
-                    type="text"
-                    value={newTermForm.english_meaning}
-                    onChange={(e) =>
-                      setNewTermForm({
-                        ...newTermForm,
-                        english_meaning: e.target.value,
-                      })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                  />
-                </div>
+              <div className={`grid grid-cols-2 ${isEnglishSeries ? 'sm:grid-cols-3' : 'sm:grid-cols-4'} gap-3`}>
+                {!isEnglishSeries && (
+                  <div className="col-span-2 sm:col-span-1">
+                    <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                      Nghĩa Anh
+                    </label>
+                    <input
+                      type="text"
+                      value={newTermForm.english_meaning}
+                      onChange={(e) =>
+                        setNewTermForm({
+                          ...newTermForm,
+                          english_meaning: e.target.value,
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Tập đầu (0=Gốc)

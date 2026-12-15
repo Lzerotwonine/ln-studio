@@ -39,6 +39,7 @@ _LANG_READING_LABEL = {
     "ja": "Romaji (Hepburn, chữ thường cho danh từ chung, viết hoa chữ cái đầu cho tên riêng)",
     "zh": "Pinyin (có dấu thanh hoặc không dấu chuẩn xác)",
     "ko": "Revised Romanization tiếng Hàn",
+    "en": "(Bỏ qua — không cần phiên âm cho Tiếng Anh)",
 }
 
 _LANG_HAN_VIET_EXAMPLES = {
@@ -61,6 +62,17 @@ _LANG_HAN_VIET_EXAMPLES = {
         '- "筑基期" -> "han_viet": "Trúc Cơ Kỳ"\n'
         '- "魔导士" -> "han_viet": "Ma Đạo Sĩ"'
     ),
+    "en": (
+        "VÍ DỤ BẮT BUỘC CHO TIẾNG ANH (EN) — trường `han_viet` CHỌN LỌC:\n"
+        '- Tên người / địa danh phương Tây thông thường ("Arthur", "London", "Harry Potter") -> "han_viet": ""\n'
+        '- Danh hiệu, phép thuật, bảo vật, tổ chức huyền bí, cảnh giới, công pháp:\n'
+        '  + "Death Eater" -> "han_viet": "Tử Thần Thực Tử"\n'
+        '  + "Horcrux" -> "han_viet": "Trường Sinh Linh Giá"\n'
+        '  + "Golden Core" -> "han_viet": "Kim Đan"\n'
+        '  + "Spirit Beast" -> "han_viet": "Linh Thú"\n'
+        '  + "Soul Forging" -> "han_viet": "Luyện Hồn"\n'
+        "- TUYỆT ĐỐI KHÔNG chứa chữ Hán/Kanji/Hanja/Hangul; chỉ viết chữ Quốc ngữ tiếng Việt có dấu, Viết Hoa Chữ Cái Đầu Mỗi Tiếng."
+    ),
 }
 
 _GLOSSARY_SYSTEM_PROMPT = """Bạn là chuyên gia biên dịch thuật ngữ Light Novel / Web Novel sang tiếng Việt.
@@ -75,6 +87,23 @@ QUY TẮC BẮT BUỘC:
    - "english_meaning": nghĩa tiếng Anh ngắn gọn
    - "han_viet": BẮT BUỘC viết bằng ÂM HÁN-VIỆT TIẾNG VIỆT (chữ Quốc ngữ Latin có dấu), LUÔN VIẾT HOA CHỮ CÁI ĐẦU MỖI TIẾNG (VD: "Giáo Quan", "Ma Thuật Sư", "Thanh Vân Tông"). TUYỆT ĐỐI KHÔNG được chứa chữ Hán, Kanji, Hanja, Hiragana, Katakana hay Hangul! Nếu từ gốc là từ thuần Hàn, từ mượn tiếng Anh hoặc thuần Katakana/Hiragana không có gốc Hán tự thì để chuỗi rỗng "".
    - "vi_term": bản dịch tiếng Việt tự nhiên, chuẩn văn phong truyện dịch
+   - "term_type": MỘT trong các giá trị đúng chính tả sau:
+     Character, Place, Skill, Item, Title, Organization, Race, Creature, Rank, Event, Concept, Language, Currency
+4. Tuyệt đối KHÔNG bỏ sót bất kỳ thuật ngữ nào trong danh sách."""
+
+_GLOSSARY_EN_SYSTEM_PROMPT = """Bạn là chuyên gia biên dịch thuật ngữ tiểu thuyết tiếng Anh (Văn học, Giả tưởng Fantasy, LitRPG và truyện Tu luyện dịch bắc cầu) sang tiếng Việt.
+Nhiệm vụ: Dịch danh sách thuật ngữ tiếng Anh sang JSON chuẩn xác, tiết kiệm token, không bỏ sót bất kỳ từ nào.
+
+QUY TẮC BẮT BUỘC:
+1. Chỉ trả về một mảng JSON hợp lệ (JSON array), KHÔNG thêm giải thích hay văn bản ngoài JSON.
+2. Giữ NGUYÊN CHÍNH XÁC giá trị `source_term` như trong danh sách đầu vào, KHÔNG tự sửa hay gộp từ.
+3. Mỗi phần tử bắt buộc chỉ gồm đúng 4 trường chuỗi (string) — KHÔNG cần `reading` hay `english_meaning`:
+   - "source_term": từ gốc tiếng Anh y hệt đầu vào
+   - "vi_term": bản dịch tiếng Việt tự nhiên, chuẩn văn phong truyện dịch (tên riêng phương Tây giữ nguyên tên gốc)
+   - "han_viet": CHỌN LỌC bằng ÂM HÁN-VIỆT TIẾNG VIỆT (chữ Quốc ngữ Latin có dấu, Viết Hoa Chữ Cái Đầu Mỗi Tiếng):
+     + Với tên người, địa danh phương Tây thông thường (VD: "Arthur", "London", "Harry Potter") hoặc từ đời thường: BẮT BUỘC để chuỗi rỗng "".
+     + Với danh hiệu, phép thuật, bảo vật, tổ chức huyền bí, cảnh giới, công pháp (VD: "Death Eater" -> "Tử Thần Thực Tử", "Horcrux" -> "Trường Sinh Linh Giá", "Golden Core" -> "Kim Đan", "Spirit Beast" -> "Linh Thú", "Soul Forging" -> "Luyện Hồn"): gợi ý phương án Hán-Việt trang trọng để dịch giả lựa chọn.
+     + TUYỆT ĐỐI CẤM chứa chữ Hán, Kanji, Hanja, Hiragana, Katakana hay Hangul trong `han_viet`!
    - "term_type": MỘT trong các giá trị đúng chính tả sau:
      Character, Place, Skill, Item, Title, Organization, Race, Creature, Rank, Event, Concept, Language, Currency
 4. Tuyệt đối KHÔNG bỏ sót bất kỳ thuật ngữ nào trong danh sách."""
@@ -311,13 +340,26 @@ def extract_volume_glossary(
     }
 
 
+def _extract_en_han_viet_mode(hybrid_config_json: str | None) -> bool:
+    if not hybrid_config_json:
+        return False
+    try:
+        parsed = json.loads(hybrid_config_json)
+        if isinstance(parsed, dict):
+            return bool(parsed.get("en_han_viet_mode", False))
+    except (ValueError, TypeError):
+        pass
+    return False
+
+
 def _build_translation_prompt(
     terms: list[dict[str, Any]],
     source_lang: str,
     series_title: str,
     round_num: int,
+    *,
+    en_han_viet_mode: bool = False,
 ) -> str:
-    reading_guide = _LANG_READING_LABEL.get(source_lang, "Phiên âm chuẩn")
     hv_examples = _LANG_HAN_VIET_EXAMPLES.get(source_lang, _LANG_HAN_VIET_EXAMPLES["ja"])
     term_lines = [
         f'{idx}. "{t["source_term"]}" (freq={t["freq"]})'
@@ -328,6 +370,26 @@ def _build_translation_prompt(
         if round_num > 1
         else ""
     )
+    if (source_lang or "").strip().lower() == "en":
+        hv_pref_note = (
+            "\n[Chế độ ưu tiên Hán-Việt đang BẬT cho bộ truyện này: với danh hiệu, ma pháp, bảo vật, "
+            "cảnh giới, công pháp hoặc tổ chức huyền bí, hãy ưu tiên phương án Hán-Việt chọn lọc cho cả `vi_term` lẫn `han_viet`, "
+            "nhưng vẫn giữ nguyên tên người/địa danh phương Tây và để `han_viet`: \"\" cho các từ thông thường.]\n"
+            if en_han_viet_mode
+            else ""
+        )
+        return (
+            f"Bộ truyện: {series_title}\n"
+            f"Ngôn ngữ gốc: EN (Tiếng Anh)\n"
+            f"{hv_examples}\n"
+            f"{hv_pref_note}"
+            f"{retry_note}"
+            f"Hãy dịch đủ {len(terms)} thuật ngữ sau sang mảng JSON gồm các object có đúng 4 khóa "
+            f"`source_term`, `vi_term`, `han_viet`, `term_type`:\n\n"
+            + "\n".join(term_lines)
+        )
+
+    reading_guide = _LANG_READING_LABEL.get(source_lang, "Phiên âm chuẩn")
     return (
         f"Bộ truyện: {series_title}\n"
         f"Ngôn ngữ gốc: {source_lang.upper()} — Hướng dẫn trường `reading`: {reading_guide}\n"
@@ -487,6 +549,7 @@ def _run_gemini_glossary_batches(
     only_status_new: bool = True,
     model_override: str | None = None,
     thinking_level: str | None = None,
+    en_han_viet_mode: bool = False,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -539,13 +602,21 @@ def _run_gemini_glossary_batches(
                     f"Đang dịch {translated_count}/{total_items} từ (lô {batches_processed}, vòng {round_num})...",
                 )
             prompt = _build_translation_prompt(
-                pending_list, source_lang, series_title, round_num
+                pending_list,
+                source_lang,
+                series_title,
+                round_num,
+                en_han_viet_mode=en_han_viet_mode,
+            )
+            is_english = (source_lang or "").strip().lower() == "en"
+            sys_prompt = (
+                _GLOSSARY_EN_SYSTEM_PROMPT if is_english else _GLOSSARY_SYSTEM_PROMPT
             )
 
             if pool is not None:
                 resp = pool.generate_content(
                     prompt,
-                    system_instruction=_GLOSSARY_SYSTEM_PROMPT,
+                    system_instruction=sys_prompt,
                     temperature=0.2,
                     task_type="glossary_translate",
                     models=[model_override] if model_override and model_override.strip() else None,
@@ -554,7 +625,7 @@ def _run_gemini_glossary_batches(
             else:
                 resp = ai_router.generate_content(
                     prompt,
-                    system_instruction=_GLOSSARY_SYSTEM_PROMPT,
+                    system_instruction=sys_prompt,
                     temperature=0.2,
                     task_type="glossary_translate",
                     models=[model_override] if model_override and model_override.strip() else None,
@@ -584,9 +655,9 @@ def _run_gemini_glossary_batches(
                 vi_term = str(entry.get("vi_term") or "").strip()
                 if not vi_term:
                     continue
-                reading = str(entry.get("reading") or "").strip()
+                reading = "" if is_english else str(entry.get("reading") or "").strip()
                 raw_han_viet = str(entry.get("han_viet") or "").strip()
-                english_meaning = str(entry.get("english_meaning") or "").strip()
+                english_meaning = "" if is_english else str(entry.get("english_meaning") or "").strip()
                 term_type = _normalize_term_type(str(entry.get("term_type") or ""))
 
                 term_meta = pending.pop(norm)
@@ -693,6 +764,7 @@ def translate_new_glossary_terms(
     max_rounds: int = 3,
     model_override: str | None = None,
     thinking_level: str | None = None,
+    en_han_viet_mode: bool = False,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -700,7 +772,7 @@ def translate_new_glossary_terms(
     """Translate only status='new' terms via Gemini Pool in 300-500 batches with up to 3 reconciliation rounds."""
     with db_session(db_path) as conn:
         series_row = conn.execute(
-            "SELECT id, title, source_lang FROM series WHERE id = ?",
+            "SELECT id, title, source_lang, hybrid_config_json FROM series WHERE id = ?",
             (series_id,),
         ).fetchone()
         if series_row is None:
@@ -708,6 +780,7 @@ def translate_new_glossary_terms(
 
         series_title = str(series_row["title"])
         source_lang = str(series_row["source_lang"])
+        en_hv_mode = _extract_en_han_viet_mode(series_row["hybrid_config_json"])
 
         if volume_id is not None:
             rows = conn.execute(
@@ -743,6 +816,7 @@ def translate_new_glossary_terms(
         only_status_new=True,
         model_override=model_override,
         thinking_level=thinking_level,
+        en_han_viet_mode=en_hv_mode,
         pool=pool,
         db_path=db_path,
         progress_cb=progress_cb,
@@ -1007,6 +1081,7 @@ def translate_selected_glossary_terms(
     max_rounds: int = 3,
     model_override: str | None = None,
     thinking_level: str | None = None,
+    en_han_viet_mode: bool = False,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -1014,7 +1089,7 @@ def translate_selected_glossary_terms(
     """Re-translate ONLY the explicitly selected (or filter-matched) terms via Gemini Pool."""
     with db_session(db_path) as conn:
         series_row = conn.execute(
-            "SELECT id, title, source_lang FROM series WHERE id = ?",
+            "SELECT id, title, source_lang, hybrid_config_json FROM series WHERE id = ?",
             (series_id,),
         ).fetchone()
         if series_row is None:
@@ -1022,6 +1097,7 @@ def translate_selected_glossary_terms(
 
         series_title = str(series_row["title"])
         source_lang = str(series_row["source_lang"])
+        en_hv_mode = _extract_en_han_viet_mode(series_row["hybrid_config_json"])
 
         target_ids = _resolve_target_term_ids(
             conn,
@@ -1058,6 +1134,7 @@ def translate_selected_glossary_terms(
         only_status_new=False,
         model_override=model_override,
         thinking_level=thinking_level,
+        en_han_viet_mode=en_hv_mode,
         pool=pool,
         db_path=db_path,
         progress_cb=progress_cb,
@@ -1069,6 +1146,7 @@ def fix_series_han_viet(
     *,
     model_override: str | None = None,
     thinking_level: str | None = None,
+    en_han_viet_mode: bool = False,
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
     progress_cb: Callable[[int, int, str], None] | None = None,
@@ -1076,7 +1154,7 @@ def fix_series_han_viet(
     """Scan all glossary terms of a series: Title-Case valid han_viet and AI-repair CJK/Hanja han_viet."""
     with db_session(db_path) as conn:
         series_row = conn.execute(
-            "SELECT id, title, source_lang FROM series WHERE id = ?",
+            "SELECT id, title, source_lang, hybrid_config_json FROM series WHERE id = ?",
             (series_id,),
         ).fetchone()
         if series_row is None:
@@ -1084,6 +1162,7 @@ def fix_series_han_viet(
 
         series_title = str(series_row["title"])
         source_lang = str(series_row["source_lang"])
+        en_hv_mode = _extract_en_han_viet_mode(series_row["hybrid_config_json"])
         rows = conn.execute(
             """
             SELECT id, source_term, vi_term, han_viet
@@ -1853,16 +1932,29 @@ def export_glossary_tabular(
 def build_glossary_term_xml_attrs(source_lang: str, row: Any) -> dict[str, str]:
     """Canonical <TERM .../> attributes shared by Glossary XML & Continuity Pack XML.
 
-    Matches sample_continuity_pack.xml for Japanese (`jp`, `vn`, `romaji`, `type`)
-    and uses (`source`, `vn`, `reading`, `type`, optional `han_viet`) for ZH/KO.
+    - Japanese (`ja`): `jp`, `vn`, `romaji`, `type`
+    - English (`en`): `source`, `vn`, `type`, optional `han_viet` (no redundant `reading`)
+    - Chinese / Korean (`zh`/`ko`): `source`, `vn`, `reading`, `type`, optional `han_viet`
     """
-    if source_lang == "ja":
+    lang = (source_lang or "ja").strip().lower()
+    if lang == "ja":
         return {
             "jp": str(row["source_term"]),
             "vn": str(row["vi_term"]),
             "romaji": str(row["reading"] or ""),
             "type": str(row["term_type"] or "Concept"),
         }
+    if lang == "en":
+        attrs_en: dict[str, str] = {
+            "source": str(row["source_term"]),
+            "vn": str(row["vi_term"]),
+            "type": str(row["term_type"] or "Concept"),
+        }
+        han_viet_en = str(row["han_viet"] or "").strip()
+        if han_viet_en:
+            attrs_en["han_viet"] = han_viet_en
+        return attrs_en
+
     attrs: dict[str, str] = {
         "source": str(row["source_term"]),
         "vn": str(row["vi_term"]),

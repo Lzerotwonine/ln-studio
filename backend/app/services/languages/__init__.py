@@ -1,4 +1,4 @@
-"""Language plugin registry for JA, ZH, and KO."""
+"""Language plugin registry for JA, ZH, KO, and EN."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from app.services.languages.base import (
     ExtractedTerm,
     normalize_term_key,
 )
+from app.services.languages.en_plugin import EnglishPlugin
 from app.services.languages.ja_plugin import JapanesePlugin
 from app.services.languages.ko_plugin import KoreanPlugin
 from app.services.languages.zh_plugin import ChinesePlugin
@@ -24,8 +25,12 @@ def get_language_plugin(lang_code: str) -> BaseLanguagePlugin:
             _PLUGINS[code] = ChinesePlugin()
         elif code == "ko":
             _PLUGINS[code] = KoreanPlugin()
+        elif code == "en":
+            _PLUGINS[code] = EnglishPlugin()
         else:
-            raise ValueError(f"Ngôn ngữ '{lang_code}' không được hỗ trợ (chỉ hỗ trợ ja, zh, ko).")
+            raise ValueError(
+                f"Ngôn ngữ '{lang_code}' không được hỗ trợ (chỉ hỗ trợ ja, zh, ko, en)."
+            )
     return _PLUGINS[code]
 
 

@@ -4,14 +4,14 @@ PRAGMA foreign_keys = ON;
 CREATE TABLE IF NOT EXISTS series (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     title TEXT NOT NULL,
-    source_lang TEXT NOT NULL DEFAULT 'ja' CHECK (source_lang IN ('ja', 'zh', 'ko')),
+    source_lang TEXT NOT NULL DEFAULT 'ja' CHECK (source_lang IN ('ja', 'zh', 'ko', 'en')),
     translation_mode TEXT NOT NULL DEFAULT 'ln_vn' CHECK (translation_mode IN ('ln_vn', 'freeform', 'hybrid')),
     system_prompt TEXT DEFAULT '',          -- Prompt tổng hợp dùng trực tiếp khi dịch
     role_prompt TEXT DEFAULT '',            -- Vai trò (tự ghép vào system_prompt)
     task_prompt TEXT DEFAULT '',            -- Nhiệm vụ (tự ghép vào system_prompt)
     style_prompt TEXT DEFAULT '',           -- Văn phong (tự ghép vào system_prompt)
     master_prompt_file TEXT DEFAULT 'master_prompt_vn.xml',
-    hybrid_config_json TEXT DEFAULT '{"use_glossary":true,"use_characters":true,"use_relationships":true,"use_subarc":false,"rolling_context_lines":5}',
+    hybrid_config_json TEXT DEFAULT '{"use_glossary":true,"use_characters":true,"use_relationships":true,"use_subarc":false,"rolling_context_lines":5,"en_han_viet_mode":false}',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS relationships (
 CREATE TABLE IF NOT EXISTS sensitive_masks (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     series_id INTEGER REFERENCES series(id) ON DELETE CASCADE, -- NULL = áp dụng toàn cục
-    source_lang TEXT NOT NULL DEFAULT 'all', -- all | ja | zh | ko
+    source_lang TEXT NOT NULL DEFAULT 'all', -- all | ja | zh | ko | en
     raw_phrase TEXT NOT NULL,
     safe_replacement TEXT NOT NULL,
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS quota_slots (
 CREATE TABLE IF NOT EXISTS prompt_presets (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL UNIQUE,
-    source_lang TEXT NOT NULL,              -- ja | zh | ko | any
+    source_lang TEXT NOT NULL,              -- ja | zh | ko | en | any
     mode TEXT NOT NULL,                     -- ln_vn | freeform | hybrid
     description TEXT DEFAULT '',
     content TEXT NOT NULL,

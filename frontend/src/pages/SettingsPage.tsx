@@ -128,6 +128,7 @@ const PRESET_LANG_LABELS: Record<PresetSourceLang, string> = {
   ja: 'Tiếng Nhật',
   zh: 'Tiếng Trung',
   ko: 'Tiếng Hàn',
+  en: 'Tiếng Anh',
   any: 'Đa ngôn ngữ',
 }
 
@@ -2484,6 +2485,7 @@ export function SettingsPage({
                     <option value="ja">Tiếng Nhật</option>
                     <option value="zh">Tiếng Trung</option>
                     <option value="ko">Tiếng Hàn</option>
+                    <option value="en">Tiếng Anh</option>
                     <option value="any">Đa ngôn ngữ</option>
                   </select>
                 </div>

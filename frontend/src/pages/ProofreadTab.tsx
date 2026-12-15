@@ -268,11 +268,13 @@ interface RawSegment {
 function tokenizeRawWithGlossary(
   rawText: string,
   highlights: GlossaryHighlightItem[],
+  sourceLang?: string,
 ): RawSegment[] {
   if (!rawText || highlights.length === 0) {
     return [{ text: rawText, term: null }]
   }
 
+  const isEnglish = (sourceLang || '').toLowerCase() === 'en'
   const termMap = new Map<string, GlossaryHighlightItem>()
   const uniqueTerms: string[] = []
   const sorted = [...highlights].sort(
@@ -280,8 +282,10 @@ function tokenizeRawWithGlossary(
   )
   for (const item of sorted) {
     const key = item.source_term
-    if (!key || termMap.has(key)) continue
-    termMap.set(key, item)
+    if (!key) continue
+    const mapKey = isEnglish ? key.toLowerCase() : key
+    if (termMap.has(mapKey)) continue
+    termMap.set(mapKey, item)
     uniqueTerms.push(escapeRegExp(key))
     if (uniqueTerms.length >= 400) break
   }
@@ -290,14 +294,19 @@ function tokenizeRawWithGlossary(
     return [{ text: rawText, term: null }]
   }
 
-  const regex = new RegExp(`(${uniqueTerms.join('|')})`, 'g')
+  const regex = isEnglish
+    ? new RegExp(`(?<![A-Za-z0-9])(${uniqueTerms.join('|')})(?![A-Za-z0-9])`, 'gi')
+    : new RegExp(`(${uniqueTerms.join('|')})`, 'g')
   const parts = rawText.split(regex)
   return parts
     .filter((p) => p.length > 0)
-    .map((p) => ({
-      text: p,
-      term: termMap.get(p) ?? null,
-    }))
+    .map((p) => {
+      const hit = termMap.get(isEnglish ? p.toLowerCase() : p) ?? null
+      if (hit && isEnglish && hit.source_term.length <= 3 && p !== hit.source_term) {
+        return { text: p, term: null }
+      }
+      return { text: p, term: hit }
+    })
 }
 
 interface PopoverAnchorRect {
@@ -1567,11 +1576,15 @@ export function ProofreadTab({
         lineNumber: idx + 1,
         paraIdx: currentParaIdx,
         segments: trimmed
-          ? tokenizeRawWithGlossary(line, chapterData.glossary_highlights)
+          ? tokenizeRawWithGlossary(
+              line,
+              chapterData.glossary_highlights,
+              selectedSeries?.source_lang,
+            )
           : [],
       }
     })
-  }, [chapterData])
+  }, [chapterData, selectedSeries?.source_lang])
 
   // Real-time paragraph alignment & anomaly analysis (runs in Split mode)
   const diffAnalysis = useMemo(
@@ -4572,6 +4585,7 @@ export function ProofreadTab({
                     ? tokenizeRawWithGlossary(
                         rawTextLine,
                         chapterData.glossary_highlights,
+                        selectedSeries?.source_lang,
                       )
                     : []
                 const cardKey =
@@ -4824,6 +4838,7 @@ export function ProofreadTab({
                     <SafeReaderView
                       sourceHtml={chapterData.source_html}
                       rawText={chapterData.raw_text}
+                      sourceLang={selectedSeries?.source_lang}
                       volumeId={selectedVolume.id}
                       fontSize={fontSize}
                       glossaryHighlights={chapterData.glossary_highlights}
@@ -5312,29 +5327,42 @@ export function ProofreadTab({
                       className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
                     />
                   </label>
-                  <label className="block space-y-0.5">
+                  {selectedSeries?.source_lang !== 'en' && (
+                    <label className="block space-y-0.5">
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        Phiên âm
+                      </span>
+                      <input
+                        type="text"
+                        value={quickTermForm.reading}
+                        onChange={(e) =>
+                          setQuickTermForm((f) => ({
+                            ...f,
+                            reading: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                      />
+                    </label>
+                  )}
+                  <label
+                    className={`${
+                      selectedSeries?.source_lang === 'en' ? 'col-span-2 ' : ''
+                    }block space-y-0.5`}
+                  >
                     <span className="text-[10px] font-semibold text-slate-500">
-                      Phiên âm
-                    </span>
-                    <input
-                      type="text"
-                      value={quickTermForm.reading}
-                      onChange={(e) =>
-                        setQuickTermForm((f) => ({
-                          ...f,
-                          reading: e.target.value,
-                        }))
-                      }
-                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
-                    />
-                  </label>
-                  <label className="block space-y-0.5">
-                    <span className="text-[10px] font-semibold text-slate-500">
-                      Hán-Việt
+                      {selectedSeries?.source_lang === 'en'
+                        ? 'Hán-Việt (tùy chọn)'
+                        : 'Hán-Việt'}
                     </span>
                     <input
                       type="text"
                       value={quickTermForm.han_viet}
+                      placeholder={
+                        selectedSeries?.source_lang === 'en'
+                          ? 'VD: Tử Thần Thực Tử, Kim Đan...'
+                          : undefined
+                      }
                       onChange={(e) =>
                         setQuickTermForm((f) => ({
                           ...f,
@@ -5344,22 +5372,24 @@ export function ProofreadTab({
                       className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
                     />
                   </label>
-                  <label className="col-span-2 block space-y-0.5">
-                    <span className="text-[10px] font-semibold text-slate-500">
-                      Tiếng Anh
-                    </span>
-                    <input
-                      type="text"
-                      value={quickTermForm.english_meaning}
-                      onChange={(e) =>
-                        setQuickTermForm((f) => ({
-                          ...f,
-                          english_meaning: e.target.value,
-                        }))
-                      }
-                      className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
-                    />
-                  </label>
+                  {selectedSeries?.source_lang !== 'en' && (
+                    <label className="col-span-2 block space-y-0.5">
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        Tiếng Anh
+                      </span>
+                      <input
+                        type="text"
+                        value={quickTermForm.english_meaning}
+                        onChange={(e) =>
+                          setQuickTermForm((f) => ({
+                            ...f,
+                            english_meaning: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs"
+                      />
+                    </label>
+                  )}
                   <label className="block space-y-0.5">
                     <span className="text-[10px] font-semibold text-slate-500">
                       Loại

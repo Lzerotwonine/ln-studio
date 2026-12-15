@@ -56,10 +56,38 @@ def glossary_term_matches_text(
     """Check if `source_term` (or `normalized_key`) appears in `text_nfkc`.
 
     Supports:
+    - Strict word-boundary matching for English (`source_lang == "en"`):
+      `(?<![A-Za-z0-9])...(?![A-Za-z0-9])` (case-sensitive for short terms <= 3 chars like `HP`/`MP`/`Qi`/`Art`,
+      case-insensitive for longer terms >= 4 chars), preventing partial matches like `Art` inside `heart`/`start`.
     - NFKC + casefold normalization for both terms and text.
     - Inline furigana stripping (e.g. ``無（む）詠（えい）唱（しょう）`` matches ``無詠唱``).
     - Bidirectional Korean whitespace-insensitive matching (both ``조각 검술`` <-> ``조각검술``).
     """
+    lang = (source_lang or "").strip().lower()
+
+    if lang == "en":
+        raw_cands: list[str] = []
+        for raw_cand in (source_term, normalized_key):
+            norm = normalize_term_key(raw_cand)
+            if norm and norm not in raw_cands:
+                raw_cands.append(norm)
+        if not raw_cands:
+            return False
+
+        text_norm = unicodedata.normalize("NFKC", text_nfkc or "")
+        base_cf = text_casefold if text_casefold is not None else text_norm.casefold()
+        for cand in raw_cands:
+            if len(cand) <= 3:
+                # Short English tokens (HP, MP, Qi, Art): case-sensitive strict word boundary
+                pat = r"(?<![A-Za-z0-9])" + re.escape(cand) + r"(?![A-Za-z0-9])"
+                if re.search(pat, text_norm) is not None:
+                    return True
+            else:
+                pat = r"(?<![A-Za-z0-9])" + re.escape(cand.casefold()) + r"(?![A-Za-z0-9])"
+                if re.search(pat, base_cf) is not None:
+                    return True
+        return False
+
     candidates: list[str] = []
     for raw_cand in (source_term, normalized_key):
         norm = normalize_term_key(raw_cand)
@@ -81,7 +109,7 @@ def glossary_term_matches_text(
         if cand in base_cf or cand in no_furi_cf:
             return True
 
-    if (source_lang or "").strip().lower() == "ko":
+    if lang == "ko":
         if text_nospace_casefold is not None:
             haystack = text_nospace_casefold
         elif text_nospace is not None:

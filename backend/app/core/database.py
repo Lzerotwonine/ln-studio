@@ -600,6 +600,68 @@ DEFAULT_PROMPT_PRESETS: list[dict[str, str]] = [
             f"{_VIETNAMESE_GUARDRAIL}"
         ),
     ),
+    _preset_entry(
+        name="Văn học Hiện đại Anh",
+        source_lang="en",
+        mode="hybrid",
+        description="Câu văn thuần Việt tự nhiên, bỏ cấu trúc bị động và câu ghép rườm rà kiểu tiếng Anh.",
+        role_prompt=(
+            "Bạn là dịch giả tiểu thuyết và văn học hiện đại tiếng Anh sang tiếng Việt chuyên nghiệp, "
+            "am hiểu văn hóa phương Tây và sắc thái khẩu ngữ tự nhiên."
+        ),
+        task_prompt=(
+            "- Dịch đầy đủ nguyên văn, tuyệt đối không tóm tắt hay bỏ câu; tuân thủ bảng thuật ngữ và xưng hô đã khóa.\n"
+            "- Chủ động chuyển các câu bị động tiếng Anh (was done by...) sang câu chủ động tiếng Việt tự nhiên, "
+            "tách các câu ghép dài nhiều mệnh đề quan hệ thành câu gọn mạch lạc.\n"
+            "- Chuyển đại từ I / you sang cặp xưng hô tiếng Việt hợp tuổi tác, vai vế và sắc thái tình cảm giữa hai nhân vật."
+        ),
+        style_prompt=(
+            "- Văn phong thuần Việt hiện đại, mượt mà, giàu nhịp điệu, tránh dịch word-by-word kiểu sách giáo khoa.\n"
+            "- Giữ nguyên tên riêng phương Tây theo bảng thuật ngữ, lời thoại tự nhiên sát tính cách nhân vật.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
+        ),
+    ),
+    _preset_entry(
+        name="Giả tưởng / LitRPG Anh",
+        source_lang="en",
+        mode="hybrid",
+        description="Văn phong giả tưởng hiện đại kèm từ Hán-Việt chọn lọc cho danh hiệu, ma pháp, bảo vật huyền bí và khung [ ... ].",
+        role_prompt=(
+            "Bạn là dịch giả tiểu thuyết Giả tưởng (Fantasy), Ma pháp và LitRPG tiếng Anh sang tiếng Việt giàu màu sắc kỳ ảo."
+        ),
+        task_prompt=(
+            "- Dịch đầy đủ nguyên văn; giữ nhất quán tên nhân vật, địa danh, chủng tộc, kỹ năng, vật phẩm và tổ chức theo bảng thuật ngữ.\n"
+            "- Với danh hiệu, ma pháp, bảo vật, tổ chức huyền bí (như Tử Thần Thực Tử, Trường Sinh Linh Giá, Phúc Lạc Dược), "
+            "chủ động dùng từ Hán-Việt chọn lọc trang trọng khi phù hợp và bám sát cột `vn` / `han_viet` trong bảng thuật ngữ.\n"
+            "- Giữ nguyên bố cục khung thông báo hệ thống [ ... ], < ... >, bảng chỉ số và cấp độ LitRPG gọn gàng, dễ đọc."
+        ),
+        style_prompt=(
+            "- Nhịp văn phiêu lưu giả tưởng cuốn hút, mô tả ma pháp và giao chiến sinh động, rõ hình ảnh.\n"
+            "- Hội thoại đời thường giữ thuần Việt tự nhiên; chỉ dùng sắc thái trang trọng/Hán-Việt cho thuật ngữ huyền bí và danh xưng quý tộc.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
+        ),
+    ),
+    _preset_entry(
+        name="Tiên hiệp / Dịch bắc cầu Anh",
+        source_lang="en",
+        mode="hybrid",
+        description="Dành cho truyện tu luyện viết bằng tiếng Anh hoặc dịch bắc cầu Trung/Nhật → Anh → Việt; ưu tiên phục nguyên Hán-Việt chuẩn.",
+        role_prompt=(
+            "Bạn là dịch giả chuyên nghiệp cho tiểu thuyết Tu tiên / Huyền huyễn viết bằng tiếng Anh "
+            "và truyện dịch bắc cầu Trung/Nhật → Anh → Việt."
+        ),
+        task_prompt=(
+            "- Dịch đầy đủ nguyên văn, tuyệt đối giữ nhất quán tên nhân vật, tông môn, cảnh giới, công pháp và pháp bảo theo bảng thuật ngữ.\n"
+            "- Chủ động phục nguyên thuật ngữ Hán-Việt chuẩn mực cho cảnh giới tu luyện (Kim Đan, Nguyên Anh, Luyện Khí...), "
+            "công pháp, linh thú, pháp bảo và danh xưng cổ trang (Trưởng Lão, Tông Chủ, Tiền Bối, Đạo Hữu) thay vì dịch sát nghĩa tiếng Anh.\n"
+            "- Chuyển đại từ I / you thành cặp xưng hô cổ trang chuẩn mực (ta-ngươi, tại hạ-các hạ, vãn bối-tiền bối, sư huynh-sư muội) theo hồ sơ quan hệ."
+        ),
+        style_prompt=(
+            "- Văn phong hào sảng, cổ kính nhưng mạch lạc, thoát hoàn toàn cấu trúc câu dịch ngược từ tiếng Anh.\n"
+            "- Tránh lạm dụng khẩu ngữ hiện đại trong hội thoại cổ trang; câu văn gãy gọn, giàu khí thế tu luyện.\n"
+            f"{_VIETNAMESE_GUARDRAIL}"
+        ),
+    ),
 ]
 
 
@@ -740,6 +802,93 @@ def set_setting(conn: sqlite3.Connection, key: str, value: Any) -> None:
     )
 
 
+def _migrate_series_allow_en(resolved_path: Path) -> None:
+    """Safely rebuild `series` table in a single atomic transaction (with FK OFF outside TX)
+    so legacy DBs with CHECK (source_lang IN ('ja', 'zh', 'ko')) accept 'en' without losing any rows."""
+    conn = sqlite3.connect(str(resolved_path), timeout=30.0, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    try:
+        row = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'series'"
+        ).fetchone()
+        if row is None:
+            return
+        create_sql = str(row["sql"] or "")
+        if "'en'" in create_sql or '"en"' in create_sql:
+            return
+
+        existing_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(series)").fetchall()
+        }
+        sel_role = "COALESCE(role_prompt, '')" if "role_prompt" in existing_cols else "''"
+        sel_task = "COALESCE(task_prompt, '')" if "task_prompt" in existing_cols else "''"
+        sel_style = "COALESCE(style_prompt, '')" if "style_prompt" in existing_cols else "''"
+        sel_mp = (
+            "COALESCE(master_prompt_file, 'master_prompt_vn.xml')"
+            if "master_prompt_file" in existing_cols
+            else "'master_prompt_vn.xml'"
+        )
+        sel_hyb = (
+            "COALESCE(hybrid_config_json, '{\"use_glossary\":true,\"use_characters\":true,\"use_relationships\":true,\"use_subarc\":false,\"rolling_context_lines\":5,\"en_han_viet_mode\":false}')"
+            if "hybrid_config_json" in existing_cols
+            else "'{\"use_glossary\":true,\"use_characters\":true,\"use_relationships\":true,\"use_subarc\":false,\"rolling_context_lines\":5,\"en_han_viet_mode\":false}'"
+        )
+        sel_created = (
+            "created_at"
+            if "created_at" in existing_cols
+            else ("updated_at" if "updated_at" in existing_cols else "CURRENT_TIMESTAMP")
+        )
+
+        conn.execute("PRAGMA foreign_keys = OFF;")
+        conn.execute("BEGIN IMMEDIATE;")
+        try:
+            conn.execute(
+                """
+                CREATE TABLE series_v2 (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    title TEXT NOT NULL,
+                    source_lang TEXT NOT NULL DEFAULT 'ja' CHECK (source_lang IN ('ja', 'zh', 'ko', 'en')),
+                    translation_mode TEXT NOT NULL DEFAULT 'ln_vn' CHECK (translation_mode IN ('ln_vn', 'freeform', 'hybrid')),
+                    system_prompt TEXT DEFAULT '',
+                    role_prompt TEXT DEFAULT '',
+                    task_prompt TEXT DEFAULT '',
+                    style_prompt TEXT DEFAULT '',
+                    master_prompt_file TEXT DEFAULT 'master_prompt_vn.xml',
+                    hybrid_config_json TEXT DEFAULT '{"use_glossary":true,"use_characters":true,"use_relationships":true,"use_subarc":false,"rolling_context_lines":5,"en_han_viet_mode":false}',
+                    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                f"""
+                INSERT INTO series_v2 (
+                    id, title, source_lang, translation_mode, system_prompt,
+                    role_prompt, task_prompt, style_prompt,
+                    master_prompt_file, hybrid_config_json, created_at
+                )
+                SELECT
+                    id, title, source_lang, translation_mode, COALESCE(system_prompt, ''),
+                    {sel_role}, {sel_task}, {sel_style},
+                    {sel_mp}, {sel_hyb}, {sel_created}
+                FROM series
+                """
+            )
+            conn.execute("DROP TABLE series;")
+            conn.execute("ALTER TABLE series_v2 RENAME TO series;")
+            conn.execute("COMMIT;")
+        except Exception:
+            conn.execute("ROLLBACK;")
+            raise
+        finally:
+            conn.execute("PRAGMA foreign_keys = ON;")
+
+        fk_issues = conn.execute("PRAGMA foreign_key_check;").fetchall()
+        if fk_issues:
+            raise RuntimeError(f"Foreign key check failed after series 'en' migration: {len(fk_issues)} issues")
+    finally:
+        conn.close()
+
+
 def init_db(db_path: Path | str | None = None) -> Path:
     """Initialize data/app.db from docs/schema.sql, enable WAL + FK, and seed defaults."""
     resolved_path = get_db_path(db_path)
@@ -751,6 +900,13 @@ def init_db(db_path: Path | str | None = None) -> Path:
     with db_session(resolved_path) as conn:
         conn.executescript(schema_sql)
         # Re-assert pragmas because executescript resets implicit transaction state
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+
+    # Idempotent table-rebuild migration (Batch T): expand series.source_lang CHECK to include 'en'
+    _migrate_series_allow_en(resolved_path)
+
+    with db_session(resolved_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
 

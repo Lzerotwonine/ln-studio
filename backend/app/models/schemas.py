@@ -6,8 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
-SourceLang = Literal["ja", "zh", "ko"]
-PresetSourceLang = Literal["ja", "zh", "ko", "any"]
+SourceLang = Literal["ja", "zh", "ko", "en"]
+PresetSourceLang = Literal["ja", "zh", "ko", "en", "any"]
 TranslationMode = Literal["ln_vn", "freeform", "hybrid"]
 VolumeStatus = Literal[
     "imported",
@@ -24,6 +24,7 @@ class HybridConfig(BaseModel):
     use_relationships: bool = True
     use_subarc: bool = False
     rolling_context_lines: int = Field(default=5, ge=0, le=50)
+    en_han_viet_mode: bool = False
 
 
 # ---------- Series ----------
@@ -964,7 +965,7 @@ class WebImportTranslationResponse(BaseModel):
     marker_parsed: bool = False
 
 
-MaskSourceLang = Literal["all", "ja", "zh", "ko"]
+MaskSourceLang = Literal["all", "ja", "zh", "ko", "en"]
 
 
 class SensitiveMaskCreate(BaseModel):

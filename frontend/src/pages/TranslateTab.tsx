@@ -1217,7 +1217,8 @@ export function TranslateTab({
     selectedSeries &&
       mode === 'ln_vn' &&
       (selectedSeries.source_lang === 'zh' ||
-        selectedSeries.source_lang === 'ko'),
+        selectedSeries.source_lang === 'ko' ||
+        selectedSeries.source_lang === 'en'),
   )
   const promptDirty = Boolean(
     selectedSeries &&
@@ -1231,7 +1232,11 @@ export function TranslateTab({
   useEffect(() => {
     if (!showNonJaLnVnWarning || !selectedSeries || !onNotifySystem) return
     const langLabel =
-      selectedSeries.source_lang === 'zh' ? 'Tiếng Trung' : 'Tiếng Hàn'
+      selectedSeries.source_lang === 'zh'
+        ? 'Tiếng Trung'
+        : selectedSeries.source_lang === 'ko'
+          ? 'Tiếng Hàn'
+          : 'Tiếng Anh'
     onNotifySystem({
       dedupeKey: `ln-vn-non-ja:${selectedSeries.id}`,
       level: 'warning',
@@ -2007,6 +2012,26 @@ export function TranslateTab({
                   />
                   <span>Chế độ 18+</span>
                 </label>
+
+                {selectedSeries.source_lang === 'en' && (
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer text-emerald-700 dark:text-emerald-300 font-medium"
+                    title="Ưu tiên dùng từ Hán-Việt chọn lọc cho danh hiệu, phép thuật, bảo vật và cảnh giới (Fantasy cổ điển / Dịch bắc cầu)"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(hybridCfg.en_han_viet_mode)}
+                      onChange={(e) =>
+                        void updateHybridConfig({
+                          ...hybridCfg,
+                          en_han_viet_mode: e.target.checked,
+                        })
+                      }
+                      className="rounded border-emerald-400 text-emerald-600"
+                    />
+                    <span>Ưu tiên Hán-Việt</span>
+                  </label>
+                )}
               </div>
 
               <div className="flex flex-wrap items-center gap-3">

@@ -80,6 +80,12 @@ const LANG_ACCENT: Record<
     softBg: 'from-sky-500/10 via-transparent to-transparent',
     ring: 'border-sky-300 dark:border-sky-500/40',
   },
+  en: {
+    stripe: 'bg-emerald-500',
+    bar: 'bg-emerald-500',
+    softBg: 'from-emerald-500/10 via-transparent to-transparent',
+    ring: 'border-emerald-300 dark:border-emerald-500/40',
+  },
 }
 
 const VOLUME_LABEL_SUGGESTIONS = [
@@ -117,10 +123,12 @@ export function DashboardPage({
     title: string
     source_lang: SourceLang
     translation_mode: TranslationMode
+    en_han_viet_mode: boolean
   }>({
     title: '',
     source_lang: 'ja',
     translation_mode: 'ln_vn',
+    en_han_viet_mode: false,
   })
   const [savingSeries, setSavingSeries] = useState(false)
 
@@ -157,6 +165,7 @@ export function DashboardPage({
       title: '',
       source_lang: 'ja',
       translation_mode: 'ln_vn',
+      en_han_viet_mode: false,
     })
     setSeriesModalOpen(true)
   }
@@ -167,6 +176,7 @@ export function DashboardPage({
       title: series.title,
       source_lang: series.source_lang,
       translation_mode: series.translation_mode,
+      en_han_viet_mode: Boolean(series.hybrid_config?.en_han_viet_mode),
     })
     setSeriesModalOpen(true)
   }
@@ -178,10 +188,22 @@ export function DashboardPage({
     setErrorMsg(null)
     try {
       let saved: Series
+      const baseHybrid = editingSeries?.hybrid_config ?? {
+        use_glossary: true,
+        use_characters: true,
+        use_relationships: true,
+        use_subarc: false,
+        rolling_context_lines: 5,
+      }
       const payload: SeriesPayload = {
         title: seriesForm.title.trim(),
         source_lang: seriesForm.source_lang,
         translation_mode: seriesForm.translation_mode,
+        hybrid_config: {
+          ...baseHybrid,
+          en_han_viet_mode:
+            seriesForm.source_lang === 'en' ? seriesForm.en_han_viet_mode : false,
+        },
       }
       if (editingSeries) {
         saved = await updateSeries(editingSeries.id, payload)
@@ -372,6 +394,7 @@ export function DashboardPage({
                 <option value="ja">Nhật</option>
                 <option value="zh">Trung</option>
                 <option value="ko">Hàn</option>
+                <option value="en">Anh</option>
               </select>
             </div>
           </div>
@@ -842,7 +865,7 @@ export function DashboardPage({
                 Bắt đầu dự án dịch đầu tiên
               </h3>
               <p className="text-sm text-slate-500 dark:text-zinc-400 max-w-md mx-auto">
-                Tạo một bộ truyện với ngôn ngữ gốc (Nhật, Trung hoặc Hàn) và chế
+                Tạo một bộ truyện với ngôn ngữ gốc (Nhật, Trung, Hàn hoặc Anh) và chế
                 độ dịch mặc định, sau đó thêm Tập / Quyển để bắt đầu.
               </p>
               <button
@@ -895,15 +918,22 @@ export function DashboardPage({
                 <label className="block text-sm font-medium text-slate-700 dark:text-zinc-200 mb-1.5">
                   Ngôn ngữ gốc
                 </label>
-                <div className="grid grid-cols-3 gap-2.5">
-                  {(['ja', 'zh', 'ko'] as SourceLang[]).map((lang) => {
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(['ja', 'zh', 'ko', 'en'] as SourceLang[]).map((lang) => {
                     const active = seriesForm.source_lang === lang
                     return (
                       <button
                         key={lang}
                         type="button"
                         onClick={() =>
-                          setSeriesForm({ ...seriesForm, source_lang: lang })
+                          setSeriesForm((prev) => ({
+                            ...prev,
+                            source_lang: lang,
+                            translation_mode:
+                              !editingSeries && lang !== 'ja'
+                                ? 'hybrid'
+                                : prev.translation_mode,
+                          }))
                         }
                         className={`px-3 py-2.5 rounded-xl border text-sm font-medium transition-all cursor-pointer ${
                           active
@@ -916,6 +946,30 @@ export function DashboardPage({
                     )
                   })}
                 </div>
+
+                {seriesForm.source_lang === 'en' && (
+                  <label className="mt-2.5 flex items-start gap-2.5 px-3 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50/60 dark:bg-emerald-500/10 text-xs text-emerald-900 dark:text-emerald-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={seriesForm.en_han_viet_mode}
+                      onChange={(e) =>
+                        setSeriesForm((prev) => ({
+                          ...prev,
+                          en_han_viet_mode: e.target.checked,
+                        }))
+                      }
+                      className="mt-0.5 rounded border-emerald-400 text-emerald-600 cursor-pointer"
+                    />
+                    <span>
+                      <strong className="font-semibold">
+                        Ưu tiên gợi ý Hán-Việt chọn lọc
+                      </strong>
+                      <span className="block text-[11px] text-emerald-800/80 dark:text-emerald-300/80 mt-0.5">
+                        Bật khi dịch truyện Fantasy cổ điển hoặc truyện dịch bắc cầu (Trung/Nhật → Anh → Việt) để ưu tiên từ Hán-Việt trang trọng cho danh hiệu, phép thuật, bảo vật và cảnh giới.
+                      </span>
+                    </span>
+                  </label>
+                )}
               </div>
 
               <div>

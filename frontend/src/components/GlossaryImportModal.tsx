@@ -132,8 +132,15 @@ export function GlossaryImportModal({
     }
   }
 
+  const visibleMappingFields =
+    series.source_lang === 'en'
+      ? MAPPING_FIELDS.filter(
+          (f) => f.key !== 'reading' && f.key !== 'english_meaning',
+        )
+      : MAPPING_FIELDS
+
   const mappedFieldByColIdx = new Map<number, string>()
-  for (const field of MAPPING_FIELDS) {
+  for (const field of visibleMappingFields) {
     const idx = columnMapping[field.key]
     if (idx !== null && idx !== undefined) {
       mappedFieldByColIdx.set(idx, field.label)
@@ -246,7 +253,7 @@ export function GlossaryImportModal({
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                {MAPPING_FIELDS.map((field) => {
+                {visibleMappingFields.map((field) => {
                   const val = columnMapping[field.key]
                   return (
                     <div key={field.key} className="space-y-1">

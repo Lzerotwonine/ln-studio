@@ -29,7 +29,7 @@ logger = logging.getLogger(__name__)
 MISSING_REVERSE_PREFIX = "[Thiếu chiều ngược]"
 
 _NAME_PART_SPLIT_RE = re.compile(r"[・·•\s　/]+")
-_ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_ASCII_WORD_RE = re.compile(r"^[A-Za-z0-9_\s'’-]+$")
 
 
 # ---------- Archetype & RTAS Rubrics (2 Compact Branches, ~350-400 tokens) ----------
@@ -606,9 +606,17 @@ def run_map_phase(
                 f"Đang phân tích chương #{ch['chapter_index']} ({idx_in_run}/{total_chapters})...",
             )
 
+        en_map_hint = (
+            "\nLưu ý ngôn ngữ Tiếng Anh (EN): Vì tiếng Anh chỉ dùng I/you, hãy suy luận cặp xưng hô tiếng Việt "
+            "(pair_pronoun / suggested_pair_vi) tự nhiên dựa trên tuổi tác, vai vế, chức danh và sắc thái hội thoại; "
+            "giữ nguyên tên phương Tây cho display_name.\n"
+            if (source_lang or "").strip().lower() == "en"
+            else ""
+        )
         prompt = (
             f"Bộ truyện: {series_title} (Ngôn ngữ gốc: {source_lang.upper()})\n"
-            f"Tập {vol_row['volume_number']} — Chương {ch['chapter_index']}: {ch['title']}\n\n"
+            f"Tập {vol_row['volume_number']} — Chương {ch['chapter_index']}: {ch['title']}\n"
+            f"{en_map_hint}\n"
             f"{hints_block}"
             f"Nội dung chương gốc:\n{ch['raw_text']}"
         )

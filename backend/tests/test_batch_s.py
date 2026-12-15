@@ -58,7 +58,7 @@ def client(isolated_db: Path) -> TestClient:
 
 
 def test_eight_default_presets_with_guardrails_and_safe_migration(isolated_db: Path) -> None:
-    assert len(DEFAULT_PROMPT_PRESETS) == 8
+    assert len(DEFAULT_PROMPT_PRESETS) == 11
     names = {p["name"] for p in DEFAULT_PROMPT_PRESETS}
     assert "LN-VN Nhật chuẩn" in names
     assert "Nhật Tự Do (Freeform)" in names

@@ -7,6 +7,7 @@ import { resolveDisplayMediaUrl } from './MarkdownPreview'
 interface SafeReaderViewProps {
   sourceHtml?: string
   rawText: string
+  sourceLang?: string
   volumeId?: number | null
   fontSize?: number
   glossaryHighlights: GlossaryHighlightItem[]
@@ -30,9 +31,14 @@ function escapeRegExp(s: string): string {
 interface CompiledGlossary {
   regex: RegExp | null
   map: Map<string, GlossaryHighlightItem>
+  isEnglish: boolean
 }
 
-function compileGlossary(highlights: GlossaryHighlightItem[]): CompiledGlossary {
+function compileGlossary(
+  highlights: GlossaryHighlightItem[],
+  sourceLang?: string,
+): CompiledGlossary {
+  const isEnglish = (sourceLang || '').toLowerCase() === 'en'
   const map = new Map<string, GlossaryHighlightItem>()
   const patterns: string[] = []
   const sorted = [...highlights].sort(
@@ -40,14 +46,23 @@ function compileGlossary(highlights: GlossaryHighlightItem[]): CompiledGlossary 
   )
   for (const item of sorted) {
     const key = item.source_term
-    if (!key || map.has(key)) continue
-    map.set(key, item)
+    if (!key) continue
+    const mapKey = isEnglish ? key.toLowerCase() : key
+    if (map.has(mapKey)) continue
+    map.set(mapKey, item)
     patterns.push(escapeRegExp(key))
     if (patterns.length >= 400) break
   }
+  const regex =
+    patterns.length > 0
+      ? isEnglish
+        ? new RegExp(`(?<![A-Za-z0-9])(${patterns.join('|')})(?![A-Za-z0-9])`, 'gi')
+        : new RegExp(`(${patterns.join('|')})`, 'g')
+      : null
   return {
-    regex: patterns.length > 0 ? new RegExp(`(${patterns.join('|')})`, 'g') : null,
+    regex,
     map,
+    isEnglish,
   }
 }
 
@@ -147,7 +162,16 @@ function renderTextWithGlossaryAndSearch(
   const parts = text.split(compiled.regex)
   return parts.map((part, idx) => {
     if (!part) return null
-    const term = compiled.map.get(part)
+    const rawMatch = compiled.map.get(
+      compiled.isEnglish ? part.toLowerCase() : part,
+    )
+    const term =
+      rawMatch &&
+      compiled.isEnglish &&
+      rawMatch.source_term.length <= 3 &&
+      part !== rawMatch.source_term
+        ? undefined
+        : rawMatch
     const inner = renderSearchDecorated(
       part,
       searchRe,
@@ -174,6 +198,7 @@ function renderTextWithGlossaryAndSearch(
 export function SafeReaderView({
   sourceHtml,
   rawText,
+  sourceLang,
   volumeId = null,
   fontSize = 15,
   glossaryHighlights,
@@ -191,8 +216,8 @@ export function SafeReaderView({
   )
 
   const compiled = useMemo(
-    () => compileGlossary(glossaryHighlights),
-    [glossaryHighlights],
+    () => compileGlossary(glossaryHighlights, sourceLang),
+    [glossaryHighlights, sourceLang],
   )
 
   const searchRe = useMemo(

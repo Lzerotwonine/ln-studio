@@ -41,6 +41,7 @@ const LANG_OPTIONS: Array<{ value: MaskSourceLang; label: string }> = [
   { value: 'ja', label: 'Tiếng Nhật' },
   { value: 'zh', label: 'Tiếng Trung' },
   { value: 'ko', label: 'Tiếng Hàn' },
+  { value: 'en', label: 'Tiếng Anh' },
 ]
 
 const LANG_SHORT: Record<string, string> = {
@@ -48,6 +49,7 @@ const LANG_SHORT: Record<string, string> = {
   ja: 'Nhật',
   zh: 'Trung',
   ko: 'Hàn',
+  en: 'Anh',
 }
 
 export function SensitiveMasksManager({

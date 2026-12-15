@@ -39,6 +39,14 @@ logger = logging.getLogger(__name__)
 
 PROMPTS_LN_VN_DIR = PROJECT_ROOT / "data" / "prompts" / "ln_vn"
 MIN_CHAR_RATIO = 0.30
+MIN_CHAR_RATIO_EN = 0.55
+
+
+def get_min_char_ratio(source_lang: str | None) -> float:
+    """Return language-aware minimum translated/source character ratio guard."""
+    if (source_lang or "").strip().lower() == "en":
+        return MIN_CHAR_RATIO_EN
+    return MIN_CHAR_RATIO
 
 _MD_IMAGE_TAG_RE = re.compile(
     r"!\[[^\]]*\]\((?:images/[^/\s)]+|/api/media/vol_\d+/[^/\s)]+)\)"
@@ -60,6 +68,12 @@ _CORE_TRANSLATION_RULES = (
     "(như “em trai/em gái”, “ông ta/bà ta”, “anh ấy/cô ấy”) khi nguyên tác cố ý để trung tính hoặc lược chủ ngữ.\n"
     "4. Trình bày sạch: Giữ nguyên dấu hội thoại chuẩn (“ ”, ‘ ’) và các thẻ giữ chỗ ảnh [[IMAGE_NNN]] (nếu có); "
     "KHÔNG tự ý thêm định dạng Markdown thừa (như tiêu đề #, danh sách -, hoặc in đậm không có trong bản gốc)."
+)
+
+_EN_TRANSLATION_RULES = (
+    "[LƯU Ý DỊCH TIẾNG ANH → TIẾNG VIỆT]\n"
+    "- Chuyển linh hoạt cấu trúc bị động và câu ghép dài kiểu tiếng Anh sang câu chủ động tiếng Việt gãy gọn, tự nhiên.\n"
+    "- Giải mã đại từ I / you theo đúng vai vế và cặp xưng hô trong <BOOK_CONTEXT>; giữ nguyên tên riêng phương Tây theo bảng thuật ngữ."
 )
 
 _WEB_OUTPUT_REQUIREMENT = (
@@ -159,6 +173,7 @@ class HybridOptions:
     use_relationships: bool = True
     use_subarc: bool = False
     rolling_context_lines: int = 5
+    en_han_viet_mode: bool = False
 
     @classmethod
     def from_json_or_dict(cls, raw: str | dict[str, Any] | None) -> "HybridOptions":
@@ -180,6 +195,7 @@ class HybridOptions:
             use_relationships=bool(data.get("use_relationships", True)),
             use_subarc=bool(data.get("use_subarc", False)),
             rolling_context_lines=max(0, min(50, int(data.get("rolling_context_lines", 5)))),
+            en_han_viet_mode=bool(data.get("en_han_viet_mode", False)),
         )
 
 
@@ -437,6 +453,15 @@ def _resolve_structured_system_prompt(
         r, t, s = DEFAULT_ROLE_FALLBACK, DEFAULT_TASK_FALLBACK, DEFAULT_STYLE_FALLBACK
 
     structured = compose_structured_prompt(r, t, s, ensure_all_sections=True)
+    if (ctx.source_lang or "").strip().lower() == "en":
+        cfg = options.hybrid_config or ctx.series_hybrid_config
+        hv_rule = (
+            "\n- Chế độ Hán-Việt chọn lọc đang BẬT: với danh hiệu, ma pháp, bảo vật, tổ chức huyền bí, cảnh giới hoặc công pháp, "
+            "ưu tiên dùng phương án Hán-Việt trang trọng trong bảng thuật ngữ (`vn` / `han_viet`)."
+            if cfg.en_han_viet_mode
+            else ""
+        )
+        return f"{structured}\n\n{_CORE_TRANSLATION_RULES}\n\n{_EN_TRANSLATION_RULES}{hv_rule}"
     return f"{structured}\n\n{_CORE_TRANSLATION_RULES}"
 
 
@@ -1049,8 +1074,9 @@ def translate_single_chapter(
                     )
             last_slot = resp.slot_id
             last_ratio = _compute_char_ratio(ctx.effective_source_text, translated)
+            min_ratio = get_min_char_ratio(ctx.source_lang)
 
-            if translated and last_ratio >= MIN_CHAR_RATIO:
+            if translated and last_ratio >= min_ratio:
                 with db_session(db_path) as conn:
                     conn.execute(
                         """
@@ -1092,7 +1118,7 @@ def translate_single_chapter(
             last_reason = (
                 "Phản hồi rỗng"
                 if not translated
-                else f"Tỷ lệ ký tự quá thấp ({last_ratio:.2f} < {MIN_CHAR_RATIO:.2f}, nghi tóm tắt/bị cắt)"
+                else f"Tỷ lệ ký tự quá thấp ({last_ratio:.2f} < {min_ratio:.2f}, nghi tóm tắt/bị cắt)"
             )
         except NoAvailableSlotsError as exc:
             err_msg = str(exc)
