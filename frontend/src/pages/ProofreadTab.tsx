@@ -895,6 +895,9 @@ export function ProofreadTab({
     openUp: boolean
   } | null>(null)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
+  const [includeUnapprovedTerms, setIncludeUnapprovedTerms] = useState(false)
+  const includeUnapprovedRef = useRef(includeUnapprovedTerms)
+  includeUnapprovedRef.current = includeUnapprovedTerms
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
   const toolsPortalRef = useRef<HTMLDivElement | null>(null)
   const [toolsMenuPos, setToolsMenuPos] = useState<{
@@ -1083,7 +1086,7 @@ export function ProofreadTab({
       setToolsMenuPos(null)
       return
     }
-    const update = () => setToolsMenuPos(computePortalMenuPos(toolsBtnRef.current, 250, 265))
+    const update = () => setToolsMenuPos(computePortalMenuPos(toolsBtnRef.current, 260, 325))
     update()
     window.addEventListener('resize', update)
     window.addEventListener('scroll', update, true)
@@ -1333,13 +1336,18 @@ export function ProofreadTab({
   }, [volumeId, onActiveChapterChange])
 
   const loadChapterData = useCallback(
-    async (chapterId: number, opts?: { silent?: boolean }) => {
+    async (
+      chapterId: number,
+      opts?: { silent?: boolean; includeUnapproved?: boolean },
+    ) => {
       const silent = Boolean(opts?.silent)
+      const useUnapproved =
+        opts?.includeUnapproved ?? includeUnapprovedRef.current
       chapterAbortRef.current?.abort()
       const ctrl = new AbortController()
       chapterAbortRef.current = ctrl
       const seq = ++chapterLoadSeqRef.current
-      const chKey = `proofread:ch:${chapterId}`
+      const chKey = `proofread:ch:${chapterId}:${useUnapproved ? 'with_translated' : 'approved'}`
       const cached = !silent ? getCached<ChapterProofreadData>(chKey) : undefined
       if (cached) {
         setChapterData((prev) => (isDataEqual(prev, cached) ? prev : cached))
@@ -1368,11 +1376,12 @@ export function ProofreadTab({
       try {
         const data = await fetchChapterProofread(chapterId, {
           signal: ctrl.signal,
+          includeUnapproved: useUnapproved,
         })
         if (seq !== chapterLoadSeqRef.current || ctrl.signal.aborted) return
         setCached(chKey, data)
         const userHasUnsavedEdits =
-          cached &&
+          (Boolean(cached) || silent) &&
           chapterData?.id === chapterId &&
           draftTextRef.current !== savedTextRef.current
         setChapterData((prev) => (isDataEqual(prev, data) ? prev : data))
@@ -1449,7 +1458,10 @@ export function ProofreadTab({
             char_ratio: res.char_ratio,
             status: res.status as ChapterProofreadData['status'],
           }
-          setCached(`proofread:ch:${chapterId}`, updated)
+          const suffix = includeUnapprovedRef.current
+            ? 'with_translated'
+            : 'approved'
+          setCached(`proofread:ch:${chapterId}:${suffix}`, updated)
           return updated
         })
         if (volumeId) {
@@ -5005,7 +5017,7 @@ export function ProofreadTab({
               left: `${toolsMenuPos.left}px`,
               top: `${toolsMenuPos.top}px`,
               transform: toolsMenuPos.openUp ? 'translateY(-100%)' : undefined,
-              width: '250px',
+              width: '260px',
               zIndex: 60,
             }}
             className="rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl py-2 text-xs whitespace-normal"
@@ -5033,6 +5045,32 @@ export function ProofreadTab({
                 </button>
               </div>
             </div>
+
+            <label
+              className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 cursor-pointer select-none"
+              title="Mặc định chỉ tô sáng thuật ngữ ở trạng thái Đã duyệt. Bật tùy chọn này để xem thêm các từ Đã dịch chờ duyệt."
+            >
+              <span className="text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+                Hiện cả từ chờ duyệt
+              </span>
+              <input
+                type="checkbox"
+                data-include-unapproved-toggle="1"
+                checked={includeUnapprovedTerms}
+                onChange={(e) => {
+                  const next = e.target.checked
+                  setIncludeUnapprovedTerms(next)
+                  includeUnapprovedRef.current = next
+                  if (activeChapterId !== null) {
+                    void loadChapterData(activeChapterId, {
+                      silent: true,
+                      includeUnapproved: next,
+                    })
+                  }
+                }}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+            </label>
 
             <div className="px-3 py-1 flex items-center justify-between gap-2">
               <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1">
@@ -5484,6 +5522,11 @@ export function ProofreadTab({
                 {hoveredTerm.term.source_term}
               </span>
               <div className="flex items-center gap-1 shrink-0">
+                {hoveredTerm.term.status === 'translated' && (
+                  <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[10px] font-semibold">
+                    Chờ duyệt
+                  </span>
+                )}
                 <span className="px-1.5 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10px] font-semibold">
                   {hoveredTerm.term.term_type}
                 </span>

@@ -4,20 +4,21 @@ import { createPortal } from 'react-dom'
 import { fetchTaskModels } from '../lib/api'
 import { getCached, setCached } from '../lib/viewCache'
 import {
+  formatModelDisplayName,
+  formatModelOptionLabel,
   getSupportedThinkingLevels,
   RECOMMENDED_MODEL_IDS,
-  RECOMMENDED_MODELS,
   THINKING_LEVEL_META,
   type TaskModelKey,
   type TaskModelsResponse,
   type ThinkingLevel,
 } from '../types'
 
-const POPOVER_THINKING_SHORT_LABEL: Record<ThinkingLevel, string> = {
+const POPOVER_THINKING_LABEL: Record<ThinkingLevel, string> = {
   auto: 'Tự động',
   minimal: 'Tối thiểu',
   low: 'Thấp',
-  medium: 'Vừa',
+  medium: 'Trung bình',
   high: 'Cao',
   xhigh: 'Rất cao',
 }
@@ -32,10 +33,11 @@ interface TaskModelSelectorProps {
   variant?: 'default' | 'sidebar'
 }
 
-function getCompactModelName(modelId: string): string {
-  const found = RECOMMENDED_MODELS.find((m) => m.id === modelId)
-  if (found) return found.label
-  return modelId || 'Mặc định'
+function getCompactModelName(
+  modelId: string,
+  displayNames?: Record<string, string>,
+): string {
+  return formatModelDisplayName(modelId, displayNames) || 'Mặc định'
 }
 
 export function TaskModelSelector({
@@ -53,6 +55,9 @@ export function TaskModelSelector({
   )
   const [defaultThinking, setDefaultThinking] = useState<ThinkingLevel>(
     () => cachedTaskModels?.tasks?.[taskKey]?.thinking_level ?? 'auto',
+  )
+  const [displayNames, setDisplayNames] = useState<Record<string, string>>(
+    () => cachedTaskModels?.display_names ?? {},
   )
   const [options, setOptions] = useState<string[]>(() =>
     cachedTaskModels
@@ -82,6 +87,9 @@ export function TaskModelSelector({
       const assigned = data.tasks?.[taskKey]
       if (assigned?.primary) setDefaultModel(assigned.primary)
       setDefaultThinking(assigned?.thinking_level ?? 'auto')
+      if (data.display_names) {
+        setDisplayNames(data.display_names)
+      }
       const merged = Array.from(
         new Set([...(data.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
       )
@@ -127,11 +135,15 @@ export function TaskModelSelector({
       const el = triggerRef.current
       if (!el) return
       const rect = el.getBoundingClientRect()
-      const popWidth = Math.min(316, window.innerWidth - 24)
-      const left = Math.max(
-        12,
-        Math.min(rect.left, window.innerWidth - popWidth - 12),
-      )
+      const maxViewportWidth = Math.max(180, window.innerWidth - 16)
+      const popWidth =
+        variant === 'sidebar'
+          ? Math.min(Math.round(rect.width), maxViewportWidth)
+          : Math.min(Math.max(Math.round(rect.width), 260), maxViewportWidth)
+      const left =
+        variant === 'sidebar'
+          ? Math.max(8, Math.min(Math.round(rect.left), window.innerWidth - popWidth - 8))
+          : Math.max(12, Math.min(rect.left, window.innerWidth - popWidth - 12))
       const spaceBelow = window.innerHeight - rect.bottom
       if (variant === 'sidebar' || spaceBelow < 320) {
         setPopoverStyle({
@@ -189,7 +201,10 @@ export function TaskModelSelector({
       ? THINKING_LEVEL_META[effectiveThinking]?.short || 'TĐ'
       : null
 
-  const triggerLabel = getCompactModelName(effectiveModel)
+  const triggerLabel = getCompactModelName(effectiveModel, displayNames)
+  const triggerFullLabel = effectiveModel
+    ? formatModelOptionLabel(effectiveModel, displayNames)
+    : 'Mặc định'
 
   const handleSelectModel = (nextModel: string) => {
     onChange(nextModel)
@@ -251,7 +266,10 @@ export function TaskModelSelector({
               }`}
             >
               <span className="truncate">
-                Mặc định {defaultModel ? `(${getCompactModelName(defaultModel)})` : ''}
+                Mặc định{' '}
+                {defaultModel
+                  ? `(${getCompactModelName(defaultModel, displayNames)})`
+                  : ''}
               </span>
               {value === '' && <Check className="w-3.5 h-3.5 shrink-0" />}
             </button>
@@ -259,20 +277,35 @@ export function TaskModelSelector({
             {allOptions.map((m) => {
               const selected = value === m
               const supportsThink = getSupportedThinkingLevels(m).length > 1
-              const cleanName = getCompactModelName(m)
+              const cleanName = getCompactModelName(m, displayNames)
+              const fullLabel = formatModelOptionLabel(m, displayNames)
+              const hasSeparateId =
+                cleanName.toLowerCase() !== m.toLowerCase()
               return (
                 <button
                   key={m}
                   type="button"
-                  title={m}
+                  title={fullLabel}
                   onClick={() => handleSelectModel(m)}
-                  className={`!min-h-0 w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
+                  className={`!min-h-0 w-full flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg text-left text-xs transition-colors cursor-pointer ${
                     selected
                       ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300 font-semibold'
                       : 'text-slate-700 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
                   }`}
                 >
-                  <span className="truncate">{cleanName}</span>
+                  <span className="truncate min-w-0">
+                    {hasSeparateId ? (
+                      <>
+                        <span>{cleanName}</span>
+                        <span className="text-[10.5px] font-mono opacity-60">
+                          {' · '}
+                          {m}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="font-mono">{m}</span>
+                    )}
+                  </span>
                   <span className="flex items-center gap-1 shrink-0">
                     {supportsThink && (
                       <Brain
@@ -333,7 +366,7 @@ export function TaskModelSelector({
 
           {/* Thinking Level Selector */}
           {onChangeThinkingLevel && (
-            <div className="px-3 py-2.5 border-t border-slate-100 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 space-y-1.5">
+            <div className="px-2.5 py-2.5 border-t border-slate-100 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 space-y-1.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-semibold text-slate-700 dark:text-zinc-300 flex items-center gap-1">
                   <Brain className="w-3.5 h-3.5 text-violet-500" />
@@ -346,13 +379,7 @@ export function TaskModelSelector({
               {supportedLevels.length > 1 ? (
                 <div
                   data-thinking-level-grid="1"
-                  style={{
-                    gridTemplateColumns:
-                      supportedLevels.length <= 5
-                        ? `repeat(${supportedLevels.length}, minmax(0, 1fr))`
-                        : 'repeat(3, minmax(0, 1fr))',
-                  }}
-                  className="grid gap-1"
+                  className="grid grid-cols-3 gap-1"
                 >
                   {supportedLevels.map((lvl) => {
                     const active = effectiveThinking === lvl
@@ -365,13 +392,13 @@ export function TaskModelSelector({
                         onClick={() =>
                           onChangeThinkingLevel(lvl === defaultThinking ? '' : lvl)
                         }
-                        className={`!min-h-0 px-1 py-1 rounded-lg text-[11px] font-medium border text-center whitespace-nowrap truncate transition-colors cursor-pointer ${
+                        className={`!min-h-0 px-1 py-1 rounded-lg text-[10.5px] leading-tight font-medium border text-center whitespace-nowrap transition-colors cursor-pointer ${
                           active
                             ? 'bg-violet-600 text-white border-violet-600 shadow-xs'
                             : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-violet-300 dark:hover:border-violet-500/50'
                         }`}
                       >
-                        {POPOVER_THINKING_SHORT_LABEL[lvl]}
+                        {POPOVER_THINKING_LABEL[lvl]}
                       </button>
                     )
                   })}
@@ -396,7 +423,7 @@ export function TaskModelSelector({
         onClick={() => setOpen((prev) => !prev)}
         aria-label={`Chọn model cho ${taskKey}`}
         aria-expanded={open}
-        title={`Model: ${effectiveModel || 'Mặc định'} · Mức suy nghĩ: ${THINKING_LEVEL_META[effectiveThinking]?.label ?? 'Tự động'}`}
+        title={`Model: ${triggerFullLabel} · Mức suy nghĩ: ${THINKING_LEVEL_META[effectiveThinking]?.label ?? 'Tự động'}`}
         className={
           variant === 'sidebar'
             ? 'w-full !min-h-0 flex items-center gap-2 px-2.5 py-2 rounded-xl border border-slate-200/90 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/70 hover:border-indigo-300 dark:hover:border-indigo-500/40 transition-colors cursor-pointer text-left'

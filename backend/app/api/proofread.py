@@ -40,9 +40,14 @@ router = APIRouter(prefix="/api", tags=["proofread & export"])
     "/chapters/{chapter_id}/proofread",
     response_model=ChapterProofreadResponse,
 )
-def get_proofread_chapter(chapter_id: int) -> ChapterProofreadResponse:
+def get_proofread_chapter(
+    chapter_id: int,
+    include_unapproved: bool = Query(default=False),
+) -> ChapterProofreadResponse:
     try:
-        data = get_chapter_proofread_data(chapter_id)
+        data = get_chapter_proofread_data(
+            chapter_id, include_unapproved=include_unapproved
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     return ChapterProofreadResponse(**data)

@@ -703,9 +703,15 @@ def find_replace_volume(
 # ---------- 4. Proofread Data, Auto-Save & Selection Retranslation ----------
 
 def get_chapter_proofread_data(
-    chapter_id: int, db_path: Path | str | None = None
+    chapter_id: int,
+    include_unapproved: bool = False,
+    db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Return chapter raw + translated text along with Master Glossary terms occurring in this chapter."""
+    """Return chapter raw + translated text along with Master Glossary terms occurring in this chapter.
+
+    By default only ``status = 'approved'`` terms are returned. Set ``include_unapproved=True`` to
+    also include ``status = 'translated'`` (pending review) terms; ``new`` and ``ignored`` are always excluded.
+    """
     with db_session(db_path) as conn:
         row = conn.execute(
             """
@@ -725,11 +731,16 @@ def get_chapter_proofread_data(
         series_id = int(row["series_id"])
         source_lang = str(row["source_lang"] or "ja").lower()
 
+        status_clause = (
+            "status IN ('approved', 'translated')"
+            if include_unapproved
+            else "status = 'approved'"
+        )
         glossary_rows = conn.execute(
-            """
+            f"""
             SELECT id, source_term, vi_term, reading, han_viet, english_meaning, term_type, status
             FROM glossary_terms
-            WHERE series_id = ? AND status != 'ignored'
+            WHERE series_id = ? AND {status_clause}
             ORDER BY LENGTH(source_term) DESC, total_freq DESC
             """,
             (series_id,),

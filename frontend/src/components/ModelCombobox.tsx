@@ -1,7 +1,10 @@
 import { Check, ChevronDown } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { RECOMMENDED_MODELS, formatModelOptionLabel } from '../types'
+import {
+  formatModelDisplayName,
+  formatModelOptionLabel,
+} from '../types'
 
 export interface ModelComboboxProps {
   value: string
@@ -9,6 +12,7 @@ export interface ModelComboboxProps {
   onCommit?: (finalValue: string) => void
   onEnterSubmit?: () => void
   options: readonly string[]
+  displayNames?: Record<string, string>
   mode?: 'single' | 'multi'
   excludeValues?: readonly string[]
   placeholder?: string
@@ -43,17 +47,23 @@ function parseMultiTokens(raw: string): string[] {
     .filter(Boolean)
 }
 
-function getModelDisplayMeta(modelId: string): {
+function getModelDisplayMeta(
+  modelId: string,
+  displayNames?: Record<string, string>,
+): {
   label: string | null
+  optionLabel: string
   searchText: string
 } {
-  const found = RECOMMENDED_MODELS.find((m) => m.id === modelId)
-  if (!found) {
-    return { label: null, searchText: modelId }
-  }
+  const display = formatModelDisplayName(modelId, displayNames)
+  const hasDistinctLabel = Boolean(
+    display && display.toLowerCase() !== modelId.toLowerCase(),
+  )
+  const optionLabel = formatModelOptionLabel(modelId, displayNames)
   return {
-    label: found.label,
-    searchText: `${found.id} ${found.label} ${formatModelOptionLabel(modelId)}`,
+    label: hasDistinctLabel ? display : null,
+    optionLabel,
+    searchText: `${modelId} ${display} ${optionLabel}`,
   }
 }
 
@@ -63,6 +73,7 @@ export function ModelCombobox({
   onCommit,
   onEnterSubmit,
   options,
+  displayNames,
   mode = 'single',
   excludeValues,
   placeholder = 'Chọn hoặc nhập mã model...',
@@ -148,10 +159,10 @@ export function ModelCombobox({
     const needle = normalizeForFilter(activeFilterQuery)
     if (!needle) return availableOptions
     return availableOptions.filter((opt) => {
-      const meta = getModelDisplayMeta(opt)
+      const meta = getModelDisplayMeta(opt, displayNames)
       return normalizeForFilter(meta.searchText).includes(needle)
     })
-  }, [availableOptions, activeFilterQuery])
+  }, [availableOptions, activeFilterQuery, displayNames])
 
   const updateCoords = useCallback(() => {
     const el = wrapperRef.current
@@ -402,7 +413,7 @@ export function ModelCombobox({
               filteredOptions.map((opt, idx) => {
                 const isSelected = selectedSet.has(opt.toLowerCase())
                 const isActive = idx === activeIndex
-                const meta = getModelDisplayMeta(opt)
+                const meta = getModelDisplayMeta(opt, displayNames)
                 return (
                   <button
                     key={opt}
@@ -410,6 +421,7 @@ export function ModelCombobox({
                     role="option"
                     aria-selected={isSelected}
                     data-model-combo-idx={idx}
+                    title={meta.optionLabel}
                     onMouseDown={(e) => e.preventDefault()}
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={() => handleSelectOption(opt)}
@@ -421,13 +433,18 @@ export function ModelCombobox({
                           : 'text-slate-700 dark:text-zinc-200 hover:bg-slate-100 dark:hover:bg-zinc-800'
                     }`}
                   >
-                    <div className="min-w-0 flex-1 flex flex-col">
-                      <span className="font-mono text-xs truncate font-medium">
-                        {opt}
-                      </span>
-                      {meta.label && (
-                        <span className="text-[10px] text-slate-400 dark:text-zinc-400 truncate">
-                          {meta.label}
+                    <div className="min-w-0 flex-1 flex items-center gap-1.5 truncate">
+                      {meta.label ? (
+                        <span className="truncate">
+                          <span className="font-semibold">{meta.label}</span>
+                          <span className="text-slate-400 dark:text-zinc-500 font-mono text-[11px]">
+                            {' · '}
+                            {opt}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="font-mono text-xs truncate font-medium">
+                          {opt}
                         </span>
                       )}
                     </div>

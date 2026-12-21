@@ -1087,11 +1087,16 @@ export async function applyChapterMasks(
 
 export async function fetchChapterProofread(
   chapterId: number,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; includeUnapproved?: boolean },
 ): Promise<ChapterProofreadData> {
   const { data } = await http.get<ChapterProofreadData>(
     `/api/chapters/${chapterId}/proofread`,
-    { signal: options?.signal },
+    {
+      signal: options?.signal,
+      params: options?.includeUnapproved
+        ? { include_unapproved: true }
+        : undefined,
+    },
   )
   return data
 }

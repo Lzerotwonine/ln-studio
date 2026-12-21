@@ -24,7 +24,7 @@ import {
   X,
   XCircle,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LanSettingsPanel } from '../components/LanSettingsPanel'
 import { ModelCombobox } from '../components/ModelCombobox'
 import { ReferencePacksManager } from '../components/ReferencePacksManager'
@@ -178,6 +178,36 @@ export function SettingsPage({
   const [modelLimits, setModelLimits] = useState<
     Record<string, ModelLimitItem>
   >({})
+  const [modelDisplayNames, setModelDisplayNames] = useState<
+    Record<string, string>
+  >({})
+  const [highlightedSection, setHighlightedSection] = useState<string | null>(
+    null,
+  )
+  const highlightTimerRef = useRef<number | null>(null)
+
+  const jumpToSection = useCallback((sectionId: string) => {
+    const el = document.getElementById(`settings-sec-${sectionId}`)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+    setHighlightedSection(sectionId)
+    if (highlightTimerRef.current !== null) {
+      window.clearTimeout(highlightTimerRef.current)
+    }
+    highlightTimerRef.current = window.setTimeout(() => {
+      setHighlightedSection(null)
+      highlightTimerRef.current = null
+    }, 1000)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (highlightTimerRef.current !== null) {
+        window.clearTimeout(highlightTimerRef.current)
+      }
+    }
+  }, [])
   const [newModelInput, setNewModelInput] = useState('')
   const [savingModels, setSavingModels] = useState(false)
   const [discoveringModels, setDiscoveringModels] = useState(false)
@@ -318,6 +348,11 @@ export function SettingsPage({
       setApiKeys(keysData)
       setModels(modelsData.models)
       setModelLimits(modelsData.model_limits)
+      setModelDisplayNames((prev) => ({
+        ...prev,
+        ...(modelsData.display_names ?? {}),
+        ...(profilesData.display_names ?? {}),
+      }))
       applyProfilesResponse(profilesData)
       setQuotaSlots(quotaData.slots)
       setQuotaSummary(quotaData.summary)
@@ -348,7 +383,7 @@ export function SettingsPage({
       const saved = await updateAiSources(payload)
       setAiSources(saved)
       invalidateCachePrefix('ai-sources')
-      notify('Đã lưu cấu hình Nguồn AI.')
+      notify('Đã lưu cấu hình Model & API.')
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -639,8 +674,21 @@ export function SettingsPage({
       const res = await discoverLiveModels()
       setDiscoveredModels(res.models)
       setDiscoveredByKey(res.key_used)
+      if (res.models.length > 0) {
+        setModelDisplayNames((prev) => {
+          const next = { ...prev }
+          for (const dm of res.models) {
+            const label = (dm.display_name || '').trim()
+            if (label && label.toLowerCase() !== dm.id.toLowerCase()) {
+              next[dm.id] = label
+            }
+          }
+          return next
+        })
+        invalidateCachePrefix('task-models')
+      }
       notify(
-        `Đã tải ${res.models.length} model gọi được từ Gemini API (qua key ${res.key_used}).`,
+        `Đã tải ${res.models.length} model từ Gemini API (qua khóa ${res.key_used}).`,
       )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -774,7 +822,7 @@ export function SettingsPage({
       notify(
         res.inserted > 0
           ? `Đã khôi phục ${res.inserted} Prompt mẫu mặc định.`
-          : 'Tất cả 8 Prompt mẫu mặc định đều đã có sẵn.',
+          : 'Tất cả các Prompt mẫu mặc định đều đã có sẵn.',
       )
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -784,7 +832,7 @@ export function SettingsPage({
   const tabs: Array<{ id: SettingsTab; label: string; icon: typeof KeyRound }> =
     [
       { id: 'appearance', label: 'Giao diện hiển thị', icon: Palette },
-      { id: 'ai_sources', label: 'Nguồn AI', icon: Cpu },
+      { id: 'ai_sources', label: 'Model & API', icon: Cpu },
       { id: 'lan', label: 'Điện thoại (LAN)', icon: Wifi },
       { id: 'presets', label: 'Prompt mẫu', icon: Sparkles },
       { id: 'masks', label: 'Kho từ nhạy cảm', icon: ShieldAlert },
@@ -798,8 +846,8 @@ export function SettingsPage({
           Cài đặt
         </h2>
         <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-          Tùy chỉnh giao diện đọc, xoay vòng khóa API, phân bổ Model AI, Prompt
-          mẫu và tài liệu tham chiếu.
+          Tùy chỉnh giao diện đọc, khóa API, phân bổ Model AI, Prompt mẫu và tài
+          liệu tham chiếu.
         </p>
       </div>
 
@@ -1090,60 +1138,119 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* TAB 1: NGUỒN AI (Gemini API · Antigravity CLI · Dịch qua Web + Phân bổ 6 tác vụ) */}
+      {/* TAB 1: MODEL & API (Gemini API · Antigravity CLI · Dịch qua Web + Phân bổ 6 tác vụ) */}
       {activeTab === 'ai_sources' && (
         <div className="space-y-6">
-          {/* Sub-tabs bar + default active provider selector */}
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3 shadow-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              {(
-                [
-                  { id: 'gemini_api', label: 'Gemini API', icon: KeyRound },
-                  { id: 'agy_cli', label: 'Antigravity CLI', icon: Terminal },
-                  { id: 'web_translate', label: 'Dịch qua Web', icon: Globe },
-                ] as const
-              ).map((sub) => {
-                const SubIcon = sub.icon
-                const active = aiSourceSubTab === sub.id
+          {/* Sticky Sub-tabs + Quick-Jump Bar */}
+          <div className="sticky top-0 z-20 rounded-2xl border border-slate-200/90 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md px-4 py-3 shadow-xs space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {(
+                  [
+                    { id: 'gemini_api', label: 'Gemini API', icon: KeyRound },
+                    { id: 'agy_cli', label: 'Antigravity CLI', icon: Terminal },
+                    { id: 'web_translate', label: 'Dịch qua Web', icon: Globe },
+                  ] as const
+                ).map((sub) => {
+                  const SubIcon = sub.icon
+                  const active = aiSourceSubTab === sub.id
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      data-ai-subtab={sub.id}
+                      onClick={() => setAiSourceSubTab(sub.id)}
+                      className={`!min-h-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                      }`}
+                    >
+                      <SubIcon className="w-3.5 h-3.5" />
+                      {sub.label}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex items-center gap-2 text-xs">
+                <span className="text-slate-500 dark:text-zinc-400 font-medium">
+                  Nguồn mặc định:
+                </span>
+                <select
+                  aria-label="Nguồn xử lý mặc định"
+                  value={aiSources.default_provider}
+                  onChange={(e) => {
+                    const next: AiSourcesConfig = {
+                      ...aiSources,
+                      default_provider: e.target.value as 'gemini_api' | 'agy_cli',
+                    }
+                    setAiSources(next)
+                    void handleSaveAiSources(next)
+                  }}
+                  className="!min-h-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-800 dark:text-zinc-100 cursor-pointer"
+                >
+                  <option value="gemini_api">Gemini API</option>
+                  <option value="agy_cli">Antigravity CLI (agy)</option>
+                </select>
+              </div>
+            </div>
+
+            {/* Quick-Jump Bar */}
+            <div
+              data-settings-quick-jump="1"
+              className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-100 dark:border-zinc-800/80 text-xs"
+            >
+              <span className="text-[11px] font-medium text-slate-400 dark:text-zinc-500 mr-1">
+                Đi nhanh:
+              </span>
+              {(aiSourceSubTab === 'gemini_api'
+                ? [
+                    { id: 'api-keys', label: 'Khóa API', count: apiKeys.length },
+                    {
+                      id: 'model-priority',
+                      label: 'Thứ tự ưu tiên Model',
+                      count: models.length,
+                    },
+                    {
+                      id: 'quota',
+                      label: 'Hạn mức 24/24',
+                      count: quotaSummary.active,
+                    },
+                    { id: 'task-routing', label: 'Phân bổ theo tác vụ', count: 6 },
+                  ]
+                : aiSourceSubTab === 'agy_cli'
+                  ? [
+                      { id: 'agy-cli', label: 'Cấu hình Antigravity CLI', count: null },
+                      { id: 'task-routing', label: 'Phân bổ theo tác vụ', count: 6 },
+                    ]
+                  : [
+                      { id: 'web-translate', label: 'Cấu hình Dịch qua Web', count: null },
+                      { id: 'task-routing', label: 'Phân bổ theo tác vụ', count: 6 },
+                    ]
+              ).map((pill) => {
+                const isLit = highlightedSection === pill.id
                 return (
                   <button
-                    key={sub.id}
+                    key={pill.id}
                     type="button"
-                    data-ai-subtab={sub.id}
-                    onClick={() => setAiSourceSubTab(sub.id)}
-                    className={`!min-h-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-indigo-600 text-white shadow-xs'
-                        : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                    data-quick-jump-target={pill.id}
+                    onClick={() => jumpToSection(pill.id)}
+                    className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                      isLit
+                        ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                        : 'border-slate-200/80 dark:border-zinc-700/80 bg-slate-50/70 dark:bg-zinc-950/60 text-slate-600 dark:text-zinc-300 hover:border-indigo-300 dark:hover:border-indigo-500/50 hover:text-indigo-700 dark:hover:text-indigo-300'
                     }`}
                   >
-                    <SubIcon className="w-3.5 h-3.5" />
-                    {sub.label}
+                    <span>{pill.label}</span>
+                    {pill.count !== null && (
+                      <span className="px-1.5 py-0.2 rounded-full bg-slate-200/75 dark:bg-zinc-800 text-[10px] font-semibold text-slate-700 dark:text-zinc-300">
+                        {pill.count}
+                      </span>
+                    )}
                   </button>
                 )
               })}
-            </div>
-
-            <div className="flex items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-zinc-400 font-medium">
-                Nguồn mặc định:
-              </span>
-              <select
-                aria-label="Nguồn AI mặc định"
-                value={aiSources.default_provider}
-                onChange={(e) => {
-                  const next: AiSourcesConfig = {
-                    ...aiSources,
-                    default_provider: e.target.value as 'gemini_api' | 'agy_cli',
-                  }
-                  setAiSources(next)
-                  void handleSaveAiSources(next)
-                }}
-                className="!min-h-0 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-semibold text-slate-800 dark:text-zinc-100 cursor-pointer"
-              >
-                <option value="gemini_api">Gemini API</option>
-                <option value="agy_cli">Antigravity CLI (agy)</option>
-              </select>
             </div>
           </div>
 
@@ -1151,7 +1258,14 @@ export function SettingsPage({
           {aiSourceSubTab === 'gemini_api' && (
             <div className="space-y-6">
               {/* API Keys + Max Output Tokens */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+              <div
+                id="settings-sec-api-keys"
+                className={`scroll-mt-28 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start rounded-2xl transition-all duration-300 ${
+                  highlightedSection === 'api-keys'
+                    ? 'ring-2 ring-indigo-500/75 ring-offset-2 ring-offset-slate-50 dark:ring-offset-zinc-950'
+                    : ''
+                }`}
+              >
                 <form
                   onSubmit={handleAddKey}
                   className="lg:col-span-5 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 space-y-4 shadow-xs"
@@ -1191,7 +1305,7 @@ export function SettingsPage({
                     className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
                   >
                     <Plus className="w-4 h-4" />
-                    {addingKey ? 'Đang thêm...' : 'Thêm vào xoay vòng API'}
+                    {addingKey ? 'Đang thêm...' : 'Thêm khóa API'}
                   </button>
                 </form>
 
@@ -1303,15 +1417,22 @@ export function SettingsPage({
               </div>
 
               {/* Priority Models Card */}
-              <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+              <div
+                id="settings-sec-model-priority"
+                className={`scroll-mt-28 rounded-2xl border bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs transition-all duration-300 ${
+                  highlightedSection === 'model-priority'
+                    ? 'border-indigo-500 ring-2 ring-indigo-500/70'
+                    : 'border-slate-200 dark:border-zinc-800'
+                }`}
+              >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                Thứ tự ưu tiên Model (Failover)
+                Thứ tự ưu tiên Model
               </h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                Pool sẽ xoay vòng toàn bộ API Key ở model ưu tiên #1 trước khi
-                fallback xuống model tiếp theo. Chuỗi rỗng tự động bị loại bỏ.
+                Hệ thống dùng lần lượt các khóa API ở model ưu tiên #1 trước khi
+                tự động chuyển sang model tiếp theo khi hết hạn mức hoặc gặp lỗi.
               </p>
             </div>
             <button
@@ -1332,6 +1453,7 @@ export function SettingsPage({
               onChange={setNewModelInput}
               onEnterSubmit={() => handleAddModel()}
               options={allModelChoices}
+              displayNames={modelDisplayNames}
               mode="single"
               ariaLabel="Chọn hoặc nhập mã model cần thêm"
               placeholder="Chọn hoặc nhập mã model cần thêm..."
@@ -1419,7 +1541,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/35 dark:bg-indigo-500/5 p-4 space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <div className="font-semibold text-indigo-800 dark:text-indigo-300">
-                  Model thực tế khả dụng qua API ({discoveredModels.length} model · key {discoveredByKey})
+                  Danh sách model từ API ({discoveredModels.length} model · khóa {discoveredByKey})
                 </div>
                 <button
                   type="button"
@@ -1439,14 +1561,13 @@ export function SettingsPage({
                       className="flex items-center justify-between gap-2 px-3 py-2 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-mono font-semibold text-slate-900 dark:text-zinc-100 truncate">
-                          {dm.id}
+                        <div className="font-semibold text-slate-900 dark:text-zinc-100 truncate">
+                          {formatModelOptionLabel(dm.id, modelDisplayNames)}
                         </div>
                         <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
-                          {dm.display_name}
                           {dm.input_token_limit
-                            ? ` · in ${(dm.input_token_limit / 1000).toFixed(0)}k`
-                            : ''}
+                            ? `Giới hạn đầu vào ${(dm.input_token_limit / 1000).toFixed(0)}k token`
+                            : 'Model từ Gemini API'}
                           {tRes && (
                             <span
                               className={`ml-1.5 font-semibold ${
@@ -1504,7 +1625,7 @@ export function SettingsPage({
                         #{idx + 1}
                       </span>
                       <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                        {formatModelOptionLabel(modelId)}
+                        {formatModelOptionLabel(modelId, modelDisplayNames)}
                       </span>
                       {probe && (
                         <span
@@ -1610,7 +1731,14 @@ export function SettingsPage({
               </div>
 
           {/* Quota 24/24 inside Gemini API sub-tab */}
-          <div className="space-y-4">
+          <div
+            id="settings-sec-quota"
+            className={`scroll-mt-28 space-y-4 rounded-2xl transition-all duration-300 ${
+              highlightedSection === 'quota'
+                ? 'ring-2 ring-indigo-500/75 ring-offset-2 ring-offset-slate-50 dark:ring-offset-zinc-950'
+                : ''
+            }`}
+          >
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
               {[
                 { label: 'Lượt gọi hoạt động', value: quotaSummary.active, tone: 'text-slate-900 dark:text-zinc-100' },
@@ -1656,7 +1784,7 @@ export function SettingsPage({
                   className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
-                  Reset tất cả
+                  Đặt lại tất cả
                 </button>
               </div>
 
@@ -1669,7 +1797,7 @@ export function SettingsPage({
                   <table className="w-full text-left text-sm">
                     <thead className="bg-slate-50 dark:bg-zinc-950/60 text-xs uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
                       <tr>
-                        <th className="px-4 py-3 font-semibold">Slot</th>
+                        <th className="px-4 py-3 font-semibold">Khóa API &amp; Model</th>
                         <th className="px-4 py-3 font-semibold">Trạng thái</th>
                         <th className="px-4 py-3 font-semibold">RPM</th>
                         <th className="px-4 py-3 font-semibold">RPD hôm nay</th>
@@ -1695,7 +1823,10 @@ export function SettingsPage({
                                 {slot.key_name}
                               </div>
                               <div className="text-slate-500 dark:text-zinc-400">
-                                {slot.model_id}
+                                {formatModelOptionLabel(
+                                  slot.model_id,
+                                  modelDisplayNames,
+                                )}
                               </div>
                             </td>
                             <td className="px-4 py-3">
@@ -1727,7 +1858,7 @@ export function SettingsPage({
                                 onClick={() => void handleResetQuota(slot.slot_id)}
                                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
                               >
-                                <RotateCcw className="w-3 h-3" /> Reset
+                                <RotateCcw className="w-3 h-3" /> Đặt lại
                               </button>
                             </td>
                           </tr>
@@ -1744,7 +1875,14 @@ export function SettingsPage({
 
           {/* SUB-TAB 1B: ANTIGRAVITY CLI (agy) */}
           {aiSourceSubTab === 'agy_cli' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+            <div
+              id="settings-sec-agy-cli"
+              className={`scroll-mt-28 rounded-2xl border bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs transition-all duration-300 ${
+                highlightedSection === 'agy-cli'
+                  ? 'border-indigo-500 ring-2 ring-indigo-500/70'
+                  : 'border-slate-200 dark:border-zinc-800'
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
@@ -1818,7 +1956,7 @@ export function SettingsPage({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="md:col-span-2">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Đường dẫn tệp agy tùy chỉnh (để trống để tự dò trong PATH / ~/.gemini/bin)
+                    Đường dẫn tệp agy tùy chỉnh (để trống để tự tìm)
                   </label>
                   <input
                     type="text"
@@ -1833,7 +1971,7 @@ export function SettingsPage({
 
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                    Mức suy luận mặc định cho CLI (effort)
+                    Mức suy luận mặc định
                   </label>
                   <select
                     value={aiSources.agy_reasoning}
@@ -1846,9 +1984,9 @@ export function SettingsPage({
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs"
                   >
                     <option value="auto">Tự động (theo tác vụ)</option>
-                    <option value="low">Thấp (low)</option>
-                    <option value="medium">Trung bình (medium)</option>
-                    <option value="high">Cao (high)</option>
+                    <option value="low">Thấp</option>
+                    <option value="medium">Trung bình</option>
+                    <option value="high">Cao</option>
                   </select>
                 </div>
 
@@ -1873,7 +2011,7 @@ export function SettingsPage({
                   </div>
                   <div>
                     <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                      Số lần thử lại (retries)
+                      Số lần thử lại khi lỗi
                     </label>
                     <input
                       type="number"
@@ -1896,7 +2034,14 @@ export function SettingsPage({
 
           {/* SUB-TAB 1C: DỊCH QUA WEB */}
           {aiSourceSubTab === 'web_translate' && (
-            <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs">
+            <div
+              id="settings-sec-web-translate"
+              className={`scroll-mt-28 rounded-2xl border bg-white dark:bg-zinc-900 p-6 space-y-5 shadow-xs transition-all duration-300 ${
+                highlightedSection === 'web-translate'
+                  ? 'border-indigo-500 ring-2 ring-indigo-500/70'
+                  : 'border-slate-200 dark:border-zinc-800'
+              }`}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
                   <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
@@ -1976,7 +2121,14 @@ export function SettingsPage({
           )}
 
         {/* Task-based Model Routing Profiles Card */}
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-xs">
+        <div
+          id="settings-sec-task-routing"
+          className={`scroll-mt-28 rounded-2xl border bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-xs transition-all duration-300 ${
+            highlightedSection === 'task-routing'
+              ? 'border-indigo-500 ring-2 ring-indigo-500/70'
+              : 'border-slate-200 dark:border-zinc-800'
+          }`}
+        >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -2225,6 +2377,7 @@ export function SettingsPage({
                     <ModelCombobox
                       mode="single"
                       options={allModelChoices}
+                      displayNames={modelDisplayNames}
                       ariaLabel={`Model ưu tiên cho ${meta.key}`}
                       value={cfg.primary}
                       onChange={(nextPrimary) => {
@@ -2285,6 +2438,7 @@ export function SettingsPage({
                     <ModelCombobox
                       mode="multi"
                       options={allModelChoices}
+                      displayNames={modelDisplayNames}
                       excludeValues={[cfg.primary]}
                       ariaLabel={`Model dự phòng cho ${meta.key}`}
                       value={cfg.fallbacks.join(', ')}

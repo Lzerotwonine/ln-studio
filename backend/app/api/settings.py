@@ -205,11 +205,25 @@ def delete_api_key(key_id: int) -> None:
 
 # ---------- Models Config ----------
 
+def _load_model_display_names(conn: sqlite3.Connection) -> dict[str, str]:
+    raw = get_setting(conn, "model_display_names", {})
+    if not isinstance(raw, dict):
+        return {}
+    cleaned: dict[str, str] = {}
+    for k, v in raw.items():
+        mid = str(k or "").strip()
+        label = str(v or "").strip()
+        if mid and label:
+            cleaned[mid] = label
+    return cleaned
+
+
 @router.get("/models", response_model=ModelConfigResponse)
 def get_models_config() -> ModelConfigResponse:
     with db_session() as conn:
         raw_models = get_setting(conn, "model_priority", DEFAULT_MODELS)
         raw_limits = get_setting(conn, "model_limits", DEFAULT_MODEL_LIMITS)
+        display_names = _load_model_display_names(conn)
 
     models = sanitize_models(raw_models if isinstance(raw_models, list) else DEFAULT_MODELS)
     limits_dict: dict[str, ModelLimitItem] = {}
@@ -222,7 +236,11 @@ def get_models_config() -> ModelConfigResponse:
                 rpm=int(v.get("rpm", 10)),
                 rpd=int(v.get("rpd", 250)),
             )
-    return ModelConfigResponse(models=models, model_limits=limits_dict)
+    return ModelConfigResponse(
+        models=models,
+        model_limits=limits_dict,
+        display_names=display_names,
+    )
 
 
 @router.put("/models", response_model=ModelConfigResponse)
@@ -231,7 +249,7 @@ def update_models_config(payload: ModelConfigPayload) -> ModelConfigResponse:
     if not cleaned_models:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail="Cần ít nhất một model hợp lệ (chuỗi rỗng sẽ tự động bị loại bỏ).",
+            detail="Cần ít nhất một mã model hợp lệ.",
         )
 
     with db_session() as conn:
@@ -328,6 +346,21 @@ def discover_live_models(
         return (3, mid)
 
     discovered.sort(key=_sort_key)
+
+    # Persist discovered display names into app_settings so newly fetched models
+    # keep clean human-readable labels across reloads and across Settings / Sidebar.
+    if discovered:
+        with db_session() as conn:
+            stored_names = _load_model_display_names(conn)
+            changed = False
+            for dm in discovered:
+                label = (dm.display_name or "").strip()
+                if label and label.lower() != dm.id.lower() and stored_names.get(dm.id) != label:
+                    stored_names[dm.id] = label
+                    changed = True
+            if changed:
+                set_setting(conn, "model_display_names", stored_names)
+
     return ModelDiscoverResponse(key_used=key_name, models=discovered)
 
 
@@ -447,7 +480,10 @@ def _load_profiles_state(conn: sqlite3.Connection) -> tuple[str, list[dict[str, 
 
 
 def _profiles_to_response(
-    active_id: str, profiles: list[dict[str, Any]], available_models: list[str]
+    active_id: str,
+    profiles: list[dict[str, Any]],
+    available_models: list[str],
+    display_names: dict[str, str] | None = None,
 ) -> TaskModelProfilesResponse:
     return TaskModelProfilesResponse(
         active_profile_id=active_id,
@@ -470,6 +506,7 @@ def _profiles_to_response(
             for p in profiles
         ],
         available_models=available_models,
+        display_names=display_names or {},
     )
 
 
@@ -478,6 +515,7 @@ def get_task_models_config() -> TaskModelsResponse:
     with db_session() as conn:
         raw = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
         global_models = sanitize_models(get_setting(conn, "model_priority", DEFAULT_MODELS))
+        display_names = _load_model_display_names(conn)
 
     normalized = _normalize_task_map(raw if isinstance(raw, dict) else None)
     tasks: dict[str, TaskModelAssignment] = {}
@@ -495,6 +533,7 @@ def get_task_models_config() -> TaskModelsResponse:
     return TaskModelsResponse(
         tasks=tasks,
         available_models=sanitize_models(all_available),
+        display_names=display_names,
     )
 
 
@@ -537,7 +576,8 @@ def update_task_models_config(payload: TaskModelsUpdatePayload) -> TaskModelsRes
 def get_task_model_profiles() -> TaskModelProfilesResponse:
     with db_session() as conn:
         active_id, profiles, avail = _load_profiles_state(conn)
-    return _profiles_to_response(active_id, profiles, avail)
+        display_names = _load_model_display_names(conn)
+    return _profiles_to_response(active_id, profiles, avail, display_names)
 
 
 @router.post(

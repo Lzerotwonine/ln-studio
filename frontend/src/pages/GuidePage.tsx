@@ -238,7 +238,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
     if (filteredContextLayers.length > 0 || filteredLangStyles.length > 0) {
       list.push({
         id: 'guide-context',
-        label: 'Ngữ cảnh & Văn phong Nhật/Trung/Hàn',
+        label: 'Ngữ cảnh và văn phong theo ngôn ngữ',
       })
     }
     if (filteredTabs.length > 0) {
@@ -581,8 +581,9 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 <strong>Ghi công nguồn quy tắc:</strong> Chế độ “Chuẩn xuất bản”
                 tích hợp bộ quy tắc bản địa hóa Light Novel từ hệ thống{' '}
                 <strong>LN-VN-Translator của thangdam97</strong>. Với truyện
-                Tiếng Trung hoặc Tiếng Hàn, nên chọn chế độ “Tùy chọn linh hoạt”
-                để kết hợp Kho thuật ngữ và Xưng hô cùng văn phong đúng thể loại.
+                Tiếng Trung, Tiếng Hàn hoặc Tiếng Anh, nên chọn chế độ “Tùy chọn
+                linh hoạt” để kết hợp Kho thuật ngữ và Xưng hô cùng văn phong
+                đúng thể loại.
               </div>
             </section>
           )}
@@ -638,7 +639,7 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
               )}
 
               {filteredLangStyles.length > 0 && (
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                   {filteredLangStyles.map((item) => (
                     <div
                       key={item.lang}

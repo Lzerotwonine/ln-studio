@@ -188,6 +188,7 @@ class ModelConfigPayload(BaseModel):
 class ModelConfigResponse(BaseModel):
     models: list[str]
     model_limits: dict[str, ModelLimitItem]
+    display_names: dict[str, str] = Field(default_factory=dict)
 
 
 TaskModelKey = Literal[
@@ -215,6 +216,7 @@ class TaskModelAssignment(BaseModel):
 class TaskModelsResponse(BaseModel):
     tasks: dict[str, TaskModelAssignment]
     available_models: list[str] = Field(default_factory=list)
+    display_names: dict[str, str] = Field(default_factory=dict)
 
 
 class TaskModelsUpdatePayload(BaseModel):
@@ -233,6 +235,7 @@ class TaskModelProfilesResponse(BaseModel):
     active_profile_id: str
     profiles: list[TaskModelProfileItem]
     available_models: list[str] = Field(default_factory=list)
+    display_names: dict[str, str] = Field(default_factory=dict)
 
 
 class TaskModelProfileCreate(BaseModel):

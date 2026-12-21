@@ -98,6 +98,7 @@ export interface ModelLimitItem {
 export interface ModelConfig {
   models: string[]
   model_limits: Record<string, ModelLimitItem>
+  display_names?: Record<string, string>
 }
 
 export type QuotaSlotState =
@@ -191,9 +192,61 @@ export const RECOMMENDED_MODEL_IDS: string[] = RECOMMENDED_MODELS.map(
   (m) => m.id,
 )
 
-export function formatModelOptionLabel(modelId: string): string {
-  const found = RECOMMENDED_MODELS.find((m) => m.id === modelId)
-  return found ? `${found.label} · ${found.id}` : modelId
+function humanizeModelId(modelId: string): string {
+  const cleaned = (modelId || '').trim()
+  if (!cleaned) return ''
+  // Normalize common aliases like "gemini-flash-latest" -> "Gemini Flash"
+  const rawTokens = cleaned.split(/[-_]+/).filter(Boolean)
+  const tokens =
+    rawTokens.length > 1 && rawTokens[rawTokens.length - 1].toLowerCase() === 'latest'
+      ? rawTokens.slice(0, -1)
+      : rawTokens
+  const formatted: string[] = []
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i]
+    const lower = t.toLowerCase()
+    if (lower === 'lite' && formatted.length > 0 && formatted[formatted.length - 1] === 'Flash') {
+      formatted[formatted.length - 1] = 'Flash-Lite'
+      continue
+    }
+    if (lower === 'exp') {
+      formatted.push('Exp')
+      continue
+    }
+    if (/^\d+(?:\.\d+)*$/.test(t)) {
+      formatted.push(t)
+      continue
+    }
+    formatted.push(t.charAt(0).toUpperCase() + t.slice(1))
+  }
+  return formatted.join(' ') || cleaned
+}
+
+export function formatModelDisplayName(
+  modelId: string,
+  customDisplayNames?: Record<string, string> | null,
+): string {
+  const cleaned = (modelId || '').trim()
+  if (!cleaned) return ''
+  const custom = customDisplayNames?.[cleaned]?.trim()
+  if (custom && custom.toLowerCase() !== cleaned.toLowerCase()) {
+    return custom
+  }
+  const found = RECOMMENDED_MODELS.find((m) => m.id === cleaned)
+  if (found) return found.label
+  return humanizeModelId(cleaned)
+}
+
+export function formatModelOptionLabel(
+  modelId: string,
+  customDisplayNames?: Record<string, string> | null,
+): string {
+  const cleaned = (modelId || '').trim()
+  if (!cleaned) return ''
+  const display = formatModelDisplayName(cleaned, customDisplayNames)
+  return display && display.toLowerCase() !== cleaned.toLowerCase()
+    ? `${display} · ${cleaned}`
+    : cleaned
 }
 
 export interface HealthInfo {
@@ -984,6 +1037,7 @@ export interface TaskModelAssignment {
 export interface TaskModelsResponse {
   tasks: Record<TaskModelKey, TaskModelAssignment>
   available_models: string[]
+  display_names?: Record<string, string>
 }
 
 export interface TaskModelProfile {
@@ -998,6 +1052,7 @@ export interface TaskModelProfilesResponse {
   active_profile_id: string
   profiles: TaskModelProfile[]
   available_models: string[]
+  display_names?: Record<string, string>
 }
 
 export const TASK_MODEL_META: Array<{
@@ -1290,7 +1345,7 @@ export const TAB_HEADER_META: Record<
   },
   settings: {
     title: 'Cài đặt',
-    subtitle: 'Quản lý Nguồn AI, phân bổ Model theo tác vụ, điện thoại qua LAN, giao diện và Prompt mẫu.',
+    subtitle: 'Quản lý Model & API, phân bổ theo tác vụ, điện thoại qua LAN, giao diện và Prompt mẫu.',
   },
 }
 
