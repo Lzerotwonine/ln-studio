@@ -8,7 +8,10 @@ import json
 import logging
 import re
 import sqlite3
+import threading
+import time
 import unicodedata
+import uuid
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any, Callable, Iterable
@@ -22,6 +25,7 @@ from app.services.languages import (
     get_language_plugin,
     normalize_term_key,
 )
+from app.services.nlp_dict_service import get_effective_nlp_overrides
 
 logger = logging.getLogger(__name__)
 
@@ -235,7 +239,15 @@ def extract_volume_glossary(
         raw_texts = [str(r["raw_text"]) for r in chapter_rows]
 
     plugin = get_language_plugin(source_lang)
-    extracted = plugin.extract_terms(raw_texts, min_freq=max(1, min_freq))
+    custom_heads, custom_stopwords = get_effective_nlp_overrides(
+        source_lang, series_id=series_id, db_path=db_path
+    )
+    extracted = plugin.extract_terms(
+        raw_texts,
+        min_freq=max(1, min_freq),
+        custom_heads=custom_heads,
+        custom_stopwords=custom_stopwords,
+    )
 
     new_count = 0
     existing_count = 0
@@ -256,27 +268,35 @@ def extract_volume_glossary(
         for item in extracted:
             row = conn.execute(
                 """
-                SELECT id, reading, first_seen_vol
+                SELECT id, reading, first_seen_vol, source_note
                 FROM glossary_terms
                 WHERE series_id = ? AND normalized_key = ?
                 """,
                 (series_id, item.normalized_key),
             ).fetchone()
 
+            item_note = (getattr(item, "source_note", "") or "").strip()
             if row is not None:
                 term_id = int(row["id"])
                 existing_count += 1
-                # Fill reading if currently blank and update earliest seen volume
+                # Fill reading / source_note if currently blank and update earliest seen volume
                 new_first_vol = min(int(row["first_seen_vol"]), volume_number)
+                upd_cols: list[str] = []
+                upd_params: list[Any] = []
                 if not (row["reading"] or "").strip() and item.reading:
+                    upd_cols.append("reading = ?")
+                    upd_params.append(item.reading)
+                if not (row["source_note"] or "").strip() and item_note:
+                    upd_cols.append("source_note = ?")
+                    upd_params.append(item_note)
+                if new_first_vol != int(row["first_seen_vol"]):
+                    upd_cols.append("first_seen_vol = ?")
+                    upd_params.append(new_first_vol)
+                if upd_cols:
+                    upd_params.append(term_id)
                     conn.execute(
-                        "UPDATE glossary_terms SET reading = ?, first_seen_vol = ? WHERE id = ?",
-                        (item.reading, new_first_vol, term_id),
-                    )
-                elif new_first_vol != int(row["first_seen_vol"]):
-                    conn.execute(
-                        "UPDATE glossary_terms SET first_seen_vol = ? WHERE id = ?",
-                        (new_first_vol, term_id),
+                        f"UPDATE glossary_terms SET {', '.join(upd_cols)} WHERE id = ?",
+                        upd_params,
                     )
             else:
                 cur = conn.execute(
@@ -284,9 +304,9 @@ def extract_volume_glossary(
                     INSERT INTO glossary_terms (
                         series_id, source_term, normalized_key,
                         vi_term, reading, han_viet, english_meaning,
-                        term_type, status, first_seen_vol, total_freq
+                        term_type, status, first_seen_vol, total_freq, source_note
                     )
-                    VALUES (?, ?, ?, '', ?, '', '', ?, 'new', ?, ?)
+                    VALUES (?, ?, ?, '', ?, '', '', ?, 'new', ?, ?, ?)
                     """,
                     (
                         series_id,
@@ -296,6 +316,7 @@ def extract_volume_glossary(
                         _normalize_term_type(item.suggested_type),
                         volume_number,
                         item.freq,
+                        item_note,
                     ),
                 )
                 term_id = int(cur.lastrowid)
@@ -361,10 +382,24 @@ def _build_translation_prompt(
     en_han_viet_mode: bool = False,
 ) -> str:
     hv_examples = _LANG_HAN_VIET_EXAMPLES.get(source_lang, _LANG_HAN_VIET_EXAMPLES["ja"])
-    term_lines = [
-        f'{idx}. "{t["source_term"]}" (freq={t["freq"]})'
-        for idx, t in enumerate(terms, start=1)
-    ]
+    has_hanja_notes = False
+    term_lines: list[str] = []
+    for idx, t in enumerate(terms, start=1):
+        note = str(t.get("source_note") or "").strip()
+        if note:
+            has_hanja_notes = True
+            term_lines.append(
+                f'{idx}. "{t["source_term"]}" (freq={t["freq"]}) [{note}]'
+            )
+        else:
+            term_lines.append(f'{idx}. "{t["source_term"]}" (freq={t["freq"]})')
+    hanja_note_rule = (
+        "\n[LƯU Ý CHÚ THÍCH HÁN TỰ CỦA TÁC GIẢ: Với các thuật ngữ có ghi kèm "
+        "[Chú thích Hán tự gốc: ...], BẮT BUỘC ưu tiên giải nghĩa `vi_term` và đọc âm `han_viet` "
+        "theo đúng chữ Hán tác giả đã chú thích thay vì đoán theo âm đọc!]\n"
+        if has_hanja_notes
+        else ""
+    )
     retry_note = (
         f"\n[Vòng bổ sung #{round_num}: Đây là các từ còn thiếu ở vòng trước, hãy dịch ĐỦ 100% từng từ.]\n"
         if round_num > 1
@@ -383,6 +418,7 @@ def _build_translation_prompt(
             f"Ngôn ngữ gốc: EN (Tiếng Anh)\n"
             f"{hv_examples}\n"
             f"{hv_pref_note}"
+            f"{hanja_note_rule}"
             f"{retry_note}"
             f"Hãy dịch đủ {len(terms)} thuật ngữ sau sang mảng JSON gồm các object có đúng 4 khóa "
             f"`source_term`, `vi_term`, `han_viet`, `term_type`:\n\n"
@@ -394,6 +430,7 @@ def _build_translation_prompt(
         f"Bộ truyện: {series_title}\n"
         f"Ngôn ngữ gốc: {source_lang.upper()} — Hướng dẫn trường `reading`: {reading_guide}\n"
         f"{hv_examples}\n"
+        f"{hanja_note_rule}"
         f"{retry_note}"
         f"Hãy dịch đủ {len(terms)} thuật ngữ sau sang mảng JSON gồm các object có 6 khóa "
         f"`source_term`, `reading`, `english_meaning`, `han_viet`, `vi_term`, `term_type`:\n\n"
@@ -785,7 +822,7 @@ def translate_new_glossary_terms(
         if volume_id is not None:
             rows = conn.execute(
                 """
-                SELECT g.id, g.source_term, g.normalized_key, vgf.freq AS freq
+                SELECT g.id, g.source_term, g.normalized_key, g.source_note, vgf.freq AS freq
                 FROM glossary_terms g
                 INNER JOIN volume_glossary_freq vgf
                     ON vgf.term_id = g.id AND vgf.volume_id = ?
@@ -797,7 +834,7 @@ def translate_new_glossary_terms(
         else:
             rows = conn.execute(
                 """
-                SELECT id, source_term, normalized_key, total_freq AS freq
+                SELECT id, source_term, normalized_key, source_note, total_freq AS freq
                 FROM glossary_terms
                 WHERE series_id = ? AND status = 'new'
                 ORDER BY total_freq DESC, id ASC
@@ -978,7 +1015,118 @@ def _resolve_target_term_ids(
     return unique_ids
 
 
-def bulk_update_glossary_status_service(
+_GLOSSARY_UNDO_LOCK = threading.Lock()
+_GLOSSARY_UNDO_STORE: dict[str, dict[str, Any]] = {}
+_GLOSSARY_UNDO_TTL_SECONDS = 120.0
+_GLOSSARY_UNDO_MAX_ENTRIES = 30
+
+
+def _put_glossary_undo_snapshot(action: str, payload: dict[str, Any]) -> str:
+    token = uuid.uuid4().hex
+    now = time.time()
+    with _GLOSSARY_UNDO_LOCK:
+        # Prune expired entries
+        expired = [
+            k
+            for k, v in _GLOSSARY_UNDO_STORE.items()
+            if now - float(v.get("created_at", 0.0)) > _GLOSSARY_UNDO_TTL_SECONDS
+        ]
+        for k in expired:
+            _GLOSSARY_UNDO_STORE.pop(k, None)
+        if len(_GLOSSARY_UNDO_STORE) >= _GLOSSARY_UNDO_MAX_ENTRIES:
+            oldest_key = min(
+                _GLOSSARY_UNDO_STORE.keys(),
+                key=lambda k: float(_GLOSSARY_UNDO_STORE[k].get("created_at", 0.0)),
+            )
+            _GLOSSARY_UNDO_STORE.pop(oldest_key, None)
+        _GLOSSARY_UNDO_STORE[token] = {
+            "action": action,
+            "created_at": now,
+            **payload,
+        }
+    return token
+
+
+def undo_glossary_action_service(
+    undo_token: str,
+    *,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Restore a recent bulk status/type/delete glossary action by undo_token."""
+    now = time.time()
+    with _GLOSSARY_UNDO_LOCK:
+        entry = _GLOSSARY_UNDO_STORE.pop(undo_token, None)
+    if entry is None or now - float(entry.get("created_at", 0.0)) > _GLOSSARY_UNDO_TTL_SECONDS:
+        raise LookupError("Mã hoàn tác đã hết hạn hoặc đã được sử dụng.")
+
+    action = str(entry["action"])
+    restored = 0
+    with db_session(db_path) as conn:
+        if action == "bulk_status":
+            for tid, prev_status in entry.get("rows", []):
+                cur = conn.execute(
+                    "UPDATE glossary_terms SET status = ? WHERE id = ?",
+                    (prev_status, int(tid)),
+                )
+                restored += cur.rowcount
+        elif action == "bulk_type":
+            for tid, prev_type in entry.get("rows", []):
+                cur = conn.execute(
+                    "UPDATE glossary_terms SET term_type = ? WHERE id = ?",
+                    (prev_type, int(tid)),
+                )
+                restored += cur.rowcount
+        elif action == "bulk_delete":
+            for row_dict in entry.get("terms", []):
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO glossary_terms (
+                            id, series_id, source_term, normalized_key,
+                            vi_term, reading, han_viet, english_meaning,
+                            term_type, status, first_seen_vol, total_freq, source_note
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(row_dict["id"]),
+                            int(row_dict["series_id"]),
+                            str(row_dict["source_term"]),
+                            str(row_dict["normalized_key"]),
+                            str(row_dict.get("vi_term") or ""),
+                            str(row_dict.get("reading") or ""),
+                            str(row_dict.get("han_viet") or ""),
+                            str(row_dict.get("english_meaning") or ""),
+                            str(row_dict.get("term_type") or "Concept"),
+                            str(row_dict.get("status") or "new"),
+                            int(row_dict.get("first_seen_vol") or 1),
+                            int(row_dict.get("total_freq") or 1),
+                            str(row_dict.get("source_note") or ""),
+                        ),
+                    )
+                    restored += cur.rowcount
+                except sqlite3.IntegrityError:
+                    continue
+            for vgf in entry.get("volume_freqs", []):
+                try:
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO volume_glossary_freq (volume_id, term_id, freq)
+                        VALUES (?, ?, ?)
+                        """,
+                        (int(vgf["volume_id"]), int(vgf["term_id"]), int(vgf["freq"])),
+                    )
+                except sqlite3.IntegrityError:
+                    continue
+
+    return {
+        "restored": restored,
+        "action": action,
+        "message": f"Đã hoàn tác {restored} thuật ngữ.",
+    }
+
+
+def bulk_update_glossary_status_with_undo(
     status: str,
     *,
     series_id: int | None = None,
@@ -987,10 +1135,11 @@ def bulk_update_glossary_status_service(
     filter_criteria: dict[str, Any] | None = None,
     exclude_ids: Iterable[int] = (),
     db_path: Path | str | None = None,
-) -> int:
+) -> tuple[int, str | None]:
     if status not in VALID_GLOSSARY_STATUSES:
         raise ValueError(f"Trạng thái không hợp lệ: {status}")
     updated = 0
+    snapshot_rows: list[tuple[int, str]] = []
     with db_session(db_path) as conn:
         ids = _resolve_target_term_ids(
             conn,
@@ -1002,12 +1151,86 @@ def bulk_update_glossary_status_service(
         )
         for chunk in _chunked(ids, 500):
             ph = ",".join("?" for _ in chunk)
+            prev = conn.execute(
+                f"SELECT id, status FROM glossary_terms WHERE id IN ({ph})",
+                chunk,
+            ).fetchall()
+            snapshot_rows.extend((int(r["id"]), str(r["status"])) for r in prev)
             cur = conn.execute(
                 f"UPDATE glossary_terms SET status = ? WHERE id IN ({ph})",
                 [status, *chunk],
             )
             updated += cur.rowcount
+    undo_token = (
+        _put_glossary_undo_snapshot("bulk_status", {"rows": snapshot_rows})
+        if snapshot_rows and updated > 0
+        else None
+    )
+    return updated, undo_token
+
+
+def bulk_update_glossary_status_service(
+    status: str,
+    *,
+    series_id: int | None = None,
+    term_ids: Iterable[int] = (),
+    apply_to_filter: bool = False,
+    filter_criteria: dict[str, Any] | None = None,
+    exclude_ids: Iterable[int] = (),
+    db_path: Path | str | None = None,
+) -> int:
+    updated, _ = bulk_update_glossary_status_with_undo(
+        status,
+        series_id=series_id,
+        term_ids=term_ids,
+        apply_to_filter=apply_to_filter,
+        filter_criteria=filter_criteria,
+        exclude_ids=exclude_ids,
+        db_path=db_path,
+    )
     return updated
+
+
+def bulk_update_glossary_type_with_undo(
+    term_type: str,
+    *,
+    series_id: int | None = None,
+    term_ids: Iterable[int] = (),
+    apply_to_filter: bool = False,
+    filter_criteria: dict[str, Any] | None = None,
+    exclude_ids: Iterable[int] = (),
+    db_path: Path | str | None = None,
+) -> tuple[int, str | None]:
+    normalized_type = _normalize_term_type(term_type)
+    updated = 0
+    snapshot_rows: list[tuple[int, str]] = []
+    with db_session(db_path) as conn:
+        ids = _resolve_target_term_ids(
+            conn,
+            series_id=series_id,
+            term_ids=term_ids,
+            apply_to_filter=apply_to_filter,
+            filter_criteria=filter_criteria,
+            exclude_ids=exclude_ids,
+        )
+        for chunk in _chunked(ids, 500):
+            ph = ",".join("?" for _ in chunk)
+            prev = conn.execute(
+                f"SELECT id, term_type FROM glossary_terms WHERE id IN ({ph})",
+                chunk,
+            ).fetchall()
+            snapshot_rows.extend((int(r["id"]), str(r["term_type"])) for r in prev)
+            cur = conn.execute(
+                f"UPDATE glossary_terms SET term_type = ? WHERE id IN ({ph})",
+                [normalized_type, *chunk],
+            )
+            updated += cur.rowcount
+    undo_token = (
+        _put_glossary_undo_snapshot("bulk_type", {"rows": snapshot_rows})
+        if snapshot_rows and updated > 0
+        else None
+    )
+    return updated, undo_token
 
 
 def bulk_update_glossary_type_service(
@@ -1020,8 +1243,30 @@ def bulk_update_glossary_type_service(
     exclude_ids: Iterable[int] = (),
     db_path: Path | str | None = None,
 ) -> int:
-    normalized_type = _normalize_term_type(term_type)
-    updated = 0
+    updated, _ = bulk_update_glossary_type_with_undo(
+        term_type,
+        series_id=series_id,
+        term_ids=term_ids,
+        apply_to_filter=apply_to_filter,
+        filter_criteria=filter_criteria,
+        exclude_ids=exclude_ids,
+        db_path=db_path,
+    )
+    return updated
+
+
+def bulk_delete_glossary_terms_with_undo(
+    *,
+    series_id: int | None = None,
+    term_ids: Iterable[int] = (),
+    apply_to_filter: bool = False,
+    filter_criteria: dict[str, Any] | None = None,
+    exclude_ids: Iterable[int] = (),
+    db_path: Path | str | None = None,
+) -> tuple[int, str | None]:
+    deleted = 0
+    snapshot_terms: list[dict[str, Any]] = []
+    snapshot_freqs: list[dict[str, Any]] = []
     with db_session(db_path) as conn:
         ids = _resolve_target_term_ids(
             conn,
@@ -1033,12 +1278,30 @@ def bulk_update_glossary_type_service(
         )
         for chunk in _chunked(ids, 500):
             ph = ",".join("?" for _ in chunk)
+            prev_terms = conn.execute(
+                f"SELECT * FROM glossary_terms WHERE id IN ({ph})",
+                chunk,
+            ).fetchall()
+            snapshot_terms.extend(dict(r) for r in prev_terms)
+            prev_freqs = conn.execute(
+                f"SELECT volume_id, term_id, freq FROM volume_glossary_freq WHERE term_id IN ({ph})",
+                chunk,
+            ).fetchall()
+            snapshot_freqs.extend(dict(r) for r in prev_freqs)
             cur = conn.execute(
-                f"UPDATE glossary_terms SET term_type = ? WHERE id IN ({ph})",
-                [normalized_type, *chunk],
+                f"DELETE FROM glossary_terms WHERE id IN ({ph})",
+                chunk,
             )
-            updated += cur.rowcount
-    return updated
+            deleted += cur.rowcount
+    undo_token = (
+        _put_glossary_undo_snapshot(
+            "bulk_delete",
+            {"terms": snapshot_terms, "volume_freqs": snapshot_freqs},
+        )
+        if snapshot_terms and deleted > 0
+        else None
+    )
+    return deleted, undo_token
 
 
 def bulk_delete_glossary_terms_service(
@@ -1050,23 +1313,14 @@ def bulk_delete_glossary_terms_service(
     exclude_ids: Iterable[int] = (),
     db_path: Path | str | None = None,
 ) -> int:
-    deleted = 0
-    with db_session(db_path) as conn:
-        ids = _resolve_target_term_ids(
-            conn,
-            series_id=series_id,
-            term_ids=term_ids,
-            apply_to_filter=apply_to_filter,
-            filter_criteria=filter_criteria,
-            exclude_ids=exclude_ids,
-        )
-        for chunk in _chunked(ids, 500):
-            ph = ",".join("?" for _ in chunk)
-            cur = conn.execute(
-                f"DELETE FROM glossary_terms WHERE id IN ({ph})",
-                chunk,
-            )
-            deleted += cur.rowcount
+    deleted, _ = bulk_delete_glossary_terms_with_undo(
+        series_id=series_id,
+        term_ids=term_ids,
+        apply_to_filter=apply_to_filter,
+        filter_criteria=filter_criteria,
+        exclude_ids=exclude_ids,
+        db_path=db_path,
+    )
     return deleted
 
 
@@ -1113,7 +1367,7 @@ def translate_selected_glossary_terms(
             ph = ",".join("?" for _ in chunk)
             fetched = conn.execute(
                 f"""
-                SELECT id, source_term, normalized_key, total_freq AS freq
+                SELECT id, source_term, normalized_key, source_note, total_freq AS freq
                 FROM glossary_terms
                 WHERE series_id = ? AND id IN ({ph})
                 ORDER BY total_freq DESC, id ASC

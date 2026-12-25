@@ -1958,17 +1958,21 @@ def render_continuity_xml(
     for r in rel_rows:
         if not (r["pair_pronoun"] or "").strip():
             continue
-        ET.SubElement(
-            rels_el,
-            "PAIR",
-            {
-                "source": str(r["source_name"]),
-                "target": str(r["target_name"]),
-                "rtas": f"{float(r['rtas_score'] or 3.5):.1f}",
-                "pair": str(r["pair_pronoun"]),
-                "notes": str(r["notes"] or ""),
-            },
-        )
+        pair_attrs: dict[str, str] = {
+            "source": str(r["source_name"]),
+            "target": str(r["target_name"]),
+            "rtas": f"{float(r['rtas_score'] or 3.5):.1f}",
+            "pair": str(r["pair_pronoun"]),
+        }
+        r_keys = r.keys() if hasattr(r, "keys") else ()
+        narr = str(r["narrative_pronoun"] or "").strip() if "narrative_pronoun" in r_keys else ""
+        cond = str(r["condition_note"] or "").strip() if "condition_note" in r_keys else ""
+        if narr:
+            pair_attrs["narrative_pronoun"] = narr
+        if cond:
+            pair_attrs["condition"] = cond
+        pair_attrs["notes"] = str(r["notes"] or "")
+        ET.SubElement(rels_el, "PAIR", pair_attrs)
 
     # 5. GLOSSARY (strictly approved terms present in this volume)
     from app.services.glossary_service import build_glossary_term_xml_attrs
@@ -2169,6 +2173,8 @@ def build_relevant_context(
             "source_name": r["source_name"],
             "target_name": r["target_name"],
             "pair_pronoun": r["pair_pronoun"],
+            "narrative_pronoun": str(r.get("narrative_pronoun") or ""),
+            "condition_note": str(r.get("condition_note") or ""),
             "rtas_score": float(r["rtas_score"] or 3.5),
             "notes": r["notes"] or "",
             "is_locked": bool(r["is_locked"]),
@@ -2180,10 +2186,11 @@ def build_relevant_context(
     ]
 
     text_nospace_cf = strip_horizontal_spaces(text_no_furigana_cf) if source_lang == "ko" else None
-    matched_terms = [
+    raw_matched_terms = [
         {
             "id": int(g["id"]),
             "source_term": g["source_term"],
+            "normalized_key": g.get("normalized_key") or "",
             "vi_term": g["vi_term"],
             "reading": g["reading"] or "",
             "han_viet": g["han_viet"] or "",
@@ -2200,6 +2207,9 @@ def build_relevant_context(
             text_nospace_casefold=text_nospace_cf,
         )
     ]
+    matched_terms = _filter_maximal_span_glossary(
+        raw_matched_terms, text_no_furigana_cf, source_lang
+    )
 
     return {
         "volume_id": volume_id,
@@ -2208,6 +2218,128 @@ def build_relevant_context(
         "matched_glossary": matched_terms,
         "ignored_shared_parts": ignored_shared_parts,
     }
+
+
+def _find_term_spans_in_text(
+    source_term: str,
+    text_cf: str,
+    source_lang: str,
+    *,
+    nospace_text: str | None = None,
+    nospace_to_orig: list[int] | None = None,
+) -> list[tuple[int, int]]:
+    """Return all character spans [start, end) where source_term matches inside text_cf."""
+    term_nfkc = unicodedata.normalize("NFKC", source_term or "").strip()
+    if not term_nfkc or not text_cf:
+        return []
+    term_cf = term_nfkc.casefold()
+    spans: list[tuple[int, int]] = []
+
+    if source_lang == "en":
+        pat = re.compile(
+            r"(?<![A-Za-z0-9])" + re.escape(term_cf) + r"(?![A-Za-z0-9])"
+        )
+        for m in pat.finditer(text_cf):
+            if m.end() > m.start():
+                spans.append((m.start(), m.end()))
+        return spans
+
+    # Direct casefold occurrences
+    start = 0
+    tlen = len(term_cf)
+    while True:
+        pos = text_cf.find(term_cf, start)
+        if pos == -1:
+            break
+        spans.append((pos, pos + tlen))
+        start = pos + 1
+
+    # Korean space-collapsed occurrences mapped back to text_cf coordinates
+    if source_lang == "ko" and nospace_text is not None and nospace_to_orig is not None:
+        term_ns = strip_horizontal_spaces(term_cf)
+        if term_ns and len(term_ns) >= 2:
+            ns_len = len(term_ns)
+            pos = 0
+            existing = set(spans)
+            while True:
+                hit = nospace_text.find(term_ns, pos)
+                if hit == -1:
+                    break
+                orig_s = nospace_to_orig[hit]
+                orig_e = nospace_to_orig[hit + ns_len - 1] + 1
+                if (orig_s, orig_e) not in existing:
+                    spans.append((orig_s, orig_e))
+                    existing.add((orig_s, orig_e))
+                pos = hit + 1
+
+    return spans
+
+
+def _filter_maximal_span_glossary(
+    candidates: list[dict[str, Any]],
+    text_cf: str,
+    source_lang: str,
+) -> list[dict[str, Any]]:
+    """Maximal-Match Span Covering: drop a shorter term iff EVERY occurrence is strictly covered by longer kept terms."""
+    if len(candidates) <= 1 or not text_cf:
+        return [
+            {k: v for k, v in item.items() if k != "normalized_key"}
+            for item in candidates
+        ]
+
+    nospace_text: str | None = None
+    nospace_to_orig: list[int] | None = None
+    if source_lang == "ko":
+        ns_chars: list[str] = []
+        ns_map: list[int] = []
+        for idx, ch in enumerate(text_cf):
+            if ch in (" ", "\t", "\u3000"):
+                continue
+            ns_chars.append(ch)
+            ns_map.append(idx)
+        nospace_text = "".join(ns_chars)
+        nospace_to_orig = ns_map
+
+    # Sort longest effective term first so compound phrases claim spans before sub-components
+    ordered = sorted(
+        candidates,
+        key=lambda g: (
+            -len(unicodedata.normalize("NFKC", str(g["source_term"])).strip()),
+            -len(str(g["source_term"])),
+            int(g["id"]),
+        ),
+    )
+
+    covered = bytearray(len(text_cf))
+    kept: list[dict[str, Any]] = []
+
+    for item in ordered:
+        spans = _find_term_spans_in_text(
+            str(item["source_term"]),
+            text_cf,
+            source_lang,
+            nospace_text=nospace_text,
+            nospace_to_orig=nospace_to_orig,
+        )
+        if not spans:
+            # Conservative fallback: if matched via raw text variant not in text_cf, keep it
+            kept.append({k: v for k, v in item.items() if k != "normalized_key"})
+            continue
+
+        # Keep if at least one occurrence has any uncovered character
+        has_uncovered = any(
+            any(covered[pos] == 0 for pos in range(s, min(e, len(covered))))
+            for s, e in spans
+            if e > s
+        )
+        if has_uncovered:
+            kept.append({k: v for k, v in item.items() if k != "normalized_key"})
+            for s, e in spans:
+                clamped_e = min(e, len(covered))
+                if clamped_e > s:
+                    covered[s:clamped_e] = b"\x01" * (clamped_e - s)
+
+    return kept
 
 
 def get_continuity_status(

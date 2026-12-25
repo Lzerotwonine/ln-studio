@@ -180,54 +180,68 @@ export function TopHeader({
           </span>
         )}
 
-        {/* Tìm trong truyện (visible when not hidden on compact portrait phone) */}
-        {!hideUtilityButtonsOnCompact && (
-          <button
-            type="button"
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={onToggleGlobalSearch}
-            disabled={!hasActiveVolume && !globalSearchOpen}
-            aria-pressed={globalSearchOpen}
-            title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
-            className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
-              globalSearchOpen
-                ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-                : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
-            }`}
-          >
-            <Search className="w-4 h-4 shrink-0" />
+        {/* Tìm trong truyện — always accessible (compact icon on mobile, full pill on xl) */}
+        <button
+          type="button"
+          data-topheader-search-btn="1"
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={onToggleGlobalSearch}
+          disabled={!hasActiveVolume && !globalSearchOpen}
+          aria-pressed={globalSearchOpen}
+          aria-label="Tìm trong truyện"
+          title="Tìm và thay thế trong toàn bộ tập truyện (Ctrl+Shift+F)"
+          className={`!min-h-0 inline-flex items-center justify-center gap-1.5 ${
+            hideUtilityButtonsOnCompact ? 'w-8 h-8 rounded-full' : 'px-2.5 py-1.5 rounded-lg'
+          } text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 ${
+            globalSearchOpen
+              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+              : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+          }`}
+        >
+          <Search className="w-4 h-4 shrink-0" />
+          {!hideUtilityButtonsOnCompact && (
             <span className="hidden xl:inline">Tìm trong truyện</span>
-          </button>
-        )}
+          )}
+        </button>
 
-        {/* Nhật ký AI */}
-        {!hideUtilityButtonsOnCompact && (
-          <button
-            type="button"
-            onClick={onToggleAiLog}
-            aria-pressed={aiLogOpen}
-            title="Mở ngăn Nhật ký AI theo thời gian thực"
-            className={`relative !min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              aiLogOpen
-                ? 'bg-indigo-600 text-white shadow-xs font-semibold'
-                : runningJobs.length > 0
-                  ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25'
-                  : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
-            }`}
-          >
-            {runningJobs.length > 0 ? (
-              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-            ) : (
-              <Terminal className="w-4 h-4 shrink-0" />
-            )}
+        {/* Nhật ký AI — always accessible (compact icon on mobile, full pill on xl) */}
+        <button
+          type="button"
+          data-topheader-ailog-btn="1"
+          onClick={onToggleAiLog}
+          aria-pressed={aiLogOpen}
+          aria-label="Mở Nhật ký AI"
+          title="Mở ngăn Nhật ký AI theo thời gian thực"
+          className={`relative !min-h-0 inline-flex items-center justify-center gap-1.5 ${
+            hideUtilityButtonsOnCompact ? 'w-8 h-8 rounded-full' : 'px-2.5 py-1.5 rounded-lg'
+          } text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+            aiLogOpen
+              ? 'bg-indigo-600 text-white shadow-xs font-semibold'
+              : runningJobs.length > 0
+                ? 'bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-500/25'
+                : 'text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+          }`}
+        >
+          {runningJobs.length > 0 ? (
+            <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+          ) : (
+            <Terminal className="w-4 h-4 shrink-0" />
+          )}
+          {!hideUtilityButtonsOnCompact && (
             <span className="hidden xl:inline">Nhật ký AI</span>
-            {runningJobs.length > 0 && (
-              <span className="inline-flex items-center justify-center min-w-[16px] h-4 px-1 rounded-full bg-indigo-600 text-white text-[10px] font-bold leading-none">
-                {runningJobs.length}
-              </span>
-            )}
-          </button>
-        )}
+          )}
+          {runningJobs.length > 0 && (
+            <span
+              className={`${
+                hideUtilityButtonsOnCompact
+                  ? 'absolute -top-0.5 -right-0.5 min-w-[14px] h-3.5 text-[9px]'
+                  : 'min-w-[16px] h-4 text-[10px]'
+              } inline-flex items-center justify-center px-1 rounded-full bg-indigo-600 text-white font-bold leading-none`}
+            >
+              {runningJobs.length}
+            </span>
+          )}
+        </button>
 
         {/* Trung tâm Thông báo */}
         <NotificationPopover

@@ -87,6 +87,8 @@ def _row_to_relationship(
         target_name=str(row["target_name"]),
         target_canonical=str(row["target_canonical"]),
         pair_pronoun=str(row["pair_pronoun"] or ""),
+        narrative_pronoun=str(row["narrative_pronoun"] or "") if "narrative_pronoun" in keys else "",
+        condition_note=str(row["condition_note"] or "") if "condition_note" in keys else "",
         rtas_score=float(row["rtas_score"] or 3.5),
         notes=notes,
         evidence_quote=str(row["evidence_quote"] or ""),
@@ -678,10 +680,11 @@ def create_relationship(
                 """
                 INSERT INTO relationships (
                     series_id, source_char_id, target_char_id, valid_from_vol,
-                    pair_pronoun, rtas_score, notes, evidence_quote,
+                    pair_pronoun, narrative_pronoun, condition_note,
+                    rtas_score, notes, evidence_quote,
                     needs_review, is_locked, last_updated_vol
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     series_id,
@@ -689,6 +692,8 @@ def create_relationship(
                     payload.target_char_id,
                     payload.valid_from_vol,
                     payload.pair_pronoun.strip(),
+                    payload.narrative_pronoun.strip(),
+                    payload.condition_note.strip(),
                     payload.rtas_score,
                     payload.notes.strip(),
                     payload.evidence_quote.strip(),
@@ -735,6 +740,12 @@ def update_relationship(
     if payload.pair_pronoun is not None:
         updates.append("pair_pronoun = ?")
         params.append(payload.pair_pronoun.strip())
+    if payload.narrative_pronoun is not None:
+        updates.append("narrative_pronoun = ?")
+        params.append(payload.narrative_pronoun.strip())
+    if payload.condition_note is not None:
+        updates.append("condition_note = ?")
+        params.append(payload.condition_note.strip())
     if payload.rtas_score is not None:
         updates.append("rtas_score = ?")
         params.append(payload.rtas_score)
@@ -802,6 +813,16 @@ def approve_relationship(
             if req.pair_pronoun is not None
             else str(existing["pair_pronoun"] or "").strip()
         )
+        narr_val = (
+            req.narrative_pronoun.strip()
+            if req.narrative_pronoun is not None
+            else str(existing["narrative_pronoun"] or "").strip()
+        )
+        cond_val = (
+            req.condition_note.strip()
+            if req.condition_note is not None
+            else str(existing["condition_note"] or "").strip()
+        )
         notes_val = (
             req.notes.strip()
             if req.notes is not None
@@ -811,6 +832,8 @@ def approve_relationship(
             """
             UPDATE relationships
             SET pair_pronoun = ?,
+                narrative_pronoun = ?,
+                condition_note = ?,
                 notes = ?,
                 needs_review = 0,
                 is_locked = CASE WHEN ? = 1 THEN 1 ELSE is_locked END,
@@ -820,7 +843,7 @@ def approve_relationship(
                 proposed_vol = NULL
             WHERE id = ?
             """,
-            (pair_val, notes_val, 1 if req.is_locked else 0, rel_id),
+            (pair_val, narr_val, cond_val, notes_val, 1 if req.is_locked else 0, rel_id),
         )
         row = conn.execute(
             """
@@ -906,6 +929,16 @@ def resolve_relationship_proposal(
                 else float(existing["rtas_score"] or 3.5)
             )
         )
+        next_narr = (
+            payload.narrative_pronoun.strip()
+            if payload.narrative_pronoun is not None
+            else str(existing["narrative_pronoun"] or "").strip()
+        )
+        next_cond = (
+            payload.condition_note.strip()
+            if payload.condition_note is not None
+            else str(existing["condition_note"] or "").strip()
+        )
         next_notes = (
             payload.notes.strip()
             if payload.notes is not None
@@ -934,6 +967,8 @@ def resolve_relationship_proposal(
                     """
                     UPDATE relationships
                     SET pair_pronoun = ?,
+                        narrative_pronoun = ?,
+                        condition_note = ?,
                         rtas_score = ?,
                         notes = ?,
                         needs_review = 0,
@@ -943,6 +978,8 @@ def resolve_relationship_proposal(
                     """,
                     (
                         next_pair,
+                        next_narr,
+                        next_cond,
                         next_rtas,
                         next_notes,
                         1 if payload.is_locked else 0,
@@ -955,13 +992,16 @@ def resolve_relationship_proposal(
                     """
                     INSERT INTO relationships (
                         series_id, source_char_id, target_char_id, valid_from_vol,
-                        pair_pronoun, rtas_score, notes, evidence_quote,
+                        pair_pronoun, narrative_pronoun, condition_note,
+                        rtas_score, notes, evidence_quote,
                         needs_review, is_locked, last_updated_vol,
                         proposed_pair, proposed_rtas, proposed_reason, proposed_vol
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '', NULL, '', NULL)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, '', NULL, '', NULL)
                     ON CONFLICT(series_id, source_char_id, target_char_id, valid_from_vol) DO UPDATE SET
                         pair_pronoun = excluded.pair_pronoun,
+                        narrative_pronoun = excluded.narrative_pronoun,
+                        condition_note = excluded.condition_note,
                         rtas_score = excluded.rtas_score,
                         notes = excluded.notes,
                         needs_review = 0,
@@ -978,6 +1018,8 @@ def resolve_relationship_proposal(
                         tgt_id,
                         target_vol,
                         next_pair,
+                        next_narr,
+                        next_cond,
                         next_rtas,
                         next_notes,
                         str(existing["evidence_quote"] or ""),
@@ -999,6 +1041,8 @@ def resolve_relationship_proposal(
                 """
                 UPDATE relationships
                 SET pair_pronoun = ?,
+                    narrative_pronoun = ?,
+                    condition_note = ?,
                     rtas_score = ?,
                     notes = ?,
                     needs_review = 0,
@@ -1012,6 +1056,8 @@ def resolve_relationship_proposal(
                 """,
                 (
                     next_pair,
+                    next_narr,
+                    next_cond,
                     next_rtas,
                     next_notes,
                     1 if payload.is_locked else 0,

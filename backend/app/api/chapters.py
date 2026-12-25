@@ -13,7 +13,14 @@ from app.models.schemas import (
     ChapterSplitResponse,
     ChapterSummaryResponse,
     ChapterUpdateRequest,
+    DocxTranslationCommitRequest,
+    DocxTranslationCommitResponse,
+    DocxTranslationPreviewResponse,
     VolumeImportResponse,
+)
+from app.services.docx_import_service import (
+    commit_docx_translations,
+    preview_docx_translation_import,
 )
 from app.services.epub_service import (
     SplitMode,
@@ -171,6 +178,49 @@ def split_chapter(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return ChapterSplitResponse(**res)
+
+
+@router.post(
+    "/volumes/{volume_id}/import-translations/preview",
+    response_model=DocxTranslationPreviewResponse,
+)
+async def preview_volume_docx_translations(
+    volume_id: int,
+    file: UploadFile = File(...),
+) -> DocxTranslationPreviewResponse:
+    if not file.filename or not file.filename.lower().endswith(".docx"):
+        raise HTTPException(
+            status_code=400, detail="Chỉ hỗ trợ tệp bản dịch định dạng .docx."
+        )
+    file_bytes = await file.read()
+    if not file_bytes:
+        raise HTTPException(status_code=400, detail="Tệp .docx tải lên bị rỗng.")
+    try:
+        res = preview_docx_translation_import(volume_id, file.filename, file_bytes)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return DocxTranslationPreviewResponse(**res)
+
+
+@router.post(
+    "/volumes/{volume_id}/import-translations/commit",
+    response_model=DocxTranslationCommitResponse,
+)
+def commit_volume_docx_translations(
+    volume_id: int,
+    payload: DocxTranslationCommitRequest,
+) -> DocxTranslationCommitResponse:
+    try:
+        res = commit_docx_translations(
+            volume_id, [item.model_dump() for item in payload.items]
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return DocxTranslationCommitResponse(**res)
 
 
 @router.delete("/volumes/{volume_id}/chapters", status_code=status.HTTP_204_NO_CONTENT)

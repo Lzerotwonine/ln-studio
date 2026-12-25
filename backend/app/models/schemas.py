@@ -25,6 +25,9 @@ class HybridConfig(BaseModel):
     use_subarc: bool = False
     rolling_context_lines: int = Field(default=5, ge=0, le=50)
     en_han_viet_mode: bool = False
+    use_chapter_tone: bool = False
+    style_sample: str = ""
+    web_drift_reminder: bool = False
 
 
 # ---------- Series ----------
@@ -513,6 +516,7 @@ class GlossaryTermUpdate(BaseModel):
     reading: str | None = None
     han_viet: str | None = None
     english_meaning: str | None = None
+    source_note: str | None = None
     term_type: str | None = None
     status: GlossaryStatus | None = None
     sync_character: bool = False
@@ -527,6 +531,7 @@ class GlossaryTermResponse(BaseModel):
     reading: str
     han_viet: str
     english_meaning: str
+    source_note: str = ""
     term_type: str
     status: GlossaryStatus
     first_seen_vol: int
@@ -764,6 +769,8 @@ class RelationshipCreate(BaseModel):
     target_char_id: int
     valid_from_vol: int = Field(default=1, ge=1)
     pair_pronoun: str = ""
+    narrative_pronoun: str = ""
+    condition_note: str = ""
     rtas_score: float = Field(default=3.5, ge=1.0, le=5.0)
     notes: str = ""
     evidence_quote: str = ""
@@ -774,6 +781,8 @@ class RelationshipCreate(BaseModel):
 
 class RelationshipUpdate(BaseModel):
     pair_pronoun: str | None = None
+    narrative_pronoun: str | None = None
+    condition_note: str | None = None
     rtas_score: float | None = Field(default=None, ge=1.0, le=5.0)
     notes: str | None = None
     evidence_quote: str | None = None
@@ -792,6 +801,8 @@ class RelationshipResponse(BaseModel):
     target_name: str
     target_canonical: str
     pair_pronoun: str
+    narrative_pronoun: str = ""
+    condition_note: str = ""
     rtas_score: float
     notes: str
     evidence_quote: str
@@ -808,6 +819,8 @@ class RelationshipResponse(BaseModel):
 class RelationshipResolveProposalRequest(BaseModel):
     action: Literal["apply_from_vol", "update_all", "keep_old"]
     pair_pronoun: str | None = None
+    narrative_pronoun: str | None = None
+    condition_note: str | None = None
     rtas_score: float | None = Field(default=None, ge=1.0, le=5.0)
     notes: str | None = None
     is_locked: bool = True
@@ -815,6 +828,8 @@ class RelationshipResolveProposalRequest(BaseModel):
 
 class RelationshipApproveRequest(BaseModel):
     pair_pronoun: str | None = None
+    narrative_pronoun: str | None = None
+    condition_note: str | None = None
     notes: str | None = None
     is_locked: bool = False
 
@@ -932,6 +947,8 @@ class WebPromptRequest(BaseModel):
     system_prompt_override: str | None = None
     pre_mask: bool = False
     mature_mode: bool = False
+    split_part: Literal["A", "B"] | None = None
+    include_drift_reminder: bool = False
 
 
 class WebPromptResponse(BaseModel):
@@ -947,6 +964,8 @@ class WebPromptResponse(BaseModel):
     pre_masked_count: int = 0
     source_chars: int = 0
     estimated_tokens: int = 0
+    split_part: str = ""
+    total_paragraphs: int = 0
 
 
 class WebImportTranslationRequest(BaseModel):
@@ -1162,6 +1181,119 @@ class FindReplaceResponse(BaseModel):
     total_matches: int
     chapters_affected: int
     affected_chapters: list[FindReplaceAffectedItem]
+    history_id: int | None = None
+
+
+class ReplaceHistoryItem(BaseModel):
+    id: int
+    volume_id: int
+    scope: SearchScope
+    find_text: str
+    replace_text: str
+    chapters_affected: int
+    total_matches: int
+    created_at: str
+
+
+class ReplaceHistoryListResponse(BaseModel):
+    volume_id: int
+    items: list[ReplaceHistoryItem] = Field(default_factory=list)
+
+
+class ReplaceUndoResponse(BaseModel):
+    history_id: int
+    volume_id: int
+    restored_chapters: int
+
+
+class GlossaryUndoResponse(BaseModel):
+    action: str
+    restored: int
+
+
+class NlpDictVersionItem(BaseModel):
+    id: int
+    custom_heads: list[str] = Field(default_factory=list)
+    custom_stopwords: list[str] = Field(default_factory=list)
+    note: str = ""
+    created_at: str = ""
+
+
+class NlpDictStateResponse(BaseModel):
+    lang: str
+    scope_key: str
+    series_id: int | None = None
+    custom_heads: list[str] = Field(default_factory=list)
+    custom_stopwords: list[str] = Field(default_factory=list)
+    current_version_id: int | None = None
+    versions: list[NlpDictVersionItem] = Field(default_factory=list)
+
+
+class NlpDictSaveRequest(BaseModel):
+    lang: SourceLang
+    series_id: int | None = None
+    custom_heads: list[str] = Field(default_factory=list)
+    custom_stopwords: list[str] = Field(default_factory=list)
+    note: str = ""
+
+
+class NlpDictRollbackRequest(BaseModel):
+    lang: SourceLang
+    series_id: int | None = None
+    version_id: int | None = None
+    to_default: bool = False
+
+
+class DocxTranslationSectionItem(BaseModel):
+    section_index: int
+    title: str
+    char_count: int
+    preview: str
+    content: str
+
+
+class DocxTranslationRawChapterItem(BaseModel):
+    chapter_id: int
+    chapter_index: int
+    title: str
+    raw_text_chars: int
+    is_image_only: bool = False
+    has_existing_translation: bool = False
+
+
+class DocxTranslationPairSuggestion(BaseModel):
+    chapter_id: int
+    chapter_index: int
+    section_index: int | None = None
+    split_part: str = ""
+    translated_text: str = ""
+    translated_chars: int = 0
+    note: str = ""
+
+
+class DocxTranslationPreviewResponse(BaseModel):
+    volume_id: int
+    filename: str
+    sections: list[DocxTranslationSectionItem] = Field(default_factory=list)
+    raw_chapters: list[DocxTranslationRawChapterItem] = Field(default_factory=list)
+    suggested_pairs: list[DocxTranslationPairSuggestion] = Field(default_factory=list)
+    skipped_image_chapters: int = 0
+    used_proportional_split: bool = False
+
+
+class DocxTranslationCommitItem(BaseModel):
+    chapter_id: int
+    translated_text: str
+
+
+class DocxTranslationCommitRequest(BaseModel):
+    items: list[DocxTranslationCommitItem] = Field(default_factory=list)
+
+
+class DocxTranslationCommitResponse(BaseModel):
+    volume_id: int
+    updated_chapters: int
+    skipped_empty: int
 
 
 class RetranslateSelectionRequest(BaseModel):
@@ -1246,6 +1378,7 @@ BackgroundJobType = Literal[
     "continuity_map",
     "continuity_reduce",
     "translate_volume",
+    "prompt_suggest",
 ]
 
 BackgroundJobStatus = Literal["running", "completed", "failed", "stopped"]
@@ -1354,6 +1487,7 @@ class PromptSuggestResponse(BaseModel):
     task_prompt: str
     style_prompt: str
     used_slot: str = ""
+    sample_chapters_used: list[dict] = Field(default_factory=list)
 
 
 class LanSettingsResponse(BaseModel):

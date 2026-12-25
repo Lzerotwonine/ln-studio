@@ -17,8 +17,10 @@ import {
   Loader2,
   MoreHorizontal,
   Plus,
+  RotateCcw,
   ScanSearch,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
@@ -36,10 +38,12 @@ import {
 import { ActionMenu } from '../components/ActionMenu'
 import { GlossaryImportModal } from '../components/GlossaryImportModal'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
+import { NlpDictModal } from '../components/NlpDictModal'
 import {
   TableLoadingBar,
   TableSkeletonRows,
 } from '../components/TableLoadingBar'
+import { useScrollHideHeader } from '../lib/useScrollHideHeader'
 import { useViewportLayout } from '../lib/useViewportLayout'
 import {
   bulkDeleteGlossaryTerms,
@@ -55,6 +59,7 @@ import {
   isRequestCanceled,
   translateNewGlossaryTerms,
   translateSelectedGlossaryTerms,
+  undoGlossaryAction,
   updateGlossaryTerm,
 } from '../lib/api'
 import {
@@ -109,7 +114,7 @@ type PageSizeOption = 100 | 500 | 1000 | 0
 
 const ROW_HEIGHT = 46
 const VIRTUAL_OVERSCAN = 14
-const VIRTUAL_THRESHOLD = 200
+const VIRTUAL_THRESHOLD = 500
 
 export function GlossaryTab({
   selectedSeries,
@@ -124,6 +129,7 @@ export function GlossaryTab({
   modelOverride = '',
   thinkingLevelOverride = null,
   onSaveStateChange,
+  onNotifySystem,
 }: GlossaryTabProps) {
   // Scope & Filters
   const [scope, setScope] = useState<ScopeMode>(
@@ -280,6 +286,27 @@ export function GlossaryTab({
   const tableContainerRef = useRef<HTMLDivElement | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(520)
+  // Dynamic row-height tracking for virtualized 1000 / Tất cả modes so wrapped cells never clip or jitter
+  const measuredHeightsRef = useRef<Map<number, number>>(new Map())
+  const [heightEpoch, setHeightEpoch] = useState(0)
+  const { hidden: mobileHeaderHidden } = useScrollHideHeader({
+    enabled: isCardMode,
+  })
+  // Excel-like anchor when bulk status/delete filters out selected rows
+  const pendingBulkAnchorRef = useRef<{
+    firstSelectedIdx: number
+    anchorTermId: number | null
+  } | null>(null)
+
+  // Floating 5s Undo pill (fixed bottom-right, zero layout shift!)
+  const [undoBanner, setUndoBanner] = useState<{
+    token: string
+    message: string
+  } | null>(null)
+  const [undoBusy, setUndoBusy] = useState(false)
+  const undoTimerRef = useRef<number | null>(null)
+
+  const [nlpDictOpen, setNlpDictOpen] = useState(false)
 
   // Operations & Modals (job status derived from centralized BackgroundJobManager)
   const [extracting, setExtracting] = useState(false)
@@ -325,16 +352,42 @@ export function GlossaryTab({
     first_seen_vol: 0,
   })
 
-  // Feedback
+  // Feedback (non-blocking: errors show compact alert; status messages go to Notification Center)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
 
-  const notify = (msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 5000)
-  }
+  const showUndoPill = useCallback((token: string | null | undefined, message: string) => {
+    if (undoTimerRef.current !== null) {
+      window.clearTimeout(undoTimerRef.current)
+      undoTimerRef.current = null
+    }
+    if (!token) return
+    setUndoBanner({ token, message })
+    undoTimerRef.current = window.setTimeout(() => {
+      setUndoBanner((curr) => (curr?.token === token ? null : curr))
+      undoTimerRef.current = null
+    }, 5500)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      if (undoTimerRef.current !== null) {
+        window.clearTimeout(undoTimerRef.current)
+      }
+    }
+  }, [])
+
+  const notify = useCallback(
+    (msg: string, level: 'info' | 'success' | 'warning' = 'success') => {
+      if (onNotifySystem) {
+        onNotifySystem({
+          level,
+          title: 'Kho thuật ngữ',
+          message: msg,
+        })
+      }
+    },
+    [onNotifySystem],
+  )
 
   const clearSelection = useCallback(() => {
     setSelectedIds(new Set())
@@ -696,9 +749,34 @@ export function GlossaryTab({
 
     const mode = scrollBehaviorOnLoadRef.current
     const outerTarget = pendingOuterScrollRestoreRef.current
+    const bulkAnchor = pendingBulkAnchorRef.current
 
     const apply = () => {
-      if (mode === 'reset-top') {
+      if (bulkAnchor) {
+        let targetIdx = -1
+        if (bulkAnchor.anchorTermId !== null) {
+          targetIdx = terms.findIndex((t) => t.id === bulkAnchor.anchorTermId)
+        }
+        if (targetIdx < 0 && terms.length > 0) {
+          targetIdx = Math.min(bulkAnchor.firstSelectedIdx, terms.length - 1)
+        }
+        if (targetIdx >= 0) {
+          const rowEl = el.querySelector<HTMLElement>(
+            `tr[data-term-idx="${targetIdx}"]`,
+          )
+          const approxY = rowEl
+            ? rowEl.offsetTop
+            : targetIdx * ROW_HEIGHT
+          const centered = Math.max(0, approxY - el.clientHeight * 0.45)
+          const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+          const clamped = Math.min(centered, maxScroll)
+          el.scrollTop = clamped
+          savedTableScrollRef.current = clamped
+          if (terms.length > VIRTUAL_THRESHOLD) {
+            setScrollTop(clamped)
+          }
+        }
+      } else if (mode === 'reset-top') {
         el.scrollTop = 0
         savedTableScrollRef.current = 0
         setScrollTop(0)
@@ -728,6 +806,9 @@ export function GlossaryTab({
     apply()
     const rafId = window.requestAnimationFrame(() => {
       apply()
+      if (bulkAnchor) {
+        pendingBulkAnchorRef.current = null
+      }
       if (mode === 'reset-top') {
         scrollBehaviorOnLoadRef.current = 'preserve'
       }
@@ -1167,8 +1248,59 @@ export function GlossaryTab({
     }
   }
 
+  const captureBulkScrollAnchor = () => {
+    if (terms.length === 0) return
+    let firstIdx = -1
+    let lastIdx = -1
+    for (let i = 0; i < terms.length; i++) {
+      if (isRowSelected(terms[i].id)) {
+        if (firstIdx === -1) firstIdx = i
+        lastIdx = i
+      }
+    }
+    if (firstIdx === -1) return
+    let anchorTermId: number | null = null
+    for (let i = lastIdx + 1; i < terms.length; i++) {
+      if (!isRowSelected(terms[i].id)) {
+        anchorTermId = terms[i].id
+        break
+      }
+    }
+    if (anchorTermId === null) {
+      for (let i = firstIdx - 1; i >= 0; i--) {
+        if (!isRowSelected(terms[i].id)) {
+          anchorTermId = terms[i].id
+          break
+        }
+      }
+    }
+    pendingBulkAnchorRef.current = { firstSelectedIdx: firstIdx, anchorTermId }
+  }
+
+  const handleUndoBulkAction = async () => {
+    if (!undoBanner || undoBusy) return
+    const tok = undoBanner.token
+    setUndoBusy(true)
+    setErrorMsg(null)
+    try {
+      const res = await undoGlossaryAction(tok)
+      setUndoBanner(null)
+      notify(`Đã hoàn tác ${res.restored.toLocaleString('vi-VN')} thuật ngữ.`)
+      await loadGlossary({ forceFresh: true })
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+      setUndoBanner(null)
+    } finally {
+      setUndoBusy(false)
+    }
+  }
+
   const handleBulkStatus = async (nextStatus: GlossaryStatus) => {
     if (effectiveSelectedCount === 0) return
+    const willFilterOut = statusFilter !== 'all' && statusFilter !== nextStatus
+    if (willFilterOut) {
+      captureBulkScrollAnchor()
+    }
     setBulkBusy(true)
     setErrorMsg(null)
     try {
@@ -1176,12 +1308,13 @@ export function GlossaryTab({
         buildBulkSelectionPayload(),
         nextStatus,
       )
-      notify(
-        `Đã chuyển ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang "${GLOSSARY_STATUS_META[nextStatus].label}".`,
-      )
+      const msg = `Đã chuyển ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang “${GLOSSARY_STATUS_META[nextStatus].label}”.`
+      notify(msg)
+      showUndoPill(res.undo_token, msg)
       clearSelection()
       await loadGlossary({ forceFresh: true })
     } catch (err) {
+      pendingBulkAnchorRef.current = null
       setErrorMsg(extractErrorMessage(err))
     } finally {
       setBulkBusy(false)
@@ -1190,6 +1323,9 @@ export function GlossaryTab({
 
   const handleBulkType = async (nextType: string) => {
     if (!nextType || effectiveSelectedCount === 0) return
+    if (typeFilter !== 'all' && typeFilter !== nextType) {
+      captureBulkScrollAnchor()
+    }
     setBulkBusy(true)
     setErrorMsg(null)
     try {
@@ -1197,12 +1333,13 @@ export function GlossaryTab({
         buildBulkSelectionPayload(),
         nextType,
       )
-      notify(
-        `Đã đổi loại ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang "${nextType}".`,
-      )
+      const msg = `Đã đổi loại ${res.updated.toLocaleString('vi-VN')} thuật ngữ sang “${nextType}”.`
+      notify(msg)
+      showUndoPill(res.undo_token, msg)
       clearSelection()
       await loadGlossary({ forceFresh: true })
     } catch (err) {
+      pendingBulkAnchorRef.current = null
       setErrorMsg(extractErrorMessage(err))
     } finally {
       setBulkBusy(false)
@@ -1214,17 +1351,21 @@ export function GlossaryTab({
     const scopeHint = selectAllMatching
       ? `TẤT CẢ ${effectiveSelectedCount.toLocaleString('vi-VN')} thuật ngữ khớp bộ lọc hiện tại`
       : `${effectiveSelectedCount.toLocaleString('vi-VN')} thuật ngữ đã chọn`
-    if (!window.confirm(`Xóa vĩnh viễn ${scopeHint}?`)) {
+    if (!window.confirm(`Xóa ${scopeHint}? (Có thể hoàn tác trong 5 giây)`)) {
       return
     }
+    captureBulkScrollAnchor()
     setBulkBusy(true)
     setErrorMsg(null)
     try {
       const res = await bulkDeleteGlossaryTerms(buildBulkSelectionPayload())
-      notify(`Đã xóa ${res.deleted.toLocaleString('vi-VN')} thuật ngữ.`)
+      const msg = `Đã xóa ${res.deleted.toLocaleString('vi-VN')} thuật ngữ.`
+      notify(msg)
+      showUndoPill(res.undo_token, msg)
       clearSelection()
       await loadGlossary({ forceFresh: true })
     } catch (err) {
+      pendingBulkAnchorRef.current = null
       setErrorMsg(extractErrorMessage(err))
     } finally {
       setBulkBusy(false)
@@ -1336,20 +1477,61 @@ export function GlossaryTab({
         : terms.length
 
   const isVirtualized = terms.length > VIRTUAL_THRESHOLD
-  const startIdx = isVirtualized
-    ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - VIRTUAL_OVERSCAN)
-    : 0
-  const endIdx = isVirtualized
-    ? Math.min(
-        terms.length,
-        Math.ceil((scrollTop + viewportHeight) / ROW_HEIGHT) + VIRTUAL_OVERSCAN,
-      )
-    : terms.length
+  // Dynamic prefix-sum row positions for virtualized lists (> 500 items) so multi-line wrapped rows never clip
+  const virtualWindow = useMemo(() => {
+    if (!isVirtualized) {
+      return {
+        startIdx: 0,
+        endIdx: terms.length,
+        topSpacerHeight: 0,
+        bottomSpacerHeight: 0,
+      }
+    }
+    const n = terms.length
+    const heights = measuredHeightsRef.current
+    const offsets = new Float64Array(n + 1)
+    for (let i = 0; i < n; i++) {
+      offsets[i + 1] = offsets[i] + (heights.get(terms[i].id) ?? ROW_HEIGHT)
+    }
+    const totalH = offsets[n]
+    // Binary search first row overlapping scrollTop
+    let lo = 0
+    let hi = n - 1
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1
+      if (offsets[mid + 1] <= scrollTop) lo = mid + 1
+      else hi = mid
+    }
+    const startIdx = Math.max(0, lo - VIRTUAL_OVERSCAN)
+    const targetBottom = scrollTop + viewportHeight
+    let end = lo
+    while (end < n && offsets[end] < targetBottom) end++
+    const endIdx = Math.min(n, end + VIRTUAL_OVERSCAN)
+    return {
+      startIdx,
+      endIdx,
+      topSpacerHeight: offsets[startIdx],
+      bottomSpacerHeight: Math.max(0, totalH - offsets[endIdx]),
+    }
+  }, [isVirtualized, terms, scrollTop, viewportHeight, heightEpoch])
+
+  const { startIdx, endIdx, topSpacerHeight, bottomSpacerHeight } = virtualWindow
   const visibleSlice = terms.slice(startIdx, endIdx)
-  const topSpacerHeight = isVirtualized ? startIdx * ROW_HEIGHT : 0
-  const bottomSpacerHeight = isVirtualized
-    ? Math.max(0, (terms.length - endIdx) * ROW_HEIGHT)
-    : 0
+
+  const measureVirtualRowRef = useCallback(
+    (termId: number) => (node: HTMLTableRowElement | null) => {
+      if (!node || !isVirtualized) return
+      const h = Math.round(node.getBoundingClientRect().height)
+      if (h >= 30) {
+        const prev = measuredHeightsRef.current.get(termId)
+        if (prev === undefined || Math.abs(prev - h) > 2) {
+          measuredHeightsRef.current.set(termId, h)
+          setHeightEpoch((e) => e + 1)
+        }
+      }
+    },
+    [isVirtualized],
+  )
 
   return (
     <div
@@ -1359,27 +1541,6 @@ export function GlossaryTab({
           : 'h-full min-h-0 flex flex-col overflow-hidden p-4 gap-3'
       }
     >
-      {hasReturnToProofread && onReturnToProofread && (
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-indigo-200 dark:border-indigo-500/35 bg-indigo-50/80 dark:bg-indigo-500/10 text-xs">
-          <span className="text-indigo-800 dark:text-indigo-200 font-medium">
-            Đang tra nhanh thuật ngữ từ Hiệu đính
-            {initialSearchTerm ? (
-              <>
-                : <strong className="font-bold">“{initialSearchTerm}”</strong>
-              </>
-            ) : null}
-          </span>
-          <button
-            type="button"
-            onClick={onReturnToProofread}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Quay lại Hiệu đính
-          </button>
-        </div>
-      )}
-
       {/* Live Background Job Progress Banner (persists across tab switches!) */}
       {activeGlossaryJob && (
         <div className="rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/70 dark:bg-indigo-500/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -1413,9 +1574,9 @@ export function GlossaryTab({
         </div>
       )}
 
-      {/* Banners */}
+      {/* Error Banner */}
       {errorMsg && (
-        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-sm">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">
           <span>{errorMsg}</span>
           <button
             type="button"
@@ -1427,19 +1588,35 @@ export function GlossaryTab({
         </div>
       )}
 
-      {toastMsg && (
-        <div className="px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
-          {toastMsg}
-        </div>
-      )}
-
-      {/* Filter & Actions Toolbar (Unified 1-row Scope + Status + 4 compact actions) */}
+      {/* Filter & Actions Toolbar (Unified 1-row Scope + Status + 4 compact actions; auto-collapses secondary row on mobile scroll-down) */}
       <div className="shrink-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2.5 shadow-xs">
         <div
           data-glossary-unified-row="1"
           className="@container flex flex-nowrap items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden"
         >
           <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+            {/* Compact Return-to-Proofread Chip (replaces full-width banner to save vertical space) */}
+            {hasReturnToProofread && onReturnToProofread && (
+              <button
+                type="button"
+                data-glossary-return-chip="1"
+                onClick={onReturnToProofread}
+                title={
+                  initialSearchTerm
+                    ? `Đang tra nhanh “${initialSearchTerm}” — Bấm để quay lại Hiệu đính`
+                    : 'Quay lại Hiệu đính'
+                }
+                className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+                <span>Hiệu đính</span>
+                {initialSearchTerm && (
+                  <span className="max-w-[110px] truncate opacity-90 font-normal">
+                    · “{initialSearchTerm}”
+                  </span>
+                )}
+              </button>
+            )}
             {/* Scope switch */}
             <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium shrink-0">
               <button
@@ -1577,6 +1754,11 @@ export function GlossaryTab({
                   onClick: () => void handleFixHanViet(),
                 },
                 {
+                  label: 'Từ điển tách từ (NLP)',
+                  icon: <SlidersHorizontal className="w-3.5 h-3.5 text-violet-500" />,
+                  onClick: () => setNlpDictOpen(true),
+                },
+                {
                   label: 'Nhập tệp truyện',
                   icon: <Upload className="w-3.5 h-3.5 text-indigo-500" />,
                   disabled: !selectedVolume,
@@ -1613,8 +1795,14 @@ export function GlossaryTab({
           </div>
         </div>
 
-        {/* Search + Advanced Filters Row */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Search + Advanced Filters Row (auto-collapses on mobile scroll-down) */}
+        <div
+          className={`flex flex-wrap items-center gap-2 transition-all duration-200 ${
+            isCardMode && mobileHeaderHidden
+              ? 'max-h-0 opacity-0 overflow-hidden pointer-events-none !mt-0'
+              : 'max-h-[300px] opacity-100'
+          }`}
+        >
           <div className="relative flex-1 min-w-[220px]">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
             <input
@@ -1991,7 +2179,29 @@ export function GlossaryTab({
               : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
           }
         >
-          <table className="w-full text-left border-collapse text-xs">
+          <table className="w-full table-fixed text-left border-collapse text-xs">
+            <colgroup>
+              <col className="w-9" />
+              <col className="w-11" />
+              <col className={isEnglishSeries ? 'w-[24%]' : 'w-[18%]'} />
+              <col className="w-16" />
+              <col className="w-14" />
+              <col className={isEnglishSeries ? 'w-[28%]' : 'w-[21%]'} />
+              {showReadingCol && <col className="hidden xl:table-column w-[13%]" />}
+              {showHanVietCol && (
+                <col
+                  className={
+                    isEnglishSeries
+                      ? 'w-[16%]'
+                      : 'hidden lg:table-column w-[13%]'
+                  }
+                />
+              )}
+              {showEnglishCol && <col className="hidden xl:table-column w-[13%]" />}
+              <col className="w-24" />
+              <col className="w-28" />
+              <col className="w-9" />
+            </colgroup>
             <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800 select-none">
               <tr>
                 <th className="w-8 px-2 py-2.5 text-center">
@@ -2116,11 +2326,11 @@ export function GlossaryTab({
                     return (
                       <tr
                         key={term.id}
-                        style={
-                          isVirtualized ? { height: `${ROW_HEIGHT}px` } : undefined
-                        }
+                        ref={isVirtualized ? measureVirtualRowRef(term.id) : undefined}
+                        data-term-idx={rowIdx}
+                        data-term-id={term.id}
                         onClick={(e) => handleRowClick(e, rowIdx, term.id)}
-                        className={`group transition-colors select-none ${
+                        className={`group transition-colors select-none align-top ${
                           checked
                             ? 'bg-indigo-50/80 dark:bg-indigo-500/15'
                             : 'hover:bg-slate-50/80 dark:hover:bg-zinc-800/40'
@@ -2144,13 +2354,23 @@ export function GlossaryTab({
                         </td>
 
                         <td className="group/src px-3 py-1.5 font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                          <div className="flex items-center justify-between gap-1.5 min-w-0">
-                            <span
-                              className="select-text cursor-text break-words"
-                              title="Bôi đen để sao chép từ gốc"
-                            >
-                              {term.source_term}
-                            </span>
+                          <div className="flex items-start justify-between gap-1.5 min-w-0">
+                            <div className="min-w-0 flex-1">
+                              <span
+                                className="select-text cursor-text whitespace-normal break-words"
+                                title="Bôi đen để sao chép từ gốc"
+                              >
+                                {term.source_term}
+                              </span>
+                              {term.source_note && (
+                                <div
+                                  className="text-[10px] font-normal text-amber-700 dark:text-amber-300/90 mt-0.5 break-words"
+                                  title="Chú thích Hán tự gốc của tác giả — AI ưu tiên dịch theo chữ Hán này"
+                                >
+                                  {term.source_note}
+                                </div>
+                              )}
+                            </div>
                             <button
                               type="button"
                               onClick={(e) => void handleCopySourceTerm(e, term)}
@@ -2322,6 +2542,49 @@ export function GlossaryTab({
             </tbody>
           </table>
         </div>
+        )}
+
+        {/* Mobile Pinned Bulk Action Bar above MobileBottomNav when rows are selected */}
+        {isCardMode && effectiveSelectedCount > 0 && (
+          <div
+            data-glossary-mobile-bulk="1"
+            className="fixed left-2.5 right-2.5 bottom-[calc(env(safe-area-inset-bottom)+4.35rem)] z-40 rounded-2xl border border-indigo-200 dark:border-indigo-500/40 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-xl px-3 py-2 flex items-center gap-1.5 overflow-x-auto no-scrollbar text-xs"
+          >
+            <span className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-indigo-600 text-white font-semibold text-[11px] shrink-0">
+              {effectiveSelectedCount}
+            </span>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkStatus('approved')}
+              className="!min-h-0 px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white font-semibold text-[11px] shrink-0 cursor-pointer"
+            >
+              Duyệt
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkStatus('ignored')}
+              className="!min-h-0 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 text-slate-700 dark:text-zinc-200 font-medium text-[11px] shrink-0 cursor-pointer"
+            >
+              Bỏ qua
+            </button>
+            <button
+              type="button"
+              disabled={bulkBusy}
+              onClick={() => void handleBulkDelete()}
+              className="!min-h-0 px-2.5 py-1.5 rounded-lg bg-rose-600 text-white font-semibold text-[11px] shrink-0 cursor-pointer"
+            >
+              Xóa
+            </button>
+            <button
+              type="button"
+              onClick={clearSelection}
+              className="!min-h-0 px-2 py-1.5 rounded-lg text-slate-500 dark:text-zinc-400 text-[11px] shrink-0 cursor-pointer"
+            >
+              Bỏ chọn
+            </button>
+          </div>
         )}
 
         {/* Unified Footer Bar: Left swaps smoothly between Selection Bulk Actions (themed, no black floating bar) & Showing info; Right holds Pagination */}
@@ -2557,15 +2820,58 @@ export function GlossaryTab({
         </div>
       </div>
 
+      {/* Fixed 5s Undo Pill (zero layout shift) */}
+      {undoBanner && (
+        <div
+          data-glossary-undo-pill="1"
+          className="fixed bottom-20 md:bottom-4 right-4 z-50 max-w-[calc(100vw-2rem)] flex items-center gap-2.5 px-3.5 py-2.5 rounded-2xl border border-slate-200 dark:border-zinc-700 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md shadow-xl text-xs text-slate-800 dark:text-zinc-100"
+        >
+          <span className="truncate">{undoBanner.message}</span>
+          <button
+            type="button"
+            disabled={undoBusy}
+            onClick={() => void handleUndoBulkAction()}
+            className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-semibold cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {undoBusy ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : (
+              <RotateCcw className="w-3 h-3" />
+            )}
+            Hoàn tác
+          </button>
+          <button
+            type="button"
+            aria-label="Đóng thông báo hoàn tác"
+            onClick={() => setUndoBanner(null)}
+            className="!min-h-0 p-0.5 rounded text-slate-400 hover:text-slate-600 dark:hover:text-zinc-200 cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Controlled Custom NLP Dictionary Modal */}
+      {nlpDictOpen && selectedSeries && (
+        <NlpDictModal
+          lang={selectedSeries.source_lang}
+          seriesId={selectedSeries.id}
+          seriesTitle={selectedSeries.title}
+          onClose={() => setNlpDictOpen(false)}
+          onSaved={(msg) => notify(msg)}
+        />
+      )}
+
       {/* Import Volume Book Modal */}
       {importBookModalOpen && selectedVolume && (
         <ImportVolumeModal
           volume={selectedVolume}
           seriesTitle={selectedSeries.title}
+          sourceLang={selectedSeries.source_lang}
           onClose={() => setImportBookModalOpen(false)}
           onImported={(res) => {
             notify(
-              `Đã nhập ${res.chapters_imported} chương vào ${formatVolumeLabel(selectedVolume)}. Bạn có thể bấm "Đếm từ cho Tập này" ngay.`,
+              `Đã nhập ${res.chapters_imported} chương vào ${formatVolumeLabel(selectedVolume)}. Bạn có thể bấm “Đếm từ” ngay.`,
             )
           }}
         />
@@ -2798,29 +3104,64 @@ function InlineCellInput({
   onCommit,
 }: InlineCellInputProps) {
   const [draft, setDraft] = useState(value)
+  const [editing, setEditing] = useState(false)
+  const taRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
     setDraft(value)
   }, [value])
 
+  useEffect(() => {
+    if (!editing || !taRef.current) return
+    const el = taRef.current
+    el.style.height = 'auto'
+    el.style.height = `${Math.max(26, el.scrollHeight)}px`
+  }, [editing, draft])
+
+  if (!editing) {
+    return (
+      <div
+        role="textbox"
+        tabIndex={0}
+        onClick={(e) => {
+          e.stopPropagation()
+          setEditing(true)
+        }}
+        onFocus={() => setEditing(true)}
+        className={`w-full min-h-[26px] px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 text-xs leading-snug whitespace-normal break-words cursor-text select-text ${
+          draft
+            ? 'text-slate-800 dark:text-zinc-100'
+            : 'text-slate-300 dark:text-zinc-600'
+        }`}
+      >
+        {draft || placeholder}
+      </div>
+    )
+  }
+
   return (
-    <input
-      type="text"
+    <textarea
+      ref={taRef}
+      rows={1}
+      autoFocus
       value={draft}
       placeholder={placeholder}
+      onClick={(e) => e.stopPropagation()}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
+        setEditing(false)
         if (draft !== value) onCommit(draft)
       }}
       onKeyDown={(e) => {
-        if (e.key === 'Enter') {
+        if (e.key === 'Enter' && !e.shiftKey) {
+          e.preventDefault()
           e.currentTarget.blur()
         } else if (e.key === 'Escape') {
           setDraft(value)
-          e.currentTarget.blur()
+          setEditing(false)
         }
       }}
-      className="w-full px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-transparent focus:bg-white dark:focus:bg-zinc-950 text-xs text-slate-800 dark:text-zinc-100 placeholder:text-slate-300 dark:placeholder:text-zinc-600 focus:outline-none select-text"
+      className="w-full px-2 py-1 rounded-md border border-indigo-500 bg-white dark:bg-zinc-950 text-xs leading-snug text-slate-800 dark:text-zinc-100 placeholder:text-slate-300 dark:placeholder:text-zinc-600 focus:outline-none resize-none overflow-hidden select-text"
     />
   )
 }

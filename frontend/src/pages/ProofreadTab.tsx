@@ -118,6 +118,8 @@ interface ProofreadTabProps {
   jumpTarget?: ProofreadJumpTarget | null
   onJumpConsumed?: () => void
   silentReloadToken?: number
+  globalSearchOpen?: boolean
+  onChapterSaved?: (chapterId: number) => void
   onSelectionContextChange?: (
     ctx: { side: 'raw' | 'translated'; text: string } | null,
   ) => void
@@ -318,10 +320,35 @@ interface PopoverAnchorRect {
   height: number
 }
 
+let _sharedMirrorHost: HTMLDivElement | null = null
+const _lineTextHeightCache = new Map<string, Map<string, number>>()
+
+function getMirrorHost(): HTMLDivElement {
+  if (_sharedMirrorHost && _sharedMirrorHost.isConnected) {
+    return _sharedMirrorHost
+  }
+  const host = document.createElement('div')
+  host.setAttribute('aria-hidden', 'true')
+  host.style.position = 'fixed'
+  host.style.top = '-99999px'
+  host.style.left = '-99999px'
+  host.style.visibility = 'hidden'
+  host.style.pointerEvents = 'none'
+  host.style.boxSizing = 'border-box'
+  host.style.whiteSpace = 'pre-wrap'
+  host.style.overflowWrap = 'break-word'
+  host.style.wordBreak = 'break-word'
+  host.style.padding = '0'
+  host.style.margin = '0'
+  document.body.appendChild(host)
+  _sharedMirrorHost = host
+  return host
+}
+
 /**
  * Measures the exact pure wrapped DOM height of every line in a text string at a given
- * column width, fontFamily, fontSize, and lineHeight using a temporary hidden mirror node.
- * This eliminates CodeMirror 6's inaccurate linear height estimates for off-screen lines.
+ * column width, fontFamily, fontSize, and lineHeight using a reusable hidden mirror node
+ * + per-line text->height incremental cache (only measures lines not seen at this bucket).
  */
 function measureLinesOffscreen(
   lines: string[],
@@ -331,48 +358,75 @@ function measureLinesOffscreen(
   if (typeof document === 'undefined' || opts.width <= 0 || lines.length === 0) {
     return out
   }
-  const host = document.createElement('div')
-  host.setAttribute('aria-hidden', 'true')
-  host.style.position = 'fixed'
-  host.style.top = '-99999px'
-  host.style.left = '-99999px'
-  host.style.visibility = 'hidden'
-  host.style.pointerEvents = 'none'
-  host.style.width = `${opts.width}px`
-  host.style.boxSizing = 'border-box'
-  host.style.fontFamily = opts.fontFamily
-  host.style.fontSize = `${opts.fontSize}px`
-  host.style.lineHeight = opts.lineHeight
-  host.style.whiteSpace = 'pre-wrap'
-  host.style.overflowWrap = 'break-word'
-  host.style.wordBreak = 'break-word'
-  host.style.padding = '0'
-  host.style.margin = '0'
-
-  const frag = document.createDocumentFragment()
-  const nodes: HTMLDivElement[] = []
-  for (let i = 0; i < lines.length; i++) {
-    const div = document.createElement('div')
-    div.style.padding = '0'
-    div.style.margin = '0'
-    const text = lines[i]
-    if (text.length === 0) {
-      div.appendChild(document.createElement('br'))
-    } else {
-      div.textContent = text
+  const bucketKey = `${Math.round(opts.width * 2)}|${opts.fontSize}|${opts.lineHeight}|${opts.fontFamily}`
+  let bucket = _lineTextHeightCache.get(bucketKey)
+  if (!bucket) {
+    if (_lineTextHeightCache.size >= 6) {
+      const oldest = _lineTextHeightCache.keys().next().value
+      if (oldest !== undefined) _lineTextHeightCache.delete(oldest)
     }
-    nodes.push(div)
-    frag.appendChild(div)
+    bucket = new Map<string, number>()
+    _lineTextHeightCache.set(bucketKey, bucket)
   }
-  host.appendChild(frag)
-  document.body.appendChild(host)
-  try {
-    for (let i = 0; i < nodes.length; i++) {
-      const h = nodes[i].getBoundingClientRect().height
-      if (h > 0) out[i + 1] = h
+
+  const missingIndices: number[] = []
+  const missingTexts: string[] = []
+  const seenMissing = new Map<string, number>()
+  for (let i = 0; i < lines.length; i++) {
+    const text = lines[i]
+    const cached = bucket.get(text)
+    if (cached !== undefined) {
+      out[i + 1] = cached
+    } else {
+      missingIndices.push(i)
+      if (!seenMissing.has(text)) {
+        seenMissing.set(text, missingTexts.length)
+        missingTexts.push(text)
+      }
     }
-  } finally {
-    document.body.removeChild(host)
+  }
+
+  if (missingTexts.length > 0) {
+    const host = getMirrorHost()
+    host.style.width = `${opts.width}px`
+    host.style.fontFamily = opts.fontFamily
+    host.style.fontSize = `${opts.fontSize}px`
+    host.style.lineHeight = opts.lineHeight
+    host.textContent = ''
+
+    const frag = document.createDocumentFragment()
+    const nodes: HTMLDivElement[] = []
+    for (let i = 0; i < missingTexts.length; i++) {
+      const div = document.createElement('div')
+      div.style.padding = '0'
+      div.style.margin = '0'
+      const text = missingTexts[i]
+      if (text.length === 0) {
+        div.appendChild(document.createElement('br'))
+      } else {
+        div.textContent = text
+      }
+      nodes.push(div)
+      frag.appendChild(div)
+    }
+    host.appendChild(frag)
+    try {
+      for (let i = 0; i < nodes.length; i++) {
+        const h = nodes[i].getBoundingClientRect().height
+        if (h > 0) {
+          if (bucket.size >= 4000) {
+            bucket.clear()
+          }
+          bucket.set(missingTexts[i], h)
+        }
+      }
+    } finally {
+      host.textContent = ''
+    }
+    for (const idx of missingIndices) {
+      const h = bucket.get(lines[idx])
+      if (h && h > 0) out[idx + 1] = h
+    }
   }
   return out
 }
@@ -408,6 +462,29 @@ function loadSavedProofreadSyncScroll(): boolean {
   return true
 }
 
+const PROOFREAD_INCLUDE_UNAPPROVED_KEY = 'ln-studio-proofread-include-unapproved'
+const PROOFREAD_SHOW_RAW_ASTERISKS_KEY = 'ln-studio-proofread-raw-asterisks'
+
+function loadSavedIncludeUnapproved(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const raw = window.localStorage.getItem(PROOFREAD_INCLUDE_UNAPPROVED_KEY)
+    return raw === '1' || raw === 'true'
+  } catch {
+    return false
+  }
+}
+
+function loadSavedShowRawAsterisks(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const raw = window.localStorage.getItem(PROOFREAD_SHOW_RAW_ASTERISKS_KEY)
+    return raw === '1' || raw === 'true'
+  } catch {
+    return false
+  }
+}
+
 interface SavedChapterScroll {
   rawScrollTop: number
   trScrollTop: number
@@ -417,12 +494,17 @@ interface SavedChapterScroll {
 
 function loadChapterScrollPositions(
   chapterId: number | null,
+  volumeId?: number | null,
 ): SavedChapterScroll | null {
   if (typeof window === 'undefined' || !chapterId) return null
   try {
-    const raw = window.sessionStorage.getItem(
-      `ln-studio-proofread-scroll:${chapterId}`,
-    )
+    const raw =
+      (volumeId
+        ? window.sessionStorage.getItem(
+            `ln-studio-proofread-scroll:${volumeId}:${chapterId}`,
+          )
+        : null) ??
+      window.sessionStorage.getItem(`ln-studio-proofread-scroll:${chapterId}`)
     if (!raw) return null
     const parsed = JSON.parse(raw) as {
       rawScrollTop?: unknown
@@ -458,22 +540,30 @@ function saveChapterScrollPositions(
   trScrollTop: number,
   anchorParaIdx?: number | null,
   anchorOffsetPx?: number,
+  volumeId?: number | null,
 ): void {
   if (typeof window === 'undefined' || !chapterId) return
   try {
+    const payload = JSON.stringify({
+      rawScrollTop: Math.round(Math.max(0, rawScrollTop)),
+      trScrollTop: Math.round(Math.max(0, trScrollTop)),
+      anchorParaIdx:
+        anchorParaIdx && Number.isFinite(anchorParaIdx) && anchorParaIdx >= 1
+          ? Math.round(anchorParaIdx)
+          : null,
+      anchorOffsetPx: Number.isFinite(anchorOffsetPx ?? 0)
+        ? Math.round(anchorOffsetPx ?? 0)
+        : 0,
+    })
+    if (volumeId) {
+      window.sessionStorage.setItem(
+        `ln-studio-proofread-scroll:${volumeId}:${chapterId}`,
+        payload,
+      )
+    }
     window.sessionStorage.setItem(
       `ln-studio-proofread-scroll:${chapterId}`,
-      JSON.stringify({
-        rawScrollTop: Math.round(Math.max(0, rawScrollTop)),
-        trScrollTop: Math.round(Math.max(0, trScrollTop)),
-        anchorParaIdx:
-          anchorParaIdx && Number.isFinite(anchorParaIdx) && anchorParaIdx >= 1
-            ? Math.round(anchorParaIdx)
-            : null,
-        anchorOffsetPx: Number.isFinite(anchorOffsetPx ?? 0)
-          ? Math.round(anchorOffsetPx ?? 0)
-          : 0,
-      }),
+      payload,
     )
   } catch {
     // ignore
@@ -586,15 +676,38 @@ function scrollDomContainerToParaIdx(
   return true
 }
 
+function getActiveSearchWidgetClearance(
+  container: HTMLElement | null,
+  side?: 'raw' | 'translated',
+): number {
+  let maxWidgetH = 0
+  const root = container?.parentElement ?? document
+  const selector =
+    side === 'raw'
+      ? '[aria-label="Hộp tìm kiếm Bản gốc"]'
+      : side === 'translated'
+        ? '[aria-label="Hộp tìm và thay thế Bản dịch"]'
+        : '[role="search"]'
+  const widget = root.querySelector<HTMLElement>(selector) ?? document.querySelector<HTMLElement>(selector)
+  if (widget) {
+    maxWidgetH = Math.max(maxWidgetH, widget.getBoundingClientRect().height)
+  }
+  return Math.max(136, Math.round(maxWidgetH + 40))
+}
+
 function scrollChildIntoLocalContainer(
   container: HTMLElement | null,
   child: HTMLElement | null,
+  opts?: { side?: 'raw' | 'translated'; center?: boolean },
 ) {
   if (!container || !child) return
   const cRect = container.getBoundingClientRect()
   const elRect = child.getBoundingClientRect()
-  // Center with >= 130px top clearance so floating Find/Replace box never covers the active match
-  const offsetFromTop = Math.max(130, Math.round(container.clientHeight * 0.45))
+  const minClearance = getActiveSearchWidgetClearance(container, opts?.side)
+  const offsetFromTop = Math.max(
+    minClearance,
+    Math.round(container.clientHeight * (opts?.center === false ? 0.35 : 0.45)),
+  )
   const targetTop = container.scrollTop + (elRect.top - cRect.top) - offsetFromTop
   container.scrollTop = Math.max(0, Math.round(targetTop))
 }
@@ -615,8 +728,11 @@ export function ProofreadTab({
   jumpTarget = null,
   onJumpConsumed,
   silentReloadToken = 0,
+  globalSearchOpen = false,
+  onChapterSaved,
   onSelectionContextChange,
 }: ProofreadTabProps) {
+  const initialIncludeUnapproved = loadSavedIncludeUnapproved()
   const initialCachedChapters = selectedVolume
     ? getCached<ChapterSummary[]>(`proofread:chapters:${selectedVolume.id}`)
     : undefined
@@ -631,7 +747,9 @@ export function ProofreadTab({
     return initialCachedChapters[0].id
   })()
   const initialCachedChapterData = resolvedInitialChapterId
-    ? getCached<ChapterProofreadData>(`proofread:ch:${resolvedInitialChapterId}`)
+    ? getCached<ChapterProofreadData>(
+        `proofread:ch:${resolvedInitialChapterId}:${initialIncludeUnapproved ? 'with_translated' : 'approved'}`,
+      )
     : undefined
 
   const [chapters, setChapters] = useState<ChapterSummary[]>(
@@ -730,6 +848,13 @@ export function ProofreadTab({
     offsetInViewport: number
     fallbackScrollTop: number
   } | null>(null)
+  const lastStableAnchorRef = useRef<{
+    paraIdx: number
+    offsetInViewport: number
+    fallbackScrollTop: number
+  } | null>(null)
+  const lastObservedWidthRef = useRef<number>(0)
+  const computeAlignmentSpacersRef = useRef<() => void>(() => {})
 
   // Synchronized scroll lock refs & scroll persistence refs
   const scrollSyncDriverRef = useRef<'raw' | 'tr' | 'programmatic' | null>(null)
@@ -895,9 +1020,34 @@ export function ProofreadTab({
     openUp: boolean
   } | null>(null)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
-  const [includeUnapprovedTerms, setIncludeUnapprovedTerms] = useState(false)
+  const [includeUnapprovedTerms, setIncludeUnapprovedTerms] = useState<boolean>(
+    () => initialIncludeUnapproved,
+  )
   const includeUnapprovedRef = useRef(includeUnapprovedTerms)
   includeUnapprovedRef.current = includeUnapprovedTerms
+  const [showRawAsterisks, setShowRawAsterisks] = useState<boolean>(
+    loadSavedShowRawAsterisks,
+  )
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PROOFREAD_INCLUDE_UNAPPROVED_KEY,
+        includeUnapprovedTerms ? '1' : '0',
+      )
+    } catch {
+      // ignore
+    }
+  }, [includeUnapprovedTerms])
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        PROOFREAD_SHOW_RAW_ASTERISKS_KEY,
+        showRawAsterisks ? '1' : '0',
+      )
+    } catch {
+      // ignore
+    }
+  }, [showRawAsterisks])
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
   const toolsPortalRef = useRef<HTMLDivElement | null>(null)
   const [toolsMenuPos, setToolsMenuPos] = useState<{
@@ -939,6 +1089,10 @@ export function ProofreadTab({
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
   const notify = (msg: string) => {
+    if (onNotifySystem) {
+      onNotifySystem({ level: 'success', title: 'Hiệu đính', message: msg })
+      return
+    }
     setToastMsg(msg)
     window.setTimeout(() => {
       setToastMsg((curr) => (curr === msg ? null : curr))
@@ -1287,8 +1441,11 @@ export function ProofreadTab({
             : null
         setActiveChapterId(nextId)
         if (nextId) {
+          const suffix = includeUnapprovedRef.current
+            ? 'with_translated'
+            : 'approved'
           const cachedCh = getCached<ChapterProofreadData>(
-            `proofread:ch:${nextId}`,
+            `proofread:ch:${nextId}:${suffix}`,
           )
           if (cachedCh) {
             setChapterData(cachedCh)
@@ -1411,7 +1568,7 @@ export function ProofreadTab({
             (pendingScrollRestoreRef.current.chapterId !== null &&
               pendingScrollRestoreRef.current.chapterId !== chapterId)
           ) {
-            const saved = loadChapterScrollPositions(chapterId)
+            const saved = loadChapterScrollPositions(chapterId, volumeId)
             if (saved) {
               pendingScrollRestoreRef.current = {
                 chapterId,
@@ -1433,7 +1590,7 @@ export function ProofreadTab({
         }
       }
     },
-    [],
+    [volumeId],
   )
 
   useEffect(() => {
@@ -1468,12 +1625,13 @@ export function ProofreadTab({
           invalidateCachePrefix(`translate:${volumeId}`)
           invalidateCachePrefix(`chapters:${volumeId}`)
         }
+        onChapterSaved?.(chapterId)
       } catch (err) {
         setSaveState('error')
         setErrorMsg(extractErrorMessage(err))
       }
     },
-    [],
+    [volumeId, onChapterSaved],
   )
 
   // Debounced auto-save after 1.5s of idle typing
@@ -1527,21 +1685,54 @@ export function ProofreadTab({
         }
         return
       }
+      // Isolate Ctrl+A inside Raw pane so it only selects Raw text (never sidebar/header/translated)
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'a') {
+        const activeEl = document.activeElement as HTMLElement | null
+        const tag = activeEl?.tagName?.toLowerCase() ?? ''
+        const isEditable =
+          tag === 'input' ||
+          tag === 'textarea' ||
+          Boolean(activeEl?.isContentEditable) ||
+          Boolean(activeEl?.closest('.cm-editor'))
+        if (!isEditable) {
+          const winSel = window.getSelection()
+          const anchorNode = winSel?.anchorNode ?? activeEl
+          const anchorEl =
+            anchorNode?.nodeType === Node.ELEMENT_NODE
+              ? (anchorNode as HTMLElement)
+              : anchorNode?.parentElement ?? null
+          const inRaw = Boolean(anchorEl?.closest('[data-proofread-side="raw"]'))
+          const targetRawNode = rawContentRef.current ?? rawScrollRef.current
+          if ((inRaw || layoutMode === 'raw') && targetRawNode) {
+            e.preventDefault()
+            const range = document.createRange()
+            range.selectNodeContents(targetRawNode)
+            winSel?.removeAllRanges()
+            winSel?.addRange(range)
+            return
+          }
+        }
+      }
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'f') {
         const winSel = window.getSelection()
+        const activeEl = document.activeElement as HTMLElement | null
+        const activeSideHost = activeEl?.closest<HTMLElement>('[data-proofread-side]')
+        const selAnchorNode = winSel?.anchorNode ?? null
+        const selAnchorEl =
+          selAnchorNode?.nodeType === Node.ELEMENT_NODE
+            ? (selAnchorNode as HTMLElement)
+            : selAnchorNode?.parentElement ?? null
+        const selSideHost = selAnchorEl?.closest<HTMLElement>('[data-proofread-side]')
+        const activeSide =
+          activeSideHost?.dataset.proofreadSide ??
+          selSideHost?.dataset.proofreadSide
+        const selSide = selSideHost?.dataset.proofreadSide
         const selText = winSel?.toString().trim() ?? ''
-        const anchorNode = winSel?.anchorNode ?? document.activeElement
-        const anchorEl =
-          anchorNode?.nodeType === Node.ELEMENT_NODE
-            ? (anchorNode as HTMLElement)
-            : anchorNode?.parentElement ?? null
-        const sideHost = anchorEl?.closest<HTMLElement>('[data-proofread-side]')
-        const activeSide = sideHost?.dataset.proofreadSide
 
         if (activeSide === 'raw' || (layoutMode === 'raw' && activeSide !== 'translated')) {
           e.preventDefault()
           setRawSearchOpen(true)
-          if (selText && !selText.includes('\n') && selText.length <= 80) {
+          if (selSide === 'raw' && selText && !selText.includes('\n') && selText.length <= 80) {
             setRawSearchQuery(selText)
             setRawSearchIdx(0)
           }
@@ -1558,7 +1749,11 @@ export function ProofreadTab({
           setTrReplaceExpanded(false)
           const cmSel = editorRef.current?.getSelection()
           const chosen =
-            (cmSel && cmSel.text.trim() ? cmSel.text.trim() : selText) || ''
+            (cmSel && cmSel.text.trim()
+              ? cmSel.text.trim()
+              : selSide === 'translated'
+                ? selText
+                : '') || ''
           if (chosen && !chosen.includes('\n') && chosen.length <= 80) {
             setTrFind(chosen)
             setTrSearchIdx(0)
@@ -1587,6 +1782,7 @@ export function ProofreadTab({
       return {
         lineNumber: idx + 1,
         paraIdx: currentParaIdx,
+        rawText: line,
         segments: trimmed
           ? tokenizeRawWithGlossary(
               line,
@@ -1795,14 +1991,22 @@ export function ProofreadTab({
       setTrAlignmentWidgets(result.trWidgets)
     }
 
-    // Schedule Phase 2 real-DOM verification & compensation after React/CM6 commit
+    // Schedule Phase 2 real-DOM verification & compensation after React/CM6 commit.
+    // Wait 2 rAFs when spacers actually changed so CM6 finishes updating widget heights first.
     if (verifyRafRef.current) {
       window.cancelAnimationFrame(verifyRafRef.current)
     }
     verifyCorrectionCountRef.current = 0
     verifyRafRef.current = window.requestAnimationFrame(() => {
-      verifyRafRef.current = null
-      verifyAndCompensateAlignmentRef.current()
+      if (changed) {
+        verifyRafRef.current = window.requestAnimationFrame(() => {
+          verifyRafRef.current = null
+          verifyAndCompensateAlignmentRef.current()
+        })
+      } else {
+        verifyRafRef.current = null
+        verifyAndCompensateAlignmentRef.current()
+      }
     })
   }, [
     alignmentActive,
@@ -1812,6 +2016,7 @@ export function ProofreadTab({
     fontSize,
     rawMarkdownLines.length,
   ])
+  computeAlignmentSpacersRef.current = computeAlignmentSpacers
 
   verifyAndCompensateAlignmentRef.current = () => {
     if (!alignmentActive || !chapterData) return
@@ -1997,7 +2202,7 @@ export function ProofreadTab({
     [alignmentActive, computeAlignmentSpacers],
   )
 
-  // Alignment recomputation on chapter/text/font/resize changes
+  // Alignment recomputation on chapter/text/font changes (decoupled from ResizeObserver)
   useEffect(() => {
     if (!alignmentActive) {
       rawSpacersRef.current = {}
@@ -2011,15 +2216,11 @@ export function ProofreadTab({
       return
     }
     const rafId = window.requestAnimationFrame(() => {
-      computeAlignmentSpacers()
+      computeAlignmentSpacersRef.current()
     })
-    let timer = window.setTimeout(computeAlignmentSpacers, 200)
-    const watchEl = sharedScrollRef.current ?? rawScrollRef.current
-    const ro = new ResizeObserver(() => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(computeAlignmentSpacers, 160)
-    })
-    if (watchEl) ro.observe(watchEl)
+    const timer = window.setTimeout(() => {
+      computeAlignmentSpacersRef.current()
+    }, 180)
     return () => {
       window.cancelAnimationFrame(rafId)
       window.clearTimeout(timer)
@@ -2027,15 +2228,102 @@ export function ProofreadTab({
         window.clearTimeout(alignDebounceTimerRef.current)
         alignDebounceTimerRef.current = null
       }
-      ro.disconnect()
     }
   }, [alignmentActive, computeAlignmentSpacers])
+
+  // Stable ResizeObserver (never recreated per keystroke; preserves reading line on sidebar/window resize)
+  useEffect(() => {
+    if (!alignmentActive) return
+    const watchEl = sharedScrollRef.current ?? rawScrollRef.current
+    if (!watchEl) return
+    lastObservedWidthRef.current = Math.round(watchEl.getBoundingClientRect().width)
+    let timer = 0
+    const ro = new ResizeObserver((entries) => {
+      const nextWidth = Math.round(
+        entries[0]?.contentRect?.width ?? watchEl.getBoundingClientRect().width,
+      )
+      if (nextWidth < 100 || Math.abs(nextWidth - lastObservedWidthRef.current) < 2) {
+        return
+      }
+      lastObservedWidthRef.current = nextWidth
+      if (!pendingAnchorRef.current) {
+        pendingAnchorRef.current =
+          lastStableAnchorRef.current ?? captureViewportAnchor()
+      }
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        computeAlignmentSpacersRef.current()
+      }, 120)
+    })
+    ro.observe(watchEl)
+    return () => {
+      window.clearTimeout(timer)
+      ro.disconnect()
+    }
+  }, [alignmentActive, captureViewportAnchor])
+
+  // Preserve reading line cleanly when Global Search sidebar opens/closes
+  const prevGlobalSearchOpenRef = useRef(globalSearchOpen)
+  useEffect(() => {
+    if (prevGlobalSearchOpenRef.current === globalSearchOpen) return
+    prevGlobalSearchOpenRef.current = globalSearchOpen
+    if (!chapterData) return
+    const anchor = lastStableAnchorRef.current ?? captureViewportAnchor()
+    if (anchor) {
+      pendingAnchorRef.current = anchor
+    }
+    if (!alignmentActive) {
+      // Independent panes also re-wrap when width changes -> restore anchor cleanly
+      const scroller = getActiveRawScrollContainer()
+      const trEl =
+        viewMode === 'preview'
+          ? previewScrollRef.current
+          : editorRef.current?.getScrollElement() ?? null
+      const trAnchor =
+        viewMode === 'edit'
+          ? editorRef.current?.getFirstVisibleParaAnchor(trEl)
+          : captureDomParaAnchor(previewScrollRef.current)
+      window.requestAnimationFrame(() => {
+        if (anchor && anchor.paraIdx >= 0 && scroller) {
+          scrollDomContainerToParaIdx(scroller, anchor.paraIdx + 1, {
+            root: rawViewMode === 'markdown' ? rawContentRef.current : scroller,
+            offsetInViewport: anchor.offsetInViewport,
+          })
+        }
+        if (trAnchor && trAnchor.paraIdx >= 1) {
+          if (viewMode === 'edit') {
+            editorRef.current?.scrollToParaIdx(trAnchor.paraIdx, trEl, {
+              offsetInViewport: trAnchor.offsetInViewport,
+            })
+          } else if (previewScrollRef.current) {
+            scrollDomContainerToParaIdx(previewScrollRef.current, trAnchor.paraIdx, {
+              offsetInViewport: trAnchor.offsetInViewport,
+            })
+          }
+        }
+      })
+    }
+  }, [
+    globalSearchOpen,
+    alignmentActive,
+    chapterData,
+    captureViewportAnchor,
+    getActiveRawScrollContainer,
+    rawViewMode,
+    viewMode,
+  ])
 
   // Sync actual rendered match count in left Raw pane and scroll active match locally (cursor-aware)
   useEffect(() => {
     const container = getActiveRawScrollContainer()
     const rawHost = rawContentRef.current ?? container
-    if (!container || !rawHost || !rawSearchQuery || rawSearchCompiled.error) {
+    if (
+      !rawSearchOpen ||
+      !container ||
+      !rawHost ||
+      !rawSearchQuery ||
+      rawSearchCompiled.error
+    ) {
       setRawMatchCount(0)
       return
     }
@@ -2055,14 +2343,15 @@ export function ProofreadTab({
       })
       if (chosenIdx < 0) chosenIdx = 0
       setRawSearchIdx(chosenIdx)
-      scrollChildIntoLocalContainer(container, matches[chosenIdx])
+      scrollChildIntoLocalContainer(container, matches[chosenIdx], { side: 'raw' })
       return
     }
 
     const clamped =
       ((rawSearchIdx % matches.length) + matches.length) % matches.length
-    scrollChildIntoLocalContainer(container, matches[clamped])
+    scrollChildIntoLocalContainer(container, matches[clamped], { side: 'raw' })
   }, [
+    rawSearchOpen,
     rawSearchQuery,
     rawSearchCase,
     rawSearchWholeWord,
@@ -2070,7 +2359,8 @@ export function ProofreadTab({
     rawSearchCompiled.error,
     rawSearchIdx,
     rawViewMode,
-    chapterData,
+    chapterData?.id,
+    chapterData?.raw_text,
     getActiveRawScrollContainer,
   ])
 
@@ -2101,19 +2391,38 @@ export function ProofreadTab({
       setTrSearchIdx(clamped)
       if (viewMode === 'edit' && editorRef.current) {
         const m = trMatches[clamped]
+        const scroller = unifiedScrollActive
+          ? sharedScrollRef.current
+          : editorRef.current.getScrollElement()
+        const minClearance = getActiveSearchWidgetClearance(
+          scroller,
+          'translated',
+        )
         editorRef.current.selectRange(m.from, m.to, {
           focus: opts?.focus ?? false,
+          scrollIntoView: false,
         })
+        editorRef.current.scrollRangeToSafeView(
+          m.from,
+          m.to,
+          scroller,
+          minClearance,
+        )
+        if (unifiedScrollActive) {
+          window.requestAnimationFrame(() => scheduleDomAlignmentVerify())
+        }
       } else if (viewMode === 'preview' && previewScrollRef.current) {
         const els = previewScrollRef.current.querySelectorAll<HTMLElement>(
           '[data-search-match]',
         )
         if (els[clamped]) {
-          scrollChildIntoLocalContainer(previewScrollRef.current, els[clamped])
+          scrollChildIntoLocalContainer(previewScrollRef.current, els[clamped], {
+            side: 'translated',
+          })
         }
       }
     },
-    [trMatches, viewMode],
+    [trMatches, viewMode, unifiedScrollActive, scheduleDomAlignmentVerify],
   )
 
   // Cursor-aware forward/backward search in Translated pane
@@ -2188,18 +2497,27 @@ export function ProofreadTab({
       if (!nextMatch) {
         pendingAnchorRef.current = captureViewportAnchor()
       }
-      editorRef.current.replaceRange(m.from, m.to, rep, nextMatch)
-      if (unifiedScrollActive && nextMatch) {
-        const nextLine = editorRef.current.getLineNumberAtOffset(nextMatch.from)
+      editorRef.current.replaceRange(m.from, m.to, rep, nextMatch, {
+        scrollIntoView: false,
+      })
+      if (nextMatch) {
         window.requestAnimationFrame(() => {
-          const scroller = sharedScrollRef.current
-          const trLineEl = scroller?.querySelector<HTMLElement>(
-            `[data-tr-line="${nextLine}"]`,
+          const scroller = unifiedScrollActive
+            ? sharedScrollRef.current
+            : editorRef.current?.getScrollElement()
+          const minClearance = getActiveSearchWidgetClearance(
+            scroller ?? null,
+            'translated',
           )
-          if (scroller && trLineEl) {
-            scrollChildIntoLocalContainer(scroller, trLineEl)
+          editorRef.current?.scrollRangeToSafeView(
+            nextMatch.from,
+            nextMatch.to,
+            scroller,
+            minClearance,
+          )
+          if (unifiedScrollActive) {
+            scheduleDomAlignmentVerify()
           }
-          scheduleDomAlignmentVerify()
         })
       }
     } else {
@@ -2210,7 +2528,9 @@ export function ProofreadTab({
             '[data-search-match]',
           )
           if (els && els[nextIdx]) {
-            scrollChildIntoLocalContainer(previewScrollRef.current, els[nextIdx])
+            scrollChildIntoLocalContainer(previewScrollRef.current, els[nextIdx], {
+              side: 'translated',
+            })
           }
         })
       }
@@ -2225,32 +2545,24 @@ export function ProofreadTab({
 
   const handleTrReplaceAll = () => {
     if (!trFind || trMatches.length === 0 || !trSearchCompiled.re) return
-    pendingAnchorRef.current = captureViewportAnchor()
-    const re = new RegExp(trSearchCompiled.re.source, trSearchCompiled.re.flags)
+    pendingAnchorRef.current =
+      lastStableAnchorRef.current ?? captureViewportAnchor()
     const count = trMatches.length
-    const nextText = draftText.replace(re, (...args) => {
-      const matched = String(args[0])
-      if (trRegex) {
-        try {
-          const singleRe = new RegExp(
-            trSearchCompiled.re!.source,
-            trCase ? 'u' : 'iu',
-          )
-          const resolved = matched.replace(singleRe, trReplace)
-          return trPreserveCase
-            ? applyPreserveCase(matched, resolved)
-            : resolved
-        } catch {
-          return trPreserveCase
-            ? applyPreserveCase(matched, trReplace)
-            : trReplace
-        }
-      }
-      return trPreserveCase ? applyPreserveCase(matched, trReplace) : trReplace
-    })
+    const changes = trMatches.map((m) => ({
+      from: m.from,
+      to: m.to,
+      insert: computeReplacementForMatch(m.text),
+    }))
     if (viewMode === 'edit' && editorRef.current) {
-      editorRef.current.replaceDocument(nextText, { addToHistory: true })
+      editorRef.current.replaceMatches(changes)
     } else {
+      let nextText = ''
+      let cursor = 0
+      for (const ch of changes) {
+        nextText += draftText.slice(cursor, ch.from) + ch.insert
+        cursor = ch.to
+      }
+      nextText += draftText.slice(cursor)
       setDraftText(nextText)
     }
     setTrSearchIdx(0)
@@ -2448,7 +2760,8 @@ export function ProofreadTab({
     }
     // Switching to another chapter resets panes to top and defaults Raw view to Markdown
     explicitChapterSwitchRef.current = true
-    saveChapterScrollPositions(nextChapterId, 0, 0)
+    saveChapterScrollPositions(nextChapterId, 0, 0, 1, 0, volumeId)
+    lastStableAnchorRef.current = null
     setRawViewMode('markdown')
     if (sharedScrollRef.current) sharedScrollRef.current.scrollTop = 0
     if (rawScrollRef.current) rawScrollRef.current.scrollTop = 0
@@ -2543,12 +2856,20 @@ export function ProofreadTab({
           sharedScrollRef.current,
           rawContentRef.current,
         )
+        if (anchor) {
+          lastStableAnchorRef.current = {
+            paraIdx: Math.max(0, anchor.paraIdx - 1),
+            offsetInViewport: anchor.offsetInViewport,
+            fallbackScrollTop: top,
+          }
+        }
         saveChapterScrollPositions(
           activeChapterId,
           top,
           top,
           anchor?.paraIdx ?? null,
           anchor?.offsetInViewport ?? 0,
+          volumeId,
         )
         return
       }
@@ -2561,15 +2882,71 @@ export function ProofreadTab({
             ? editorRef.current?.getFirstVisibleParaAnchor(trEl)
             : captureDomParaAnchor(previewScrollRef.current)
           : captureDomParaAnchor(rawScrollRef.current, rawContentRef.current)
+      if (anchor) {
+        lastStableAnchorRef.current = {
+          paraIdx: Math.max(0, anchor.paraIdx - 1),
+          offsetInViewport: anchor.offsetInViewport,
+          fallbackScrollTop: rawTop,
+        }
+      }
       saveChapterScrollPositions(
         activeChapterId,
         rawTop,
         trTop,
         anchor?.paraIdx ?? null,
         anchor?.offsetInViewport ?? 0,
+        volumeId,
       )
     })
-  }, [activeChapterId, unifiedScrollActive, viewMode, getTranslatedScrollElement])
+  }, [activeChapterId, volumeId, unifiedScrollActive, viewMode, getTranslatedScrollElement])
+
+  // Switch layoutMode (Song song / Bản gốc / Bản dịch / Đan xen) while preserving exact paragraph position
+  const handleChangeLayoutMode = useCallback(
+    (nextMode: LayoutMode) => {
+      if (nextMode === layoutMode) return
+      const trEl = getTranslatedScrollElement()
+      const currentRawTop = unifiedScrollActive
+        ? (sharedScrollRef.current?.scrollTop ?? 0)
+        : (rawScrollRef.current?.scrollTop ?? 0)
+      const currentTrTop = unifiedScrollActive
+        ? currentRawTop
+        : (trEl?.scrollTop ?? currentRawTop)
+      let anchor: { paraIdx: number; offsetInViewport: number } | null = null
+      if (unifiedScrollActive && sharedScrollRef.current) {
+        anchor = captureDomParaAnchor(
+          sharedScrollRef.current,
+          rawContentRef.current,
+        )
+      } else if (layoutMode === 'translated') {
+        anchor =
+          viewMode === 'edit'
+            ? (editorRef.current?.getFirstVisibleParaAnchor(trEl) ?? null)
+            : captureDomParaAnchor(previewScrollRef.current)
+      } else {
+        anchor = captureDomParaAnchor(
+          rawScrollRef.current,
+          rawViewMode === 'markdown' ? rawContentRef.current : rawScrollRef.current,
+        )
+      }
+      pendingScrollRestoreRef.current = {
+        chapterId: activeChapterId,
+        rawScrollTop: currentRawTop,
+        trScrollTop: currentTrTop,
+        anchorParaIdx: anchor?.paraIdx ?? null,
+        anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+        target: 'both',
+      }
+      setLayoutMode(nextMode)
+    },
+    [
+      layoutMode,
+      unifiedScrollActive,
+      activeChapterId,
+      rawViewMode,
+      viewMode,
+      getTranslatedScrollElement,
+    ],
+  )
 
   const handleToggleSyncScroll = useCallback(() => {
     const trEl = getTranslatedScrollElement()
@@ -2932,14 +3309,14 @@ export function ProofreadTab({
         )
         if (lineTop !== null) {
           const centerOffset = Math.max(
-            130,
+            136,
             Math.round(scroller.clientHeight * 0.45),
           )
           scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
         }
         editorRef.current.requestMeasure()
 
-        // After CM6 paints DOM at target scrollTop, select exact match without snapping scroll & verify alignment once
+        // After CM6 paints DOM at target scrollTop, refine to exact sub-line coordsAtPos & select match
         innerRaf1 = window.requestAnimationFrame(() => {
           if (cancelled) return
           editorRef.current?.requestMeasure()
@@ -2949,6 +3326,12 @@ export function ProofreadTab({
               focus: true,
               scrollIntoView: false,
             })
+            editorRef.current?.scrollRangeToSafeView(
+              from,
+              to,
+              scroller,
+              136,
+            )
             if (unifiedScrollActive) {
               scheduleDomAlignmentVerify()
             }
@@ -3232,8 +3615,34 @@ export function ProofreadTab({
       invalidateCachePrefix('glossary:')
       invalidateCachePrefix('proofread:ch:')
       setRawSelPopover(null)
+      // Optimistically highlight newly added term in Raw pane immediately without jumping CM6
+      const shouldHighlight =
+        created.status === 'approved' ||
+        (includeUnapprovedRef.current && created.status === 'translated')
+      if (shouldHighlight) {
+        setChapterData((prev) => {
+          if (!prev) return prev
+          const exists = prev.glossary_highlights.some((g) => g.id === created.id)
+          if (exists) return prev
+          const nextHighlights = [
+            ...prev.glossary_highlights,
+            {
+              id: created.id,
+              source_term: created.source_term,
+              vi_term: created.vi_term,
+              reading: created.reading,
+              han_viet: created.han_viet,
+              english_meaning: created.english_meaning,
+              term_type: created.term_type,
+              status: created.status,
+              source_note: created.source_note ?? '',
+            },
+          ]
+          return { ...prev, glossary_highlights: nextHighlights }
+        })
+      }
       if (activeChapterId !== null) {
-        await loadChapterData(activeChapterId, { silent: true })
+        void loadChapterData(activeChapterId, { silent: true })
       }
       pushQuoteNotification(
         'success',
@@ -3403,6 +3812,7 @@ export function ProofreadTab({
         trTop,
         anchor?.paraIdx ?? null,
         anchor?.offsetInViewport ?? 0,
+        volumeId,
       )
       saveChapterSearchState(activeChapterId, searchState)
       setHoveredTerm(null)
@@ -3485,54 +3895,145 @@ export function ProofreadTab({
   // Render Raw Markdown mode with Glossary highlights + Search highlights + Paragraph alignment spacers
   const renderRawMarkdownWithSearch = () => {
     const counter = { current: 0 }
-    const renderSearchPart = (text: string, prefix: string) => {
-      const baseRe = rawSearchCompiled.re
-      if (!baseRe || !text) return text
-      const re = new RegExp(baseRe.source, baseRe.flags)
-      const nodes: React.ReactNode[] = []
-      let last = 0
-      let m: RegExpExecArray | null
-      let step = 0
-      while ((m = re.exec(text)) !== null && step < 4000) {
-        step += 1
-        if (m[0].length === 0) {
-          re.lastIndex += 1
-          continue
+    const baseRe = rawSearchCompiled.re
+    const renderUnifiedRawLine = (
+      lineObj: (typeof rawMarkdownLines)[number],
+    ): React.ReactNode => {
+      const fullText = lineObj.rawText
+      const searchSpans: Array<{ start: number; end: number; matchIdx: number }> =
+        []
+      if (rawSearchOpen && baseRe && fullText) {
+        const re = new RegExp(baseRe.source, baseRe.flags)
+        let m: RegExpExecArray | null
+        let step = 0
+        while ((m = re.exec(fullText)) !== null && step < 4000) {
+          step += 1
+          if (m[0].length === 0) {
+            re.lastIndex += 1
+            continue
+          }
+          searchSpans.push({
+            start: m.index,
+            end: m.index + m[0].length,
+            matchIdx: counter.current++,
+          })
         }
-        if (m.index > last) {
-          nodes.push(
-            <React.Fragment key={`${prefix}-s${step}`}>
-              {text.slice(last, m.index)}
-            </React.Fragment>,
+      }
+
+      if (searchSpans.length === 0) {
+        return lineObj.segments.map((seg, idx) =>
+          seg.term ? (
+            <mark
+              key={idx}
+              data-glossary-term={seg.term.source_term}
+              onMouseEnter={(e) =>
+                handleHoverTerm(
+                  seg.term!,
+                  e.currentTarget.getBoundingClientRect(),
+                  false,
+                )
+              }
+              onMouseLeave={handleLeaveTerm}
+              onClick={(e) => {
+                e.stopPropagation()
+                handleHoverTerm(
+                  seg.term!,
+                  e.currentTarget.getBoundingClientRect(),
+                  true,
+                )
+              }}
+              className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+            >
+              {seg.text}
+            </mark>
+          ) : (
+            <span key={idx}>{seg.text}</span>
+          ),
+        )
+      }
+
+      // Build character-offset glossary spans aligned to fullText, then slice at unified boundaries
+      const glossarySpans: Array<{
+        start: number
+        end: number
+        term: GlossaryHighlightItem | null
+      }> = []
+      let pos = 0
+      for (const seg of lineObj.segments) {
+        const end = pos + seg.text.length
+        glossarySpans.push({ start: pos, end, term: seg.term ?? null })
+        pos = end
+      }
+      const cutSet = new Set<number>([0, fullText.length])
+      for (const g of glossarySpans) {
+        cutSet.add(g.start)
+        cutSet.add(g.end)
+      }
+      for (const s of searchSpans) {
+        cutSet.add(s.start)
+        cutSet.add(s.end)
+      }
+      const cuts = Array.from(cutSet).sort((a, b) => a - b)
+      const activeSearchNorm =
+        rawMatchCount > 0
+          ? ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
+          : -1
+
+      const nodes: React.ReactNode[] = []
+      for (let i = 0; i < cuts.length - 1; i++) {
+        const s = cuts[i]
+        const e = cuts[i + 1]
+        if (e <= s) continue
+        const sliceText = fullText.slice(s, e)
+        const gSpan = glossarySpans.find((g) => g.start <= s && g.end >= e)
+        const mSpan = searchSpans.find((m) => m.start <= s && m.end >= e)
+        let inner: React.ReactNode = sliceText
+        if (mSpan) {
+          const isFirstChunk = s === mSpan.start
+          const isActive = mSpan.matchIdx === activeSearchNorm
+          inner = (
+            <mark
+              data-raw-search-match={isFirstChunk ? mSpan.matchIdx : undefined}
+              className={`rounded px-0.5 ${
+                isActive
+                  ? 'bg-orange-400 text-slate-950 ring-2 ring-orange-500'
+                  : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
+              }`}
+            >
+              {sliceText}
+            </mark>
           )
         }
-        const mIdx = counter.current++
-        const active =
-          rawMatchCount > 0 &&
-          mIdx ===
-            ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
-        nodes.push(
-          <mark
-            key={`${prefix}-m${step}`}
-            data-raw-search-match={mIdx}
-            className={`rounded px-0.5 ${
-              active
-                ? 'bg-orange-400 text-slate-950 ring-2 ring-orange-500'
-                : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
-            }`}
-          >
-            {m[0]}
-          </mark>,
-        )
-        last = m.index + m[0].length
-      }
-      if (nodes.length === 0) return text
-      if (last < text.length) {
-        nodes.push(
-          <React.Fragment key={`${prefix}-tail`}>
-            {text.slice(last)}
-          </React.Fragment>,
-        )
+        if (gSpan?.term) {
+          const termObj = gSpan.term
+          nodes.push(
+            <mark
+              key={`u-${i}`}
+              data-glossary-term={termObj.source_term}
+              onMouseEnter={(ev) =>
+                handleHoverTerm(
+                  termObj,
+                  ev.currentTarget.getBoundingClientRect(),
+                  false,
+                )
+              }
+              onMouseLeave={handleLeaveTerm}
+              onClick={(ev) => {
+                ev.stopPropagation()
+                handleHoverTerm(
+                  termObj,
+                  ev.currentTarget.getBoundingClientRect(),
+                  true,
+                )
+              }}
+              className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+            >
+              {inner}
+            </mark>,
+          )
+        } else {
+          nodes.push(<React.Fragment key={`u-${i}`}>{inner}</React.Fragment>)
+        }
       }
       return nodes
     }
@@ -3591,43 +4092,7 @@ export function ProofreadTab({
                   {lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : ''}
                 </span>
                 <div className={`flex-1 min-w-0 break-words ${diffCls}`}>
-                  {lineObj.segments.map((seg, idx) =>
-                    seg.term ? (
-                      <mark
-                        key={idx}
-                        data-glossary-term={seg.term.source_term}
-                        onMouseEnter={(e) =>
-                          handleHoverTerm(
-                            seg.term!,
-                            e.currentTarget.getBoundingClientRect(),
-                            false,
-                          )
-                        }
-                        onMouseLeave={handleLeaveTerm}
-                        onClick={(e) => {
-                          e.stopPropagation()
-                          handleHoverTerm(
-                            seg.term!,
-                            e.currentTarget.getBoundingClientRect(),
-                            true,
-                          )
-                        }}
-                        className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
-                      >
-                        {renderSearchPart(
-                          seg.text,
-                          `l${lineObj.lineNumber}-t${idx}`,
-                        )}
-                      </mark>
-                    ) : (
-                      <span key={idx}>
-                        {renderSearchPart(
-                          seg.text,
-                          `l${lineObj.lineNumber}-s${idx}`,
-                        )}
-                      </span>
-                    ),
-                  )}
+                  {renderUnifiedRawLine(lineObj)}
                 </div>
               </div>
               {renderRawSpacerNodes(lineObj.lineNumber)}
@@ -4325,7 +4790,7 @@ export function ProofreadTab({
             <div className="order-3 sm:order-none w-full sm:w-auto grid grid-cols-3 sm:inline-flex items-center rounded-lg bg-slate-100 dark:bg-zinc-800 p-0.5 shrink-0">
               <button
                 type="button"
-                onClick={() => setLayoutMode('split')}
+                onClick={() => handleChangeLayoutMode('split')}
                 title="Chế độ xem song song Bản gốc và Bản dịch"
                 className={`hidden sm:inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'split'
@@ -4338,7 +4803,7 @@ export function ProofreadTab({
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode('raw')}
+                onClick={() => handleChangeLayoutMode('raw')}
                 className={`!min-h-0 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'raw'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
@@ -4349,7 +4814,7 @@ export function ProofreadTab({
               </button>
               <button
                 type="button"
-                onClick={() => setLayoutMode('translated')}
+                onClick={() => handleChangeLayoutMode('translated')}
                 className={`!min-h-0 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'translated'
                     ? 'bg-white dark:bg-zinc-900 text-indigo-700 dark:text-indigo-300 shadow-xs'
@@ -4361,7 +4826,7 @@ export function ProofreadTab({
               <button
                 type="button"
                 data-proofread-interleaved-btn="1"
-                onClick={() => setLayoutMode('interleaved')}
+                onClick={() => handleChangeLayoutMode('interleaved')}
                 title="Xem Bản gốc phía trên và sửa Bản dịch ngay phía dưới từng đoạn"
                 className={`sm:hidden inline-flex !min-h-0 items-center gap-1 px-2 py-1 rounded-md font-medium cursor-pointer whitespace-nowrap ${
                   layoutMode === 'interleaved'
@@ -4532,14 +4997,15 @@ export function ProofreadTab({
           </div>
         </div>
       ) : layoutMode === 'interleaved' ? (
-        /* INTERLEAVED PARAGRAPH-BY-PARAGRAPH MODE (Portrait Phones < 640px) */
+        /* INTERLEAVED PARAGRAPH-BY-PARAGRAPH MODE (Portrait Phones < 640px) with full toolbar */
         <div
           data-proofread-interleaved="1"
-          className="flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5 bg-slate-50/40 dark:bg-zinc-950/30"
+          className="relative flex-1 min-h-0 overflow-y-auto p-3 space-y-2.5 bg-slate-50/40 dark:bg-zinc-950/30"
         >
-          <div className="flex items-center justify-between gap-2 px-1 text-[11px] text-slate-500 dark:text-zinc-400">
-            <span>
-              Đan xen từng đoạn · Gốc{' '}
+          {trSearchOverlay}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 py-1 text-[11px] text-slate-500 dark:text-zinc-400 bg-white/90 dark:bg-zinc-900/90 rounded-xl border border-slate-200 dark:border-zinc-800">
+            <span className="pl-1.5">
+              Đan xen · Gốc{' '}
               <strong className="text-slate-700 dark:text-zinc-200">
                 {diffAnalysis.rawCount}
               </strong>{' '}
@@ -4548,21 +5014,71 @@ export function ProofreadTab({
                 {diffAnalysis.trCount}
               </strong>
             </span>
-            <div className="inline-flex items-center gap-1">
+            <div className="inline-flex items-center gap-1 pr-1">
+              <button
+                type="button"
+                data-interleaved-find-btn="1"
+                onClick={() => setTrSearchOpen((o) => !o)}
+                title="Tìm và thay thế trong chương"
+                className={`!min-h-0 p-1.5 rounded-lg border cursor-pointer ${
+                  trSearchOpen
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
+                }`}
+              >
+                <Search className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                data-interleaved-preview-btn="1"
+                onClick={() =>
+                  setViewMode((m) => (m === 'edit' ? 'preview' : 'edit'))
+                }
+                title={viewMode === 'preview' ? 'Chuyển sang Soạn thảo' : 'Xem trước định dạng'}
+                className={`!min-h-0 p-1.5 rounded-lg border cursor-pointer ${
+                  viewMode === 'preview'
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
+                }`}
+              >
+                {viewMode === 'preview' ? (
+                  <Edit3 className="w-3.5 h-3.5" />
+                ) : (
+                  <Eye className="w-3.5 h-3.5" />
+                )}
+              </button>
               <button
                 type="button"
                 onClick={() => setFontSize((s) => Math.max(13, s - 1))}
-                className="!min-h-0 px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
+                className="!min-h-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
               >
                 A-
               </button>
-              <span className="font-mono w-7 text-center">{fontSize}</span>
+              <span className="font-mono w-6 text-center">{fontSize}</span>
               <button
                 type="button"
-                onClick={() => setFontSize((s) => Math.min(24, s + 1))}
-                className="!min-h-0 px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
+                onClick={() => setFontSize((s) => Math.min(22, s + 1))}
+                className="!min-h-0 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-semibold cursor-pointer"
               >
                 A+
+              </button>
+              <button
+                ref={toolsBtnRef}
+                type="button"
+                data-proofread-tools-btn="1"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  setCaseMenuOpen(false)
+                  setToolsMenuOpen((o) => !o)
+                }}
+                title="Đổi dấu ngoặc, cỡ chữ & hiển thị"
+                className={`!min-h-0 p-1.5 rounded-lg border cursor-pointer ${
+                  toolsMenuOpen
+                    ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                    : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
@@ -4669,26 +5185,42 @@ export function ProofreadTab({
                     </div>
 
                     <div className="p-2.5">
-                      <textarea
-                        data-interleaved-tr-input={rowIdx + 1}
-                        aria-label={`Bản dịch đoạn ${rowIdx + 1}`}
-                        rows={estRows}
-                        value={trTextLine}
-                        onChange={(e) =>
-                          handleInterleavedEdit(
-                            row.trLine,
-                            prevTrLine,
-                            e.target.value,
-                          )
-                        }
-                        placeholder="Nhập bản dịch tiếng Việt cho đoạn này..."
-                        style={{
-                          fontSize: `${fontSize}px`,
-                          lineHeight: 1.65,
-                          fontFamily: 'var(--app-font-family)',
-                        }}
-                        className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/50 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-y"
-                      />
+                      {viewMode === 'preview' ? (
+                        <div className="rounded-xl border border-slate-100 dark:border-zinc-800 bg-white dark:bg-zinc-950/40">
+                          <MarkdownPreview
+                            content={trTextLine}
+                            volumeId={selectedVolume.id}
+                            fontSize={fontSize}
+                            showRawAsterisks={showRawAsterisks}
+                            searchQuery={trFind}
+                            searchCaseSensitive={trCase}
+                            searchWholeWord={trWholeWord}
+                            searchRegex={trRegex}
+                            emptyPlaceholder="(Chưa dịch đoạn này)"
+                          />
+                        </div>
+                      ) : (
+                        <textarea
+                          data-interleaved-tr-input={rowIdx + 1}
+                          aria-label={`Bản dịch đoạn ${rowIdx + 1}`}
+                          rows={estRows}
+                          value={trTextLine}
+                          onChange={(e) =>
+                            handleInterleavedEdit(
+                              row.trLine,
+                              prevTrLine,
+                              e.target.value,
+                            )
+                          }
+                          placeholder="Nhập bản dịch tiếng Việt cho đoạn này..."
+                          style={{
+                            fontSize: `${fontSize}px`,
+                            lineHeight: 1.65,
+                            fontFamily: 'var(--app-font-family)',
+                          }}
+                          className="w-full px-2.5 py-1.5 rounded-xl border border-slate-200/80 dark:border-zinc-700/80 bg-white dark:bg-zinc-950/50 text-slate-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-y"
+                        />
+                      )}
                     </div>
                   </div>
                 )
@@ -4912,6 +5444,7 @@ export function ProofreadTab({
                       content={draftText}
                       volumeId={selectedVolume.id}
                       fontSize={fontSize}
+                      showRawAsterisks={showRawAsterisks}
                       searchQuery={trFind}
                       searchCaseSensitive={trCase}
                       searchWholeWord={trWholeWord}
@@ -5068,6 +5601,22 @@ export function ProofreadTab({
                     })
                   }
                 }}
+                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
+              />
+            </label>
+
+            <label
+              className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 cursor-pointer select-none"
+              title="Hiển thị nguyên vẹn mọi dấu sao (*) ở chế độ Xem trước mà không chuyển sang chữ in nghiêng/in đậm."
+            >
+              <span className="text-[11px] font-medium text-slate-700 dark:text-zinc-300">
+                Hiển thị ký hiệu * gốc
+              </span>
+              <input
+                type="checkbox"
+                data-show-raw-asterisks-toggle="1"
+                checked={showRawAsterisks}
+                onChange={(e) => setShowRawAsterisks(e.target.checked)}
                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
               />
             </label>

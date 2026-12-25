@@ -2,7 +2,7 @@ import { BookOpen, FileStack, X } from 'lucide-react'
 import { useCallback, useState } from 'react'
 import { ChapterManagerPanel } from '../components/ChapterManagerPanel'
 import { useViewportLayout } from '../lib/useViewportLayout'
-import type { Series, Volume } from '../types'
+import type { AppNotification, Series, Volume } from '../types'
 
 interface ChaptersPageProps {
   selectedSeries: Series | null
@@ -12,23 +12,33 @@ interface ChaptersPageProps {
     seriesId: number | null,
     preferredVolumeId?: number | null,
   ) => Promise<void>
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
 }
 
 export function ChaptersPage({
   selectedSeries,
   selectedVolume,
   onBackToDashboard,
+  onRefreshVolumes,
+  onNotifySystem,
 }: ChaptersPageProps) {
   const viewport = useViewportLayout()
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
 
-  const notify = useCallback((msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 4500)
-  }, [])
+  const notify = useCallback(
+    (msg: string) => {
+      onNotifySystem?.({
+        level: 'success',
+        title: 'Kho chương',
+        message: msg,
+      })
+    },
+    [onNotifySystem],
+  )
 
   if (!selectedSeries || !selectedVolume) {
     return (
@@ -79,17 +89,15 @@ export function ChaptersPage({
         </div>
       )}
 
-      {toastMsg && (
-        <div className="shrink-0 px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
-          {toastMsg}
-        </div>
-      )}
-
       {/* Viewport-locked Chapter Manager */}
       <ChapterManagerPanel
         volume={selectedVolume}
+        seriesTitle={selectedSeries.title}
         onNotify={notify}
         onError={setErrorMsg}
+        onVolumesChanged={() =>
+          void onRefreshVolumes(selectedSeries.id, selectedVolume.id)
+        }
       />
     </div>
   )

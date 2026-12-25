@@ -513,7 +513,60 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
+              {/* Mobile (<768px) Vertical Cards for 3 Translation Modes */}
+              <div
+                data-guide-modes-cards="1"
+                className="md:hidden space-y-2.5"
+              >
+                {filteredModes.map((row) => (
+                  <div
+                    key={row.mode}
+                    className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-3.5 space-y-2 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-sm text-slate-900 dark:text-zinc-100">
+                        <HighlightText text={row.mode} query={searchQuery} />
+                      </span>
+                      <span className="px-2 py-0.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-[11px] font-medium whitespace-nowrap">
+                        <HighlightText text={row.tokenCost} query={searchQuery} />
+                      </span>
+                    </div>
+                    <div className="text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
+                      Khuyên dùng:{' '}
+                      <HighlightText
+                        text={row.recommendedLang}
+                        query={searchQuery}
+                      />
+                    </div>
+                    <div className="space-y-1 text-slate-600 dark:text-zinc-300 leading-relaxed">
+                      <div>
+                        <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                          Quy tắc:{' '}
+                        </span>
+                        <HighlightText text={row.sourceRule} query={searchQuery} />
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                          Ngữ cảnh:{' '}
+                        </span>
+                        <HighlightText
+                          text={row.contextIncluded}
+                          query={searchQuery}
+                        />
+                      </div>
+                      <div>
+                        <span className="font-semibold text-slate-800 dark:text-zinc-200">
+                          Phù hợp:{' '}
+                        </span>
+                        <HighlightText text={row.bestFor} query={searchQuery} />
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop / Tablet (>=768px) Comparison Table */}
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-zinc-950/70 text-[11px] uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
                     <tr>
@@ -835,7 +888,33 @@ export function GuidePage({ onNavigate }: GuidePageProps) {
                 </div>
               </div>
 
-              <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
+              {/* Mobile (<768px) Vertical Cards for Shortcuts */}
+              <div
+                data-guide-shortcuts-cards="1"
+                className="md:hidden space-y-2"
+              >
+                {filteredShortcuts.map((sc) => (
+                  <div
+                    key={sc.keys}
+                    className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/60 dark:bg-zinc-950/60 p-3 space-y-1 text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-500/15">
+                        <HighlightText text={sc.keys} query={searchQuery} />
+                      </span>
+                      <span className="text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        <HighlightText text={sc.scope} query={searchQuery} />
+                      </span>
+                    </div>
+                    <p className="text-slate-700 dark:text-zinc-200 leading-relaxed">
+                      <HighlightText text={sc.action} query={searchQuery} />
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop / Tablet (>=768px) Shortcuts Table */}
+              <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200 dark:border-zinc-800">
                 <table className="w-full text-left text-xs">
                   <thead className="bg-slate-50 dark:bg-zinc-950/70 text-[11px] uppercase text-slate-500 dark:text-zinc-400 border-b border-slate-200 dark:border-zinc-800">
                     <tr>

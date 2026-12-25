@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections import Counter
 from dataclasses import dataclass
 from typing import Any
@@ -16,14 +17,67 @@ from app.services.languages.base import (
 )
 
 _KO_BRACKET_PATTERNS: list[re.Pattern[str]] = [
-    re.compile(r"《([^《》\n]{1,40})》"),
-    re.compile(r"【([^【】\n]{1,40})】"),
-    re.compile(r"〈([^〈〉\n]{1,40})〉"),
-    re.compile(r"『([^『』\n]{1,40})』"),
-    re.compile(r"「([^「」\n]{1,40})」"),
-    re.compile(r"\[([^\[\]\n]{1,40})\]"),
-    re.compile(r"<([^<>\n]{1,40})>"),
+    re.compile(r"《([^《》\n]{1,45})》"),
+    re.compile(r"【([^【】\n]{1,45})】"),
+    re.compile(r"〈([^〈〉\n]{1,45})〉"),
+    re.compile(r"『([^『』\n]{1,45})』"),
+    re.compile(r"「([^「」\n]{1,45})」"),
+    re.compile(r"\[([^\[\]\n]{1,45})\]"),
+    re.compile(r"<([^<>\n]{1,45})>"),
 ]
+
+# Author Hanja annotations in Korean novels: e.g. 해연(垓埏), 무인(武人), 도인(道人), 길드 해연(垓埏)
+_KO_HANJA_ANNOTATION_RE = re.compile(
+    r"([가-힣]{1,12})\s*[(\（]([\u4E00-\u9FFF\u3400-\u4DBF]{1,10})[)\）]"
+)
+
+# Trailing rank tags on Korean skill / item / title names: e.g. (S), (SS), (L), (E)
+_KO_TRAILING_RANK_RE = re.compile(
+    r"\s*[(\（]\s*(?:SSS|SS|EX|[SABCDEFL])\s*[)\）]\s*$"
+)
+
+# Multi-line system box header: e.g. "[내 새끼가 최고(L)" on line 1 before description
+_KO_MULTILINE_BOX_HEADER_RE = re.compile(
+    r"^\s*[\[〈《【『「<]\s*([^\[\]<>『』「」【】《》〈〉\n]{2,36}?)\s*[(\（]\s*(?:SSS|SS|EX|[SABCDEFL])\s*[)\）]"
+)
+
+# Rank-tagged skill/item/title phrase: e.g. "불굴의 육체(S)", "재생력(S)", "검은 요정의 이어링(A)",
+# "가벼운 천 허리띠(B)", "정신력 업(E)", "마지막 보은(L)", "우리 애가 이렇게나 잘났다(SS)"
+_KO_RANK_TAGGED_RE = re.compile(
+    r"(?:^|[,，·/:\[\]<>『』「」【】《》〈〉“”\"'‘’–—\-\n])\s*"
+    r"([가-힣A-Za-z0-9][가-힣A-Za-z0-9 ]{0,32}?[가-힣A-Za-z0-9])\s*"
+    r"[(\（]\s*(?:SSS|SS|EX|[SABCDEFL])\s*[)\）]"
+)
+
+# System label followed by skill/title/item name: e.g. "양육자 부가 스킬 – 마지막 보답", "칭호: ..."
+_KO_SYSTEM_LABEL_RE = re.compile(
+    r"(?:부가\s*스킬|고유\s*스킬|패시브\s*스킬|액티브\s*스킬|스킬|칭호|아이템|특성|어빌리티)"
+    r"\s*(?:–|—|-|:|：)\s*"
+    r"([^\n,，.!?\[\]<>“”\"'‘’]{2,36})"
+)
+
+# Short 1-char Hangul stems allowed inside specific compound slots (materials / body-action / elements)
+_KO_ALLOWED_SHORT_FIRST: frozenset[str] = frozenset(
+    {"발", "손", "눈", "불", "물", "빛", "피", "검", "창", "활", "용", "신", "천", "철", "금", "은", "흑", "백", "적", "청", "황"}
+)
+_KO_ALLOWED_SHORT_MIDDLE: frozenset[str] = frozenset(
+    {"천", "철", "금", "은", "불", "물", "빛", "피", "얼", "돌", "나무", "가죽"}
+)
+# Sino-Korean 1-char suffixes that indicate domain compound nouns when word length >= 3
+_KO_SINO_DOMAIN_1CHAR_SUFFIXES: dict[str, str] = {
+    "력": "Skill",
+    "술": "Skill",
+    "권": "Skill",
+    "법": "Skill",
+    "검": "Item",
+    "갑": "Item",
+    "석": "Item",
+    "단": "Organization",
+    "제": "Title",
+    "황": "Title",
+    "왕": "Title",
+    "신": "Title",
+}
 
 _HAS_HANGUL_OR_ALPHA_RE = re.compile(r"[가-힣A-Za-z]")
 _ONLY_PUNCT_DIGITS_RE = re.compile(r"^[\d\W_]+$")
@@ -32,7 +86,7 @@ _PURE_SPACE_RE = re.compile(r"^[ \t]+$")
 _PUNCT_TAGS: frozenset[str] = frozenset(
     {"SF", "SP", "SS", "SSO", "SSC", "SE", "SO", "SW", "SB"}
 )
-_NOUN_STEM_TAGS: frozenset[str] = frozenset({"NNG", "NNP", "SL", "SH"})
+_NOUN_STEM_TAGS: frozenset[str] = frozenset({"NNG", "NNP", "SL", "SH", "XR"})
 _PARTICLE_TAGS: frozenset[str] = frozenset(
     {"JKS", "JKC", "JKG", "JKO", "JKB", "JKV", "JKQ", "JX", "JC"}
 )
@@ -320,6 +374,9 @@ _KO_DOMAIN_HEAD_TYPES: dict[str, str] = {
     "감옥": "Place",
     "묘지": "Place",
     "제단": "Place",
+    "쇼핑몰": "Place",
+    "상점": "Place",
+    "시장": "Place",
     # Organization
     "길드": "Organization",
     "협회": "Organization",
@@ -382,6 +439,20 @@ _KO_DOMAIN_HEAD_TYPES: dict[str, str] = {
     "오러": "Skill",
     "어빌리티": "Skill",
     "특성": "Skill",
+    "육체": "Skill",
+    "업": "Skill",
+    "다운": "Skill",
+    "강화": "Skill",
+    "저항": "Skill",
+    "재생": "Skill",
+    "재생력": "Skill",
+    "회복": "Skill",
+    "폭발": "Skill",
+    "보호": "Skill",
+    "방패": "Skill",
+    "구르기": "Skill",
+    "보답": "Skill",
+    "보은": "Skill",
     # Item
     "갑옷": "Item",
     "갑주": "Item",
@@ -399,6 +470,10 @@ _KO_DOMAIN_HEAD_TYPES: dict[str, str] = {
     "반지": "Item",
     "목걸이": "Item",
     "귀걸이": "Item",
+    "이어링": "Item",
+    "허리띠": "Item",
+    "벨트": "Item",
+    "장갑": "Item",
     "팔찌": "Item",
     "투구": "Item",
     "건틀릿": "Item",
@@ -548,16 +623,28 @@ class _EojeolInfo:
     is_domain_head: bool
 
 
-def _match_domain_head(component_norm: str) -> str | None:
-    """Return suggested_type if component matches or ends with a known Korean domain head."""
+def _match_domain_head(
+    component_norm: str, extra_heads: set[str] | None = None
+) -> str | None:
+    """Return suggested_type if component matches or ends with a known Korean domain head or Sino-Korean suffix."""
     if not component_norm:
         return None
     exact = _KO_DOMAIN_HEAD_TYPES.get(component_norm)
     if exact is not None:
         return exact
+    if extra_heads:
+        if component_norm in extra_heads:
+            return "Concept"
+        for eh in extra_heads:
+            if len(eh) >= 2 and component_norm.endswith(eh):
+                return "Concept"
     for suffix, ttype in _KO_DOMAIN_SUFFIXES_MULTI:
         if component_norm.endswith(suffix):
             return ttype
+    if len(component_norm) >= 3:
+        last_ch = component_norm[-1]
+        if last_ch in _KO_SINO_DOMAIN_1CHAR_SUFFIXES:
+            return _KO_SINO_DOMAIN_1CHAR_SUFFIXES[last_ch]
     return None
 
 
@@ -617,8 +704,14 @@ def _split_line_into_clauses(tokens: list[Any], line: str) -> list[list[list[Any
     return clauses
 
 
-def _classify_eojeol(ej_tokens: list[Any], line: str) -> _EojeolInfo | None:
-    """Classify one Eojeol into bare_noun, noun_with_jkg, noun_with_particle, modifier, or None."""
+def _classify_eojeol(
+    ej_tokens: list[Any],
+    line: str,
+    *,
+    extra_heads: set[str] | None = None,
+    stopwords: frozenset[str] = _KO_STOPWORDS,
+) -> _EojeolInfo | None:
+    """Classify one Eojeol into bare_noun, noun_with_jkg, noun_with_particle, verbal_noun, modifier, or None."""
     if not ej_tokens:
         return None
 
@@ -655,7 +748,7 @@ def _classify_eojeol(ej_tokens: list[Any], line: str) -> _EojeolInfo | None:
         stem_norm = normalize_term_key(stem_surface)
         if stem_norm:
             tail = ej_tokens[idx:]
-            is_domain = _match_domain_head(stem_norm) is not None
+            is_domain = _match_domain_head(stem_norm, extra_heads) is not None
             if not tail:
                 return _EojeolInfo(
                     kind="bare_noun",
@@ -696,8 +789,50 @@ def _classify_eojeol(ej_tokens: list[Any], line: str) -> _EojeolInfo | None:
                     is_domain_head=is_domain,
                 )
 
-    # Step B: Short literary / fantasy modifiers (surface allowlist or safe MM)
+    # Step A2: Nominalized action verb (VV / VV-I + ETN '기' [+ optional particles/copula]), e.g. '구르기', '베기'
+    if (
+        len(ej_tokens) >= 2
+        and ej_tokens[0].tag.startswith("VV")
+        and ej_tokens[1].tag == "ETN"
+        and ej_tokens[1].form == "기"
+    ):
+        v_end = max(int(t.start) + int(t.len) for t in ej_tokens[:2])
+        v_stem = line[start:v_end].strip()
+        v_norm = normalize_term_key(v_stem)
+        v_tail = ej_tokens[2:]
+        tail_ok = not v_tail or (
+            all(t.tag in _PARTICLE_TAGS for t in v_tail)
+            or (v_tail[0].tag == "VCP" and all(t.tag in _COPULA_END_TAGS for t in v_tail))
+        )
+        if v_norm and len(v_norm) >= 2 and tail_ok:
+            return _EojeolInfo(
+                kind="verbal_noun",
+                surface=surface,
+                stem=v_stem,
+                stem_norm=v_norm,
+                display=v_stem,
+                has_nnp=False,
+                is_domain_head=_match_domain_head(v_norm, extra_heads) is not None,
+            )
+
+    # Step B: Short literary / fantasy modifiers (surface allowlist, VA+ETM adnominals like '가벼운'/'검은', or safe MM)
     if surface_norm in _KO_MODIFIERS:
+        return _EojeolInfo(
+            kind="modifier",
+            surface=surface,
+            stem=surface,
+            stem_norm=surface_norm,
+            display=surface,
+            has_nnp=False,
+            is_domain_head=False,
+        )
+    if (
+        len(ej_tokens) == 2
+        and ej_tokens[0].tag.startswith("VA")
+        and ej_tokens[1].tag == "ETM"
+        and 2 <= len(surface_norm) <= 4
+        and surface_norm not in stopwords
+    ):
         return _EojeolInfo(
             kind="modifier",
             surface=surface,
@@ -711,7 +846,7 @@ def _classify_eojeol(ej_tokens: list[Any], line: str) -> _EojeolInfo | None:
         len(ej_tokens) == 1
         and ej_tokens[0].tag == "MM"
         and len(surface_norm) >= 2
-        and surface_norm not in _KO_STOPWORDS
+        and surface_norm not in stopwords
     ):
         return _EojeolInfo(
             kind="modifier",
@@ -727,43 +862,108 @@ def _classify_eojeol(ej_tokens: list[Any], line: str) -> _EojeolInfo | None:
 
 
 def _can_end_phrase(ej: _EojeolInfo | None) -> bool:
-    return ej is not None and ej.kind in ("bare_noun", "noun_with_particle", "noun_with_jkg")
+    return ej is not None and ej.kind in ("bare_noun", "noun_with_particle", "noun_with_jkg", "verbal_noun")
+
+
+def _clean_structured_term(raw: str) -> str:
+    """Strip outer quotes/brackets and trailing rank tags like (S), (SS), (L) from a structured skill/item name."""
+    cleaned = unicodedata.normalize("NFKC", raw or "").strip()
+    cleaned = cleaned.strip(" \t[]<>『』「」【】《》〈〉“”\"'‘’–—-:")
+    cleaned = _KO_TRAILING_RANK_RE.sub("", cleaned).strip()
+    cleaned = cleaned.strip(" \t[]<>『』「」【】《》〈〉“”\"'‘’–—-:")
+    return cleaned
 
 
 class KoreanPlugin(BaseLanguagePlugin):
-    """Korean glossary term extractor with per-volume OOV learning and compound phrase extraction."""
+    """Korean glossary term extractor with per-volume OOV learning, Hanja notes, structured skill/title capture & compound phrases."""
 
     lang_code = "ko"
 
     def extract_terms(
-        self, texts: list[str], *, min_freq: int = 1
+        self,
+        texts: list[str],
+        *,
+        min_freq: int = 1,
+        custom_heads: set[str] | None = None,
+        custom_stopwords: set[str] | None = None,
     ) -> list[ExtractedTerm]:
         full_text = "\n".join(t for t in texts if t)
         if not full_text.strip():
             return []
 
+        extra_heads = {normalize_term_key(h) for h in (custom_heads or set()) if normalize_term_key(h)}
+        effective_stopwords = (
+            _KO_STOPWORDS | {normalize_term_key(s) for s in custom_stopwords if normalize_term_key(s)}
+            if custom_stopwords
+            else _KO_STOPWORDS
+        )
+
         bracket_counts: Counter[str] = Counter()
         bracket_originals: dict[str, str] = {}
         in_brackets_keys: set[str] = set()
+        hanja_notes: dict[str, str] = {}
+        suggested_types: dict[str, str] = {}
 
-        # Pass 1: Bracketed terms (Skills, System boxes, Titles, etc.)
-        for pattern in _KO_BRACKET_PATTERNS:
-            for match in pattern.finditer(full_text):
-                term = match.group(1).strip()
-                if not term or len(term) > 35:
-                    continue
-                if any(p in term for p in (".", "!", "?", "…")) and len(term) > 20:
-                    continue
-                if not _HAS_HANGUL_OR_ALPHA_RE.search(term) or _ONLY_PUNCT_DIGITS_RE.match(term):
-                    continue
-                norm = normalize_term_key(term)
-                if not norm:
-                    continue
+        def _record_structured(raw_term: str, *, default_type: str | None = None) -> None:
+            term = _clean_structured_term(raw_term)
+            if not term or len(term) < 2 or len(term) > 35:
+                return
+            if any(p in term for p in (".", "!", "?", "…")) and len(term) > 20:
+                return
+            if not _HAS_HANGUL_OR_ALPHA_RE.search(term) or _ONLY_PUNCT_DIGITS_RE.match(term):
+                return
+            norm = normalize_term_key(term)
+            if not norm or norm in effective_stopwords:
+                return
+            bracket_counts[norm] += 1
+            bracket_originals.setdefault(norm, term)
+            in_brackets_keys.add(norm)
+            if default_type:
+                suggested_types.setdefault(norm, default_type)
+
+        # Pass 0: Author Hanja annotations (e.g. 길드 해연(垓埏), 무인(武人), 도인(道人))
+        for m in _KO_HANJA_ANNOTATION_RE.finditer(full_text):
+            ko_word = m.group(1).strip()
+            hanja_str = m.group(2).strip()
+            norm = normalize_term_key(ko_word)
+            if norm and len(norm) >= 2 and hanja_str:
+                hanja_notes.setdefault(norm, hanja_str)
                 bracket_counts[norm] += 1
-                bracket_originals.setdefault(norm, term)
+                bracket_originals.setdefault(norm, ko_word)
                 in_brackets_keys.add(norm)
 
-        lines = [line.strip() for line in full_text.splitlines() if line.strip()]
+        # Strip inline (Hanja) for subsequent matching passes so plain Hangul counts unify across chapters
+        clean_text = _KO_HANJA_ANNOTATION_RE.sub(r"\1", full_text)
+
+        # Pass 1a: Bracketed terms (Skills, System boxes, Titles, etc.) — auto-strip trailing (S/A/B/L) rank tag
+        for pattern in _KO_BRACKET_PATTERNS:
+            for match in pattern.finditer(clean_text):
+                _record_structured(match.group(1))
+
+        # Pass 1b: Multi-line system box headers like "[내 새끼가 최고(L)"
+        for line in clean_text.splitlines():
+            m_box = _KO_MULTILINE_BOX_HEADER_RE.match(line)
+            if m_box:
+                _record_structured(m_box.group(1), default_type="Skill")
+
+        # Pass 1c: Rank-tagged skills / items / titles: "불굴의 육체(S)", "우리 애가 이렇게나 잘났다(SS)"
+        for match in _KO_RANK_TAGGED_RE.finditer(clean_text):
+            cand = re.sub(
+                r"^(?:과|와|및|의|은|는|이|가|을|를|에|도|로|으로|에서|부터|까지)\s+",
+                "",
+                match.group(1).strip(),
+            ).strip()
+            # Avoid capturing long dialogue clauses before rank tags; keep <= 28 chars & <= 5 words
+            if cand and len(cand) <= 28 and len(cand.split()) <= 5:
+                _record_structured(cand)
+
+        # Pass 1d: System labels ("스킬 – 마지막 보답", "칭호: ...", "아이템: ...")
+        for match in _KO_SYSTEM_LABEL_RE.finditer(clean_text):
+            cand = match.group(1).strip()
+            if len(cand) <= 28 and len(cand.split()) <= 5:
+                _record_structured(cand, default_type="Skill")
+
+        lines = [line.strip() for line in clean_text.splitlines() if line.strip()]
 
         # Layer 1: Fresh per-volume local Kiwi instance + OOV proper-noun learning
         kiwi = Kiwi()
@@ -784,7 +984,6 @@ class KoreanPlugin(BaseLanguagePlugin):
 
         single_counts: Counter[str] = Counter()
         single_originals: dict[str, str] = {}
-        suggested_types: dict[str, str] = {}
 
         phrase_counts: Counter[str] = Counter()
         phrase_originals: dict[str, str] = {}
@@ -795,6 +994,7 @@ class KoreanPlugin(BaseLanguagePlugin):
             display_parts: tuple[str, ...],
             stem_norms: tuple[str, ...],
             first_ej: _EojeolInfo,
+            last_ej: _EojeolInfo,
         ) -> None:
             phrase_text = " ".join(display_parts)
             phrase_norm = normalize_term_key(phrase_text)
@@ -808,13 +1008,23 @@ class KoreanPlugin(BaseLanguagePlugin):
             in_br = phrase_norm in in_brackets_keys
             first_stem = stem_norms[0]
             last_stem = stem_norms[-1]
+            last_is_domain = _match_domain_head(last_stem, extra_heads) is not None
+            is_action_skill = (
+                last_ej.kind == "verbal_noun" and first_stem in _KO_ALLOWED_SHORT_FIRST
+            )
 
             if not in_br:
-                if first_stem in _KO_STOPWORDS or last_stem in _KO_STOPWORDS:
+                if first_stem in effective_stopwords and not is_action_skill:
                     return
-                if len(first_stem) < 2 and first_ej.kind != "modifier":
+                if last_stem in effective_stopwords:
                     return
-                if len(last_stem) < 2 and _match_domain_head(last_stem) is None:
+                if (
+                    len(first_stem) < 2
+                    and first_ej.kind != "modifier"
+                    and not (first_stem in _KO_ALLOWED_SHORT_FIRST and (last_is_domain or is_action_skill))
+                ):
+                    return
+                if len(last_stem) < 2 and not last_is_domain:
                     return
 
             phrase_counts[phrase_norm] += 1
@@ -827,7 +1037,7 @@ class KoreanPlugin(BaseLanguagePlugin):
             if not tokens:
                 continue
 
-            # 2a. Preserve single-word NNG/NNP extraction (directly adjacent, no space)
+            # 2a. Single-word NNG/NNP (+ attached Sino-Korean XSN suffix like 력/제/술/권/화, excluding plural 들)
             i = 0
             n = len(tokens)
             while i < n:
@@ -839,7 +1049,10 @@ class KoreanPlugin(BaseLanguagePlugin):
                     j = i + 1
                     while j < n:
                         nxt = tokens[j]
-                        if nxt.tag in ("NNG", "NNP") and nxt.start == end_pos:
+                        if nxt.start == end_pos and (
+                            nxt.tag in ("NNG", "NNP")
+                            or (nxt.tag == "XSN" and nxt.form != "들")
+                        ):
                             form += nxt.form
                             end_pos = nxt.start + nxt.len
                             has_nnp = has_nnp or (nxt.tag == "NNP")
@@ -854,7 +1067,7 @@ class KoreanPlugin(BaseLanguagePlugin):
                         norm
                         and (len(norm) >= 2 or in_br)
                         and not _ONLY_PUNCT_DIGITS_RE.match(norm)
-                        and (norm not in _KO_STOPWORDS or in_br)
+                        and (norm not in effective_stopwords or in_br)
                     ):
                         single_counts[norm] += 1
                         single_originals.setdefault(norm, cleaned)
@@ -867,7 +1080,15 @@ class KoreanPlugin(BaseLanguagePlugin):
             # 2b. Group tokens into Eojeol clauses and extract 2–3 Eojeol compound phrases
             clauses = _split_line_into_clauses(tokens, line)
             for raw_clause in clauses:
-                classified = [_classify_eojeol(ej, line) for ej in raw_clause]
+                classified = [
+                    _classify_eojeol(
+                        ej,
+                        line,
+                        extra_heads=extra_heads,
+                        stopwords=effective_stopwords,
+                    )
+                    for ej in raw_clause
+                ]
                 for ej in classified:
                     if ej is not None:
                         component_counts[ej.stem_norm] += 1
@@ -884,24 +1105,26 @@ class KoreanPlugin(BaseLanguagePlugin):
                         if _can_end_phrase(e2):
                             assert e2 is not None
                             if e1.kind == "bare_noun":
-                                # Avoid appositive bleed: generic domain head + proper noun
                                 if not (e1.is_domain_head and not e1.has_nnp and e2.has_nnp):
                                     record_phrase(
                                         (e1.stem, e2.stem),
                                         (e1.stem_norm, e2.stem_norm),
                                         e1,
+                                        e2,
                                     )
                             elif e1.kind == "noun_with_jkg":
                                 record_phrase(
                                     (e1.display, e2.stem),
                                     (e1.stem_norm, e2.stem_norm),
                                     e1,
+                                    e2,
                                 )
                             elif e1.kind == "modifier":
                                 record_phrase(
                                     (e1.display, e2.stem),
                                     (e1.stem_norm, e2.stem_norm),
                                     e1,
+                                    e2,
                                 )
 
                     # 3-eojeol compound phrases
@@ -925,12 +1148,14 @@ class KoreanPlugin(BaseLanguagePlugin):
                                         (e1.stem, e2.stem, e3.stem),
                                         (e1.stem_norm, e2.stem_norm, e3.stem_norm),
                                         e1,
+                                        e3,
                                     )
                             elif e1.kind == "noun_with_jkg" and e2.kind == "bare_noun":
                                 record_phrase(
                                     (e1.display, e2.stem, e3.stem),
                                     (e1.stem_norm, e2.stem_norm, e3.stem_norm),
                                     e1,
+                                    e3,
                                 )
                             elif e1.kind == "bare_noun" and e2.kind == "noun_with_jkg":
                                 if not (e1.is_domain_head and not e1.has_nnp and e2.has_nnp):
@@ -938,12 +1163,23 @@ class KoreanPlugin(BaseLanguagePlugin):
                                         (e1.stem, e2.display, e3.stem),
                                         (e1.stem_norm, e2.stem_norm, e3.stem_norm),
                                         e1,
+                                        e3,
                                     )
                             elif e1.kind == "modifier" and e2.kind == "bare_noun":
+                                if len(e2.stem_norm) >= 2 or e2.stem_norm in _KO_ALLOWED_SHORT_MIDDLE:
+                                    record_phrase(
+                                        (e1.display, e2.stem, e3.stem),
+                                        (e1.stem_norm, e2.stem_norm, e3.stem_norm),
+                                        e1,
+                                        e3,
+                                    )
+                            elif e1.kind == "modifier" and e2.kind == "noun_with_jkg":
+                                # e.g. 검은 요정의 이어링
                                 record_phrase(
-                                    (e1.display, e2.stem, e3.stem),
+                                    (e1.display, e2.display, e3.stem),
                                     (e1.stem_norm, e2.stem_norm, e3.stem_norm),
                                     e1,
+                                    e3,
                                 )
 
         # Layer 3: Anti-noise filtering (Domain Heads vs Dice cohesion) + Sub-phrase pruning
@@ -951,7 +1187,7 @@ class KoreanPlugin(BaseLanguagePlugin):
         for p_norm, p_freq in phrase_counts.items():
             in_br = p_norm in in_brackets_keys
             comps = phrase_components[p_norm]
-            domain_type = _match_domain_head(comps[-1])
+            domain_type = _match_domain_head(comps[-1], extra_heads)
 
             if domain_type is not None or in_br:
                 if p_freq >= min_freq:
@@ -998,11 +1234,10 @@ class KoreanPlugin(BaseLanguagePlugin):
                 or single_originals.get(norm)
                 or norm
             )
-            # Infer domain type for bracketed multi-word phrases too if not yet set
             stype = suggested_types.get(norm)
             if stype is None:
                 last_part = norm.split()[-1] if norm else ""
-                stype = _match_domain_head(last_part) or "Concept"
+                stype = _match_domain_head(last_part, extra_heads) or "Concept"
 
             results.append(
                 ExtractedTerm(
@@ -1012,6 +1247,7 @@ class KoreanPlugin(BaseLanguagePlugin):
                     reading="",
                     suggested_type=stype,
                     in_brackets=norm in in_brackets_keys,
+                    source_note=hanja_notes.get(norm, ""),
                 )
             )
 

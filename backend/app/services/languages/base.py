@@ -133,16 +133,22 @@ class ExtractedTerm:
     reading: str = ""
     suggested_type: str = "Concept"
     in_brackets: bool = False
+    source_note: str = ""
 
 
 class BaseLanguagePlugin(ABC):
-    """Base contract for JA (SudachiPy), ZH (jieba), and KO (kiwipiepy) NLP plugins."""
+    """Base contract for JA (SudachiPy), ZH (jieba), KO (kiwipiepy), and EN (spaCy) NLP plugins."""
 
     lang_code: str = ""
 
     @abstractmethod
     def extract_terms(
-        self, texts: list[str], *, min_freq: int = 1
+        self,
+        texts: list[str],
+        *,
+        min_freq: int = 1,
+        custom_heads: set[str] | None = None,
+        custom_stopwords: set[str] | None = None,
     ) -> list[ExtractedTerm]:
         """Extract candidate glossary terms and frequencies from raw chapter texts."""
 

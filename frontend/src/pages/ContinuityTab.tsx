@@ -55,6 +55,7 @@ import {
   isDataEqual,
   setCached,
 } from '../lib/viewCache'
+import { useScrollHideHeader } from '../lib/useScrollHideHeader'
 import { useViewportLayout } from '../lib/useViewportLayout'
 import type {
   AppNotification,
@@ -154,9 +155,15 @@ export function ContinuityTab({
   thinkingLevelOverride = null,
   onSaveStateChange,
   onProgressChange,
+  onNotifySystem,
 }: ContinuityTabProps) {
   const viewport = useViewportLayout()
   const isCardMode = viewport.width < 768
+  const mobileRosterScrollRef = useRef<HTMLDivElement | null>(null)
+  const { hidden: mobileFilterHidden } = useScrollHideHeader({
+    enabled: isCardMode,
+    scrollElementRef: mobileRosterScrollRef,
+  })
   const [subTab, setSubTab] = useState<ContinuitySubTab>(
     loadSavedContinuitySubTab,
   )
@@ -240,6 +247,12 @@ export function ContinuityTab({
     {},
   )
   const [pairDrafts, setPairDrafts] = useState<Record<number, string>>({})
+  const [narrativeDrafts, setNarrativeDrafts] = useState<Record<number, string>>(
+    {},
+  )
+  const [conditionDrafts, setConditionDrafts] = useState<Record<number, string>>(
+    {},
+  )
   const [noteDrafts, setNoteDrafts] = useState<Record<number, string>>({})
   const [rtasDrafts, setRtasDrafts] = useState<Record<number, string>>({})
   const [relSaveStatus, setRelSaveStatus] = useState<
@@ -266,6 +279,8 @@ export function ContinuityTab({
     source_char_id: 0,
     target_char_id: 0,
     pair_pronoun: 'Tôi-Cậu',
+    narrative_pronoun: '',
+    condition_note: '',
     notes: '',
     evidence_quote: '',
     is_locked: false,
@@ -273,13 +288,13 @@ export function ContinuityTab({
 
   // Feedback
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
 
   const notify = (msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 4500)
+    onNotifySystem?.({
+      level: 'success',
+      title: 'Nhân vật và Xưng hô',
+      message: msg,
+    })
   }
 
   const seriesId = selectedSeries?.id ?? null
@@ -344,14 +359,20 @@ export function ContinuityTab({
     setCharPairDrafts(nextCharPairs)
 
     const nextPairs: Record<number, string> = {}
+    const nextNarratives: Record<number, string> = {}
+    const nextConditions: Record<number, string> = {}
     const nextNotes: Record<number, string> = {}
     const nextRtas: Record<number, string> = {}
     bundle.relationships.forEach((r) => {
       nextPairs[r.id] = r.pair_pronoun
+      nextNarratives[r.id] = r.narrative_pronoun ?? ''
+      nextConditions[r.id] = r.condition_note ?? ''
       nextNotes[r.id] = r.notes
       nextRtas[r.id] = r.rtas_score.toFixed(1)
     })
     setPairDrafts(nextPairs)
+    setNarrativeDrafts(nextNarratives)
+    setConditionDrafts(nextConditions)
     setNoteDrafts(nextNotes)
     setRtasDrafts(nextRtas)
   }, [])
@@ -753,6 +774,14 @@ export function ContinuityTab({
       prev.map((r) => (r.id === updated.id ? updated : r)),
     )
     setPairDrafts((prev) => ({ ...prev, [updated.id]: updated.pair_pronoun }))
+    setNarrativeDrafts((prev) => ({
+      ...prev,
+      [updated.id]: updated.narrative_pronoun ?? '',
+    }))
+    setConditionDrafts((prev) => ({
+      ...prev,
+      [updated.id]: updated.condition_note ?? '',
+    }))
     setNoteDrafts((prev) => ({ ...prev, [updated.id]: updated.notes }))
     setRtasDrafts((prev) => ({
       ...prev,
@@ -762,10 +791,18 @@ export function ContinuityTab({
 
   const handleAutoSaveRel = async (
     rel: RelationshipItem,
-    patch: { pair_pronoun?: string; notes?: string; rtas_score?: number },
+    patch: {
+      pair_pronoun?: string
+      narrative_pronoun?: string
+      condition_note?: string
+      notes?: string
+      rtas_score?: number
+    },
   ) => {
     const cleanPatch: {
       pair_pronoun?: string
+      narrative_pronoun?: string
+      condition_note?: string
       notes?: string
       rtas_score?: number
     } = {}
@@ -774,6 +811,20 @@ export function ContinuityTab({
       const nextPair = patch.pair_pronoun.trim()
       if (nextPair !== (rel.pair_pronoun || '').trim()) {
         cleanPatch.pair_pronoun = nextPair
+        hasDiff = true
+      }
+    }
+    if (patch.narrative_pronoun !== undefined) {
+      const nextNar = patch.narrative_pronoun.trim()
+      if (nextNar !== (rel.narrative_pronoun || '').trim()) {
+        cleanPatch.narrative_pronoun = nextNar
+        hasDiff = true
+      }
+    }
+    if (patch.condition_note !== undefined) {
+      const nextCond = patch.condition_note.trim()
+      if (nextCond !== (rel.condition_note || '').trim()) {
+        cleanPatch.condition_note = nextCond
         hasDiff = true
       }
     }
@@ -841,6 +892,16 @@ export function ContinuityTab({
       }
       const updated = await approveRelationship(rel.id, {
         pair_pronoun: pairVal,
+        narrative_pronoun: (
+          narrativeDrafts[rel.id] ??
+          rel.narrative_pronoun ??
+          ''
+        ).trim(),
+        condition_note: (
+          conditionDrafts[rel.id] ??
+          rel.condition_note ??
+          ''
+        ).trim(),
         notes: noteDrafts[rel.id] ?? rel.notes,
         is_locked: lockAfter,
       })
@@ -887,6 +948,16 @@ export function ContinuityTab({
       const nextLock = !rel.is_locked
       const updated = await updateRelationship(rel.id, {
         pair_pronoun: (pairDrafts[rel.id] ?? rel.pair_pronoun).trim(),
+        narrative_pronoun: (
+          narrativeDrafts[rel.id] ??
+          rel.narrative_pronoun ??
+          ''
+        ).trim(),
+        condition_note: (
+          conditionDrafts[rel.id] ??
+          rel.condition_note ??
+          ''
+        ).trim(),
         notes: noteDrafts[rel.id] ?? rel.notes,
         is_locked: nextLock,
         needs_review: nextLock ? false : rel.needs_review,
@@ -925,6 +996,8 @@ export function ContinuityTab({
         target_char_id: newRelForm.target_char_id,
         valid_from_vol: selectedVolume.volume_number,
         pair_pronoun: newRelForm.pair_pronoun,
+        narrative_pronoun: newRelForm.narrative_pronoun.trim(),
+        condition_note: newRelForm.condition_note.trim(),
         notes: newRelForm.notes,
         evidence_quote: newRelForm.evidence_quote,
         needs_review: !newRelForm.is_locked,
@@ -1284,12 +1357,6 @@ export function ContinuityTab({
         </div>
       )}
 
-      {toastMsg && (
-        <div className="shrink-0 px-4 py-2.5 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
-          {toastMsg}
-        </div>
-      )}
-
       {/* SUB-TAB 1: ROSTER & SUB-ARC */}
       {subTab === 'roster' && (
         <div
@@ -1299,7 +1366,13 @@ export function ContinuityTab({
               : 'flex-1 min-h-0 flex flex-col overflow-hidden gap-3'
           }
         >
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+          <div
+            className={`shrink-0 flex flex-wrap items-center justify-between gap-3 transition-all duration-200 ${
+              isCardMode && mobileFilterHidden
+                ? 'max-h-0 opacity-0 overflow-hidden pointer-events-none'
+                : 'max-h-60 opacity-100'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(
@@ -1405,8 +1478,9 @@ export function ContinuityTab({
             <TableLoadingBar active={revalidating} />
             {isCardMode ? (
               <div
+                ref={mobileRosterScrollRef}
                 data-continuity-card-list="1"
-                className="divide-y divide-slate-100 dark:divide-zinc-800"
+                className="divide-y divide-slate-100 dark:divide-zinc-800 overflow-y-auto"
               >
                 {!hasLoaded && revalidating && filteredCharacters.length === 0 ? (
                   <div className="p-4 space-y-2.5">
@@ -1953,7 +2027,13 @@ export function ContinuityTab({
               : 'flex-1 min-h-0 flex flex-col overflow-hidden gap-3'
           }
         >
-          <div className="shrink-0 flex flex-wrap items-center justify-between gap-3">
+          <div
+            className={`shrink-0 flex flex-wrap items-center justify-between gap-3 transition-all duration-200 ${
+              isCardMode && mobileFilterHidden
+                ? 'max-h-0 opacity-0 overflow-hidden pointer-events-none'
+                : 'max-h-64 opacity-100'
+            }`}
+          >
             <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
               <div className="flex flex-wrap items-center gap-1.5 text-xs">
                 {(
@@ -2022,6 +2102,8 @@ export function ContinuityTab({
                   source_char_id: characters[0]?.id ?? 0,
                   target_char_id: characters[1]?.id ?? 0,
                   pair_pronoun: 'Tôi-Cậu',
+                  narrative_pronoun: '',
+                  condition_note: '',
                   notes: '',
                   evidence_quote: '',
                   is_locked: false,
@@ -2045,11 +2127,16 @@ export function ContinuityTab({
             </div>
           ) : isCardMode ? (
             <div
+              ref={mobileRosterScrollRef}
               data-continuity-review-cards="1"
-              className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs divide-y divide-slate-100 dark:divide-zinc-800"
+              className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-y-auto shadow-xs divide-y divide-slate-100 dark:divide-zinc-800"
             >
               {filteredRelationships.map((rel, idx) => {
                 const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
+                const currentNarrative =
+                  narrativeDrafts[rel.id] ?? rel.narrative_pronoun ?? ''
+                const currentCondition =
+                  conditionDrafts[rel.id] ?? rel.condition_note ?? ''
                 const currentNotes = noteDrafts[rel.id] ?? rel.notes
                 const currentRtasStr =
                   rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
@@ -2158,6 +2245,45 @@ export function ContinuityTab({
                       />
                     </div>
 
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      <input
+                        type="text"
+                        data-rel-narrative-input={rel.id}
+                        value={currentNarrative}
+                        placeholder="Dẫn truyện: hắn / y / cô ấy..."
+                        onChange={(e) =>
+                          setNarrativeDrafts((prev) => ({
+                            ...prev,
+                            [rel.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={(e) =>
+                          void handleAutoSaveRel(rel, {
+                            narrative_pronoun: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/60 text-xs"
+                      />
+                      <input
+                        type="text"
+                        data-rel-condition-input={rel.id}
+                        value={currentCondition}
+                        placeholder="Điều kiện: khi riêng tư / trước đông người..."
+                        onChange={(e) =>
+                          setConditionDrafts((prev) => ({
+                            ...prev,
+                            [rel.id]: e.target.value,
+                          }))
+                        }
+                        onBlur={(e) =>
+                          void handleAutoSaveRel(rel, {
+                            condition_note: e.target.value,
+                          })
+                        }
+                        className="w-full px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50/70 dark:bg-zinc-950/60 text-xs"
+                      />
+                    </div>
+
                     <input
                       type="text"
                       value={currentNotes}
@@ -2255,6 +2381,10 @@ export function ContinuityTab({
                   <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
                     {filteredRelationships.map((rel, idx) => {
                       const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
+                      const currentNarrative =
+                        narrativeDrafts[rel.id] ?? rel.narrative_pronoun ?? ''
+                      const currentCondition =
+                        conditionDrafts[rel.id] ?? rel.condition_note ?? ''
                       const currentNotes = noteDrafts[rel.id] ?? rel.notes
                       const currentRtasStr =
                         rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
@@ -2344,7 +2474,7 @@ export function ContinuityTab({
                             </div>
                           </td>
 
-                          <td className="px-2.5 py-2">
+                          <td className="px-2.5 py-2 space-y-1">
                             <PronounCombobox
                               value={currentPair}
                               placeholder="Chọn hoặc gõ..."
@@ -2361,6 +2491,29 @@ export function ContinuityTab({
                                 })
                               }
                               inputClassName="px-2.5 py-1.5 text-xs font-semibold"
+                            />
+                            <input
+                              type="text"
+                              data-rel-narrative-input={rel.id}
+                              aria-label={`Xưng hô dẫn truyện ${rel.source_name} tới ${rel.target_name}`}
+                              value={currentNarrative}
+                              onChange={(e) =>
+                                setNarrativeDrafts((prev) => ({
+                                  ...prev,
+                                  [rel.id]: e.target.value,
+                                }))
+                              }
+                              onBlur={(e) =>
+                                void handleAutoSaveRel(rel, {
+                                  narrative_pronoun: e.target.value,
+                                })
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') e.currentTarget.blur()
+                              }}
+                              placeholder="Dẫn truyện: hắn / y..."
+                              title="Cách gọi nhân vật này trong lời dẫn truyện"
+                              className="w-full px-2 py-0.5 text-[11px] rounded-md border border-slate-200/70 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 text-slate-700 dark:text-zinc-300 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
                             />
                           </td>
 
@@ -2391,29 +2544,53 @@ export function ContinuityTab({
                           </td>
 
                           <td className="px-2.5 py-2 space-y-1">
-                            <input
-                              type="text"
-                              aria-label={`Ghi chú ${rel.source_name} tới ${rel.target_name}`}
-                              value={currentNotes}
-                              onChange={(e) =>
-                                setNoteDrafts((prev) => ({
-                                  ...prev,
-                                  [rel.id]: e.target.value,
-                                }))
-                              }
-                              onBlur={() =>
-                                void handleAutoSaveRel(rel, {
-                                  notes: currentNotes,
-                                })
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') {
-                                  e.currentTarget.blur()
+                            <div className="grid grid-cols-1 xl:grid-cols-2 gap-1">
+                              <input
+                                type="text"
+                                data-rel-condition-input={rel.id}
+                                aria-label={`Điều kiện chuyển xưng hô ${rel.source_name} tới ${rel.target_name}`}
+                                value={currentCondition}
+                                onChange={(e) =>
+                                  setConditionDrafts((prev) => ({
+                                    ...prev,
+                                    [rel.id]: e.target.value,
+                                  }))
                                 }
-                              }}
-                              placeholder="Ghi chú quan hệ / sắc thái..."
-                              className="w-full px-2 py-1 text-xs rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-400 bg-transparent focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
-                            />
+                                onBlur={(e) =>
+                                  void handleAutoSaveRel(rel, {
+                                    condition_note: e.target.value,
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') e.currentTarget.blur()
+                                }}
+                                placeholder="Điều kiện: khi riêng tư / đông người..."
+                                className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200/70 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 focus:border-indigo-400 focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                              />
+                              <input
+                                type="text"
+                                aria-label={`Ghi chú ${rel.source_name} tới ${rel.target_name}`}
+                                value={currentNotes}
+                                onChange={(e) =>
+                                  setNoteDrafts((prev) => ({
+                                    ...prev,
+                                    [rel.id]: e.target.value,
+                                  }))
+                                }
+                                onBlur={() =>
+                                  void handleAutoSaveRel(rel, {
+                                    notes: currentNotes,
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.currentTarget.blur()
+                                  }
+                                }}
+                                placeholder="Ghi chú quan hệ / sắc thái..."
+                                className="w-full px-2 py-1 text-xs rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-400 bg-transparent focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                              />
+                            </div>
                             {rel.evidence_quote && (
                               <button
                                 type="button"
@@ -2890,6 +3067,43 @@ export function ContinuityTab({
                   ariaLabel="Cặp xưng hô cho quan hệ mới"
                   inputClassName="px-3 py-2 text-sm rounded-xl bg-slate-50 dark:bg-zinc-950"
                 />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Xưng hô dẫn truyện (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={newRelForm.narrative_pronoun}
+                    onChange={(e) =>
+                      setNewRelForm({
+                        ...newRelForm,
+                        narrative_pronoun: e.target.value,
+                      })
+                    }
+                    placeholder="VD: hắn, y, cô ấy, gã..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Điều kiện chuyển (tùy chọn)
+                  </label>
+                  <input
+                    type="text"
+                    value={newRelForm.condition_note}
+                    onChange={(e) =>
+                      setNewRelForm({
+                        ...newRelForm,
+                        condition_note: e.target.value,
+                      })
+                    }
+                    placeholder="VD: khi ở riêng / trước người lạ..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
               </div>
 
               <div>

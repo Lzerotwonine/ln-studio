@@ -20,6 +20,7 @@ JobType = Literal[
     "continuity_map",
     "continuity_reduce",
     "translate_volume",
+    "prompt_suggest",
 ]
 
 JobStatus = Literal["running", "completed", "failed", "stopped"]
@@ -31,6 +32,7 @@ JOB_TYPE_LABELS: dict[str, str] = {
     "continuity_map": "Phân tích từng chương",
     "continuity_reduce": "Tổng hợp nhân vật & xưng hô",
     "translate_volume": "Dịch chương hàng loạt",
+    "prompt_suggest": "Gợi ý Prompt từ chương mẫu",
 }
 
 ProgressCallback = Callable[[int, int, str], None]
@@ -56,6 +58,8 @@ def _compute_scope_key(
         return f"continuity:volume:{volume_id}"
     if job_type == "translate_volume":
         return f"translate:volume:{volume_id}"
+    if job_type == "prompt_suggest":
+        return f"prompt_suggest:series:{series_id}:volume:{volume_id}"
     return f"{job_type}:{series_id}:{volume_id}"
 
 

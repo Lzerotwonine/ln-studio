@@ -35,7 +35,17 @@ _BRACKET_PATTERNS: list[re.Pattern[str]] = [
 _KATAKANA_RUN_RE = re.compile(r"[\u30A0-\u30FFー・]{2,}")
 _HAS_KATAKANA_LETTER_RE = re.compile(r"[\u30A1-\u30FA]")
 
-# Common Kanji + Hiragana lexical compounds in Light Novels
+# Japanese skill/title/buff system patterns (Batch V)
+_JA_SYSTEM_LABEL_RE = re.compile(
+    r"(?:スキル|固有スキル|パッシブスキル|アクティブスキル|称号|アイテム|魔法|特技)"
+    r"\s*[:：―—\-]\s*([^\n、。！？!?「」『』【】《》\[\]<>]{2,28})"
+)
+_JA_RANK_TAGGED_RE = re.compile(
+    r"(?:^|[、。,\s「『【《\[])([^\n、。！？!?「」『』【】《》\[\]<>()（）]{2,24}?)\s*[(\（](?:SSS|SS|EX|[SABCDEFL])[)\）]"
+)
+_JA_GAME_SUFFIX_RE = re.compile(
+    r"[\u4E00-\u9FFF\u30A0-\u30FFー]{1,12}(?:アップ|ダウン|耐性|再生力|強化|回復|無効|軽減|増幅)"
+)
 _KANJI_HIRA_COMPOUND_RE = re.compile(
     r"(?:"
     r"[\u4E00-\u9FFF々]{1,4}(?:使い|け物|入り|習い|持ち主|使い手|裏切り者|生き物|食べ物|飲み物|落とし物|贈り物|成り上がり|引きこもり|通り魔|見習い)"
@@ -285,11 +295,23 @@ class JapanesePlugin(BaseLanguagePlugin):
         return _strip_furigana(text)
 
     def extract_terms(
-        self, texts: list[str], *, min_freq: int = 1
+        self,
+        texts: list[str],
+        *,
+        min_freq: int = 1,
+        custom_heads: set[str] | None = None,
+        custom_stopwords: set[str] | None = None,
     ) -> list[ExtractedTerm]:
         full_raw = "\n".join(t for t in texts if t)
         if not full_raw.strip():
             return []
+
+        effective_stopwords = (
+            _JA_STOPWORDS | {normalize_term_key(s) for s in custom_stopwords if normalize_term_key(s)}
+            if custom_stopwords
+            else _JA_STOPWORDS
+        )
+        extra_heads = {normalize_term_key(h) for h in (custom_heads or set()) if normalize_term_key(h)}
 
         bracket_counts: Counter[str] = Counter()
         bracket_originals: dict[str, str] = {}
@@ -311,14 +333,47 @@ class JapanesePlugin(BaseLanguagePlugin):
                 if _ONLY_DIGITS_PUNCT_RE.match(cleaned):
                     continue
                 norm = normalize_term_key(cleaned)
-                if not norm:
+                if not norm or norm in effective_stopwords:
                     continue
                 bracket_counts[norm] += 1
                 bracket_originals.setdefault(norm, cleaned)
                 in_brackets_keys.add(norm)
 
-        # Clean full text for NLP passes (keep dialogue content, strip furigana)
+        # Pass 1b: Japanese system labels, rank-tagged skills, and game buff suffixes (Batch V)
         nlp_text = self.clean_for_nlp(full_raw)
+        for pat in (_JA_SYSTEM_LABEL_RE, _JA_RANK_TAGGED_RE):
+            for match in pat.finditer(nlp_text):
+                cleaned = match.group(1).strip(" ・:：-―—「」『』【】《》")
+                if not cleaned or len(cleaned) < 2 or len(cleaned) > 28 or _ONLY_DIGITS_PUNCT_RE.match(cleaned):
+                    continue
+                norm = normalize_term_key(cleaned)
+                if not norm or norm in effective_stopwords:
+                    continue
+                bracket_counts[norm] += 1
+                bracket_originals.setdefault(norm, cleaned)
+                in_brackets_keys.add(norm)
+
+        for match in _JA_GAME_SUFFIX_RE.finditer(nlp_text):
+            cleaned = match.group(0).strip()
+            norm = normalize_term_key(cleaned)
+            if norm and len(norm) >= 3 and norm not in effective_stopwords:
+                bracket_counts[norm] += 1
+                bracket_originals.setdefault(norm, cleaned)
+                in_brackets_keys.add(norm)
+
+        if extra_heads:
+            eh_pat = re.compile(
+                r"[\u4E00-\u9FFF\u30A0-\u30FFー]{1,10}(?:"
+                + "|".join(re.escape(h) for h in sorted(extra_heads, key=len, reverse=True))
+                + r")"
+            )
+            for match in eh_pat.finditer(nlp_text):
+                cleaned = match.group(0).strip()
+                norm = normalize_term_key(cleaned)
+                if norm and norm not in effective_stopwords:
+                    bracket_counts[norm] += 1
+                    bracket_originals.setdefault(norm, cleaned)
+                    in_brackets_keys.add(norm)
 
         # Pass 2: POS-independent continuous Katakana scanner
         katakana_counts: Counter[str] = Counter()
@@ -328,7 +383,7 @@ class JapanesePlugin(BaseLanguagePlugin):
             if not cleaned:
                 continue
             norm = normalize_term_key(cleaned)
-            if not norm or norm in _JA_STOPWORDS:
+            if not norm or norm in effective_stopwords:
                 continue
             katakana_counts[norm] += 1
             katakana_originals.setdefault(norm, cleaned)
@@ -339,7 +394,7 @@ class JapanesePlugin(BaseLanguagePlugin):
         for match in _KANJI_HIRA_COMPOUND_RE.finditer(nlp_text):
             term = match.group(0).strip()
             norm = normalize_term_key(term)
-            if not norm or norm in _JA_STOPWORDS:
+            if not norm or norm in effective_stopwords:
                 continue
             kanji_hira_counts[norm] += 1
             kanji_hira_originals.setdefault(norm, term)
@@ -467,8 +522,10 @@ class JapanesePlugin(BaseLanguagePlugin):
 
             # Keep 1-char Kanji noun only if in brackets OR high frequency
             if _SINGLE_KANJI_RE.match(norm):
-                if not in_br and (norm in _JA_STOPWORDS or freq < _SINGLE_KANJI_IMPORTANT_FREQ):
+                if not in_br and (norm in effective_stopwords or freq < _SINGLE_KANJI_IMPORTANT_FREQ):
                     continue
+            elif not in_br and norm in effective_stopwords:
+                continue
 
             original = (
                 bracket_originals.get(norm)

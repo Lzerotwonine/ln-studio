@@ -25,6 +25,9 @@ export interface HybridConfig {
   use_subarc: boolean
   rolling_context_lines: number
   en_han_viet_mode?: boolean
+  use_chapter_tone?: boolean
+  style_sample?: string
+  web_drift_reminder?: boolean
 }
 
 export interface Series {
@@ -472,6 +475,7 @@ export interface GlossaryTerm {
   reading: string
   han_viet: string
   english_meaning: string
+  source_note?: string
   term_type: string
   status: GlossaryStatus
   first_seen_vol: number
@@ -708,6 +712,8 @@ export interface RelationshipItem {
   target_name: string
   target_canonical: string
   pair_pronoun: string
+  narrative_pronoun?: string
+  condition_note?: string
   rtas_score: number
   notes: string
   evidence_quote: string
@@ -932,6 +938,7 @@ export interface GlossaryHighlightItem {
   reading: string
   han_viet: string
   english_meaning: string
+  source_note?: string
   term_type: string
   status: string
 }
@@ -968,6 +975,7 @@ export interface FindReplaceResponse {
     matches: number
     sample_snippet: string
   }>
+  history_id?: number | null
 }
 
 export interface RetranslateSelectionResponse {
@@ -1146,6 +1154,8 @@ export interface WebPromptResponse {
   pre_masked_count: number
   source_chars: number
   estimated_tokens: number
+  split_part?: string
+  total_paragraphs?: number
 }
 
 export interface WebImportTranslationResponse {
@@ -1170,6 +1180,7 @@ export type BackgroundJobType =
   | 'continuity_map'
   | 'continuity_reduce'
   | 'translate_volume'
+  | 'prompt_suggest'
 
 export type BackgroundJobStatus = 'running' | 'completed' | 'failed' | 'stopped'
 
@@ -1389,6 +1400,102 @@ export interface PromptSuggestResponse {
   task_prompt: string
   style_prompt: string
   used_slot: string
+  sample_chapters_used?: Array<{
+    chapter_index: number
+    title: string
+    pure_chars: number
+    reason: string
+  }>
+}
+
+// ---------- Batch V: Undo, NLP Dict, Replace History & .docx Translation Import ----------
+
+export interface GlossaryUndoResponse {
+  action: string
+  restored: number
+}
+
+export interface NlpDictVersionItem {
+  id: number
+  custom_heads: string[]
+  custom_stopwords: string[]
+  note: string
+  created_at: string
+}
+
+export interface NlpDictStateResponse {
+  lang: SourceLang
+  scope_key: string
+  series_id: number | null
+  custom_heads: string[]
+  custom_stopwords: string[]
+  current_version_id: number | null
+  versions: NlpDictVersionItem[]
+}
+
+export interface ReplaceHistoryItem {
+  id: number
+  volume_id: number
+  scope: SearchScope
+  find_text: string
+  replace_text: string
+  chapters_affected: number
+  total_matches: number
+  created_at: string
+}
+
+export interface ReplaceHistoryListResponse {
+  volume_id: number
+  items: ReplaceHistoryItem[]
+}
+
+export interface ReplaceUndoResponse {
+  history_id: number
+  volume_id: number
+  restored_chapters: number
+}
+
+export interface DocxTranslationSectionItem {
+  section_index: number
+  title: string
+  char_count: number
+  preview: string
+  content: string
+}
+
+export interface DocxTranslationRawChapterItem {
+  chapter_id: number
+  chapter_index: number
+  title: string
+  raw_text_chars: number
+  is_image_only: boolean
+  has_existing_translation: boolean
+}
+
+export interface DocxTranslationPairSuggestion {
+  chapter_id: number
+  chapter_index: number
+  section_index: number | null
+  split_part: string
+  translated_text: string
+  translated_chars: number
+  note: string
+}
+
+export interface DocxTranslationPreviewResponse {
+  volume_id: number
+  filename: string
+  sections: DocxTranslationSectionItem[]
+  raw_chapters: DocxTranslationRawChapterItem[]
+  suggested_pairs: DocxTranslationPairSuggestion[]
+  skipped_image_chapters: number
+  used_proportional_split: boolean
+}
+
+export interface DocxTranslationCommitResponse {
+  volume_id: number
+  updated_chapters: number
+  skipped_empty: number
 }
 
 export interface LanSettingsResponse {

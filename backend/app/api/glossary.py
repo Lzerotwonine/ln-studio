@@ -31,12 +31,16 @@ from app.models.schemas import (
     GlossaryTermUpdate,
     GlossaryTranslateRequest,
     GlossaryTranslateSelectedRequest,
+    GlossaryUndoResponse,
+    NlpDictRollbackRequest,
+    NlpDictSaveRequest,
+    NlpDictStateResponse,
     SortDir,
 )
 from app.services.glossary_service import (
-    bulk_delete_glossary_terms_service,
-    bulk_update_glossary_status_service,
-    bulk_update_glossary_type_service,
+    bulk_delete_glossary_terms_with_undo,
+    bulk_update_glossary_status_with_undo,
+    bulk_update_glossary_type_with_undo,
     export_glossary_tabular,
     extract_volume_glossary,
     fix_series_han_viet,
@@ -47,6 +51,12 @@ from app.services.glossary_service import (
     sanitize_han_viet_for_save,
     translate_new_glossary_terms,
     translate_selected_glossary_terms,
+    undo_glossary_action_service,
+)
+from app.services.nlp_dict_service import (
+    get_nlp_dict_state,
+    rollback_nlp_dict_version,
+    save_nlp_dict_version,
 )
 from app.services.languages import normalize_term_key
 
@@ -437,10 +447,10 @@ def delete_glossary_term(term_id: int) -> None:
             raise HTTPException(status_code=404, detail="Không tìm thấy thuật ngữ.")
 
 
-@router.post("/glossary/bulk-status", response_model=dict[str, int])
-def bulk_update_glossary_status(payload: GlossaryBulkStatusRequest) -> dict[str, int]:
+@router.post("/glossary/bulk-status", response_model=dict[str, Any])
+def bulk_update_glossary_status(payload: GlossaryBulkStatusRequest) -> dict[str, Any]:
     try:
-        updated = bulk_update_glossary_status_service(
+        updated, undo_token = bulk_update_glossary_status_with_undo(
             payload.status,
             series_id=payload.series_id,
             term_ids=payload.term_ids,
@@ -452,13 +462,13 @@ def bulk_update_glossary_status(payload: GlossaryBulkStatusRequest) -> dict[str,
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"updated": updated}
+    return {"updated": updated, "undo_token": undo_token}
 
 
-@router.post("/glossary/bulk-type", response_model=dict[str, int])
-def bulk_update_glossary_type(payload: GlossaryBulkTypeRequest) -> dict[str, int]:
+@router.post("/glossary/bulk-type", response_model=dict[str, Any])
+def bulk_update_glossary_type(payload: GlossaryBulkTypeRequest) -> dict[str, Any]:
     try:
-        updated = bulk_update_glossary_type_service(
+        updated, undo_token = bulk_update_glossary_type_with_undo(
             payload.term_type,
             series_id=payload.series_id,
             term_ids=payload.term_ids,
@@ -470,13 +480,13 @@ def bulk_update_glossary_type(payload: GlossaryBulkTypeRequest) -> dict[str, int
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"updated": updated}
+    return {"updated": updated, "undo_token": undo_token}
 
 
-@router.post("/glossary/bulk-delete", response_model=dict[str, int])
-def bulk_delete_glossary_terms(payload: GlossaryBulkDeleteRequest) -> dict[str, int]:
+@router.post("/glossary/bulk-delete", response_model=dict[str, Any])
+def bulk_delete_glossary_terms(payload: GlossaryBulkDeleteRequest) -> dict[str, Any]:
     try:
-        deleted = bulk_delete_glossary_terms_service(
+        deleted, undo_token = bulk_delete_glossary_terms_with_undo(
             series_id=payload.series_id,
             term_ids=payload.term_ids,
             apply_to_filter=payload.apply_to_filter,
@@ -487,7 +497,59 @@ def bulk_delete_glossary_terms(payload: GlossaryBulkDeleteRequest) -> dict[str, 
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"deleted": deleted}
+    return {"deleted": deleted, "undo_token": undo_token}
+
+
+@router.post("/glossary/undo/{undo_token}", response_model=GlossaryUndoResponse)
+def undo_glossary_action(undo_token: str) -> GlossaryUndoResponse:
+    try:
+        res = undo_glossary_action_service(undo_token)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return GlossaryUndoResponse(**res)
+
+
+@router.get("/nlp-dict", response_model=NlpDictStateResponse)
+def get_nlp_dict(
+    lang: str = Query(default="ko"),
+    series_id: int | None = Query(default=None),
+) -> NlpDictStateResponse:
+    try:
+        data = get_nlp_dict_state(lang, series_id=series_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return NlpDictStateResponse(**data)
+
+
+@router.put("/nlp-dict", response_model=NlpDictStateResponse)
+def save_nlp_dict(payload: NlpDictSaveRequest) -> NlpDictStateResponse:
+    try:
+        data = save_nlp_dict_version(
+            payload.lang,
+            payload.custom_heads,
+            payload.custom_stopwords,
+            series_id=payload.series_id,
+            note=payload.note,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return NlpDictStateResponse(**data)
+
+
+@router.post("/nlp-dict/rollback", response_model=NlpDictStateResponse)
+def rollback_nlp_dict(payload: NlpDictRollbackRequest) -> NlpDictStateResponse:
+    try:
+        data = rollback_nlp_dict_version(
+            payload.lang,
+            series_id=payload.series_id,
+            version_id=payload.version_id,
+            to_default=payload.to_default,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return NlpDictStateResponse(**data)
 
 
 @router.post(

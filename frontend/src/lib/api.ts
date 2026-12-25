@@ -482,8 +482,8 @@ export async function deleteGlossaryTerm(termId: number): Promise<void> {
 export async function bulkUpdateGlossaryStatus(
   selection: import('../types').GlossaryBulkSelectionPayload,
   status: GlossaryStatus,
-): Promise<{ updated: number }> {
-  const { data } = await http.post<{ updated: number }>(
+): Promise<{ updated: number; undo_token?: string | null }> {
+  const { data } = await http.post<{ updated: number; undo_token?: string | null }>(
     '/api/glossary/bulk-status',
     { ...selection, status },
   )
@@ -493,8 +493,8 @@ export async function bulkUpdateGlossaryStatus(
 export async function bulkUpdateGlossaryType(
   selection: import('../types').GlossaryBulkSelectionPayload,
   termType: string,
-): Promise<{ updated: number }> {
-  const { data } = await http.post<{ updated: number }>(
+): Promise<{ updated: number; undo_token?: string | null }> {
+  const { data } = await http.post<{ updated: number; undo_token?: string | null }>(
     '/api/glossary/bulk-type',
     { ...selection, term_type: termType },
   )
@@ -503,10 +503,59 @@ export async function bulkUpdateGlossaryType(
 
 export async function bulkDeleteGlossaryTerms(
   selection: import('../types').GlossaryBulkSelectionPayload,
-): Promise<{ deleted: number }> {
-  const { data } = await http.post<{ deleted: number }>(
+): Promise<{ deleted: number; undo_token?: string | null }> {
+  const { data } = await http.post<{ deleted: number; undo_token?: string | null }>(
     '/api/glossary/bulk-delete',
     selection,
+  )
+  return data
+}
+
+export async function undoGlossaryAction(
+  undoToken: string,
+): Promise<import('../types').GlossaryUndoResponse> {
+  const { data } = await http.post<import('../types').GlossaryUndoResponse>(
+    `/api/glossary/undo/${encodeURIComponent(undoToken)}`,
+  )
+  return data
+}
+
+export async function fetchNlpDict(
+  lang: import('../types').SourceLang,
+  seriesId?: number | null,
+): Promise<import('../types').NlpDictStateResponse> {
+  const params: Record<string, unknown> = { lang }
+  if (seriesId !== undefined && seriesId !== null) params.series_id = seriesId
+  const { data } = await http.get<import('../types').NlpDictStateResponse>(
+    '/api/nlp-dict',
+    { params },
+  )
+  return data
+}
+
+export async function saveNlpDict(payload: {
+  lang: import('../types').SourceLang
+  series_id?: number | null
+  custom_heads: string[]
+  custom_stopwords: string[]
+  note?: string
+}): Promise<import('../types').NlpDictStateResponse> {
+  const { data } = await http.put<import('../types').NlpDictStateResponse>(
+    '/api/nlp-dict',
+    payload,
+  )
+  return data
+}
+
+export async function rollbackNlpDict(payload: {
+  lang: import('../types').SourceLang
+  series_id?: number | null
+  version_id?: number | null
+  to_default?: boolean
+}): Promise<import('../types').NlpDictStateResponse> {
+  const { data } = await http.post<import('../types').NlpDictStateResponse>(
+    '/api/nlp-dict/rollback',
+    payload,
   )
   return data
 }
@@ -833,6 +882,8 @@ export async function createRelationship(
     target_char_id: number
     valid_from_vol?: number
     pair_pronoun: string
+    narrative_pronoun?: string
+    condition_note?: string
     rtas_score?: number
     notes?: string
     evidence_quote?: string
@@ -852,6 +903,8 @@ export async function updateRelationship(
   relId: number,
   payload: {
     pair_pronoun?: string
+    narrative_pronoun?: string
+    condition_note?: string
     rtas_score?: number
     notes?: string
     evidence_quote?: string
@@ -870,6 +923,8 @@ export async function approveRelationship(
   relId: number,
   payload: {
     pair_pronoun?: string
+    narrative_pronoun?: string
+    condition_note?: string
     notes?: string
     is_locked?: boolean
   },
@@ -886,6 +941,8 @@ export async function resolveRelationshipProposal(
   payload: {
     action: 'apply_from_vol' | 'update_all' | 'keep_old'
     pair_pronoun?: string
+    narrative_pronoun?: string
+    condition_note?: string
     rtas_score?: number
     notes?: string
     is_locked?: boolean
@@ -1139,6 +1196,26 @@ export async function searchVolumeChapters(
   return data
 }
 
+export async function searchSingleChapterApi(
+  chapterId: number,
+  payload: {
+    query: string
+    scope: import('../types').SearchScope
+    use_regex: boolean
+    case_sensitive: boolean
+    whole_word: boolean
+    max_matches_per_chapter?: number
+  },
+  options?: { signal?: AbortSignal },
+): Promise<import('../types').VolumeSearchChapterGroup> {
+  const { data } = await http.post<import('../types').VolumeSearchChapterGroup>(
+    `/api/chapters/${chapterId}/search`,
+    payload,
+    { signal: options?.signal },
+  )
+  return data
+}
+
 export async function findReplaceVolume(
   volumeId: number,
   payload: {
@@ -1155,6 +1232,50 @@ export async function findReplaceVolume(
   const { data } = await http.post<FindReplaceResponse>(
     `/api/volumes/${volumeId}/find-replace`,
     payload,
+  )
+  return data
+}
+
+export async function fetchReplaceHistory(
+  volumeId: number,
+): Promise<import('../types').ReplaceHistoryListResponse> {
+  const { data } = await http.get<import('../types').ReplaceHistoryListResponse>(
+    `/api/volumes/${volumeId}/replace-history`,
+  )
+  return data
+}
+
+export async function undoReplaceHistory(
+  volumeId: number,
+  historyId: number,
+): Promise<import('../types').ReplaceUndoResponse> {
+  const { data } = await http.post<import('../types').ReplaceUndoResponse>(
+    `/api/volumes/${volumeId}/replace-history/${historyId}/undo`,
+  )
+  return data
+}
+
+export async function previewDocxTranslationImport(
+  volumeId: number,
+  file: File,
+): Promise<import('../types').DocxTranslationPreviewResponse> {
+  const form = new FormData()
+  form.append('file', file)
+  const { data } = await http.post<import('../types').DocxTranslationPreviewResponse>(
+    `/api/volumes/${volumeId}/import-translations/preview`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+  return data
+}
+
+export async function commitDocxTranslationImport(
+  volumeId: number,
+  items: Array<{ chapter_id: number; translated_text: string }>,
+): Promise<import('../types').DocxTranslationCommitResponse> {
+  const { data } = await http.post<import('../types').DocxTranslationCommitResponse>(
+    `/api/volumes/${volumeId}/import-translations/commit`,
+    { items },
   )
   return data
 }
@@ -1470,6 +1591,8 @@ export async function buildChapterWebPrompt(
     system_prompt_override?: string | null
     pre_mask?: boolean
     mature_mode?: boolean
+    split_part?: 'A' | 'B' | null
+    include_drift_reminder?: boolean
   },
 ): Promise<import('../types').WebPromptResponse> {
   const { data } = await http.post<import('../types').WebPromptResponse>(
@@ -1530,6 +1653,17 @@ export async function suggestPromptFromSampleApi(
   const { data } = await http.post<import('../types').PromptSuggestResponse>(
     '/api/presets/suggest',
     payload,
+  )
+  return data
+}
+
+export async function suggestPromptFromSampleBackgroundApi(
+  payload: import('../types').PromptSuggestRequest,
+): Promise<import('../types').BackgroundJobItem> {
+  const { data } = await http.post<import('../types').BackgroundJobItem>(
+    '/api/presets/suggest',
+    payload,
+    { params: { background: true } },
   )
   return data
 }

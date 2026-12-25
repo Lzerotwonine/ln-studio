@@ -59,6 +59,7 @@ CREATE TABLE IF NOT EXISTS glossary_terms (
     reading TEXT DEFAULT '',                -- Romaji (JA) / Pinyin (ZH) / Romanization (KO)
     han_viet TEXT DEFAULT '',
     english_meaning TEXT DEFAULT '',
+    source_note TEXT NOT NULL DEFAULT '',   -- Chú thích Hán tự / chú giải gốc của tác giả (VD: 垓埏, 武人)
     term_type TEXT DEFAULT 'Concept',       -- Character|Place|Skill|Item|Title|Organization|Race|Creature|Rank|Event|Concept|Language|Currency
     status TEXT DEFAULT 'new' CHECK (status IN ('new', 'translated', 'approved', 'ignored')),
     first_seen_vol INTEGER DEFAULT 1,
@@ -109,6 +110,8 @@ CREATE TABLE IF NOT EXISTS relationships (
     target_char_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
     valid_from_vol INTEGER NOT NULL DEFAULT 1,
     pair_pronoun TEXT NOT NULL DEFAULT '',  -- VD: "Anh-Em", "Ta-Nhóc"
+    narrative_pronoun TEXT NOT NULL DEFAULT '', -- Xưng hô nội tâm / văn kể (VD: "Hắn", "Gã", "Cậu ta")
+    condition_note TEXT NOT NULL DEFAULT '',    -- Điều kiện đổi sắc thái / mặt nạ / tác động kỹ năng
     rtas_score REAL DEFAULT 3.5,
     notes TEXT DEFAULT '',
     evidence_quote TEXT DEFAULT '',         -- Trích thoại gốc AI bắt được từ MAP PHASE
@@ -179,7 +182,31 @@ CREATE TABLE IF NOT EXISTS reference_files (
     UNIQUE(pack_name, filename)
 );
 
--- 11. Composite Indexes tối ưu truy vấn lọc/sắp xếp nặng (Đợt P)
+-- 11. Lịch sử Thay thế toàn tập (Hoàn tác an toàn tối đa 10 lần gần nhất mỗi tập — Đợt V)
+CREATE TABLE IF NOT EXISTS replace_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+    scope TEXT NOT NULL DEFAULT 'translated',
+    find_text TEXT NOT NULL,
+    replace_text TEXT NOT NULL,
+    chapters_affected INTEGER NOT NULL DEFAULT 0,
+    total_matches INTEGER NOT NULL DEFAULT 0,
+    snapshot_json TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 12. Lịch sử phiên bản Từ điển NLP mở rộng có kiểm soát (Toàn cục / Riêng truyện — Đợt V)
+CREATE TABLE IF NOT EXISTS nlp_dict_versions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    scope_key TEXT NOT NULL,                -- 'global' hoặc 'series:<id>'
+    lang TEXT NOT NULL,                     -- 'ko' | 'ja' | 'zh' | 'en'
+    custom_heads_json TEXT NOT NULL DEFAULT '[]',
+    custom_stopwords_json TEXT NOT NULL DEFAULT '[]',
+    note TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 13. Composite Indexes tối ưu truy vấn lọc/sắp xếp nặng (Đợt P & Đợt V)
 -- Lưu ý: idx_relationships_series_valid_vol được tạo trong init_db() sau bước migration valid_from_vol để tương thích DB cũ.
 CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status
     ON glossary_terms(series_id, status);
@@ -187,3 +214,7 @@ CREATE INDEX IF NOT EXISTS idx_volume_glossary_freq_vol_term
     ON volume_glossary_freq(volume_id, term_id);
 CREATE INDEX IF NOT EXISTS idx_chapters_volume_index
     ON chapters(volume_id, chapter_index);
+CREATE INDEX IF NOT EXISTS idx_replace_history_vol_id
+    ON replace_history(volume_id, id DESC);
+CREATE INDEX IF NOT EXISTS idx_nlp_dict_versions_scope
+    ON nlp_dict_versions(scope_key, lang, id DESC);

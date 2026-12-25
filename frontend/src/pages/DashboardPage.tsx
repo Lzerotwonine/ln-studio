@@ -28,6 +28,7 @@ import {
   updateVolume,
 } from '../lib/api'
 import type {
+  AppNotification,
   NavSection,
   Series,
   SeriesPayload,
@@ -56,6 +57,11 @@ interface DashboardPageProps {
     preferredVolumeId?: number | null,
   ) => Promise<void>
   onNavigate: (section: NavSection) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
 }
 
 const LANG_ACCENT: Record<
@@ -88,12 +94,32 @@ const LANG_ACCENT: Record<
   },
 }
 
-const VOLUME_LABEL_SUGGESTIONS = [
-  'Quyển 1',
-  'Tập 1',
-  'Chương 1–200',
-  'Trọn bộ',
-]
+function computeSmartVolumeSuggestions(
+  existingVolumes: Volume[],
+  nextVolNum: number,
+  excludeVolumeId?: number | null,
+): string[] {
+  const candidates = existingVolumes
+    .filter((v) => v.id !== excludeVolumeId)
+    .sort((a, b) => b.volume_number - a.volume_number)
+
+  let smartRange = 'Chương 1 - 100'
+  for (const v of candidates) {
+    const m = (v.title || '').match(/chương\s*(\d+)\s*[-–—]\s*(\d+)/i)
+    if (m) {
+      const start = Number.parseInt(m[1], 10)
+      const end = Number.parseInt(m[2], 10)
+      if (Number.isFinite(start) && Number.isFinite(end) && end >= start) {
+        const span = Math.max(1, end - start + 1)
+        const nextStart = end + 1
+        const nextEnd = end + span
+        smartRange = `Chương ${nextStart} - ${nextEnd}`
+        break
+      }
+    }
+  }
+  return [`Quyển ${nextVolNum}`, `Tập ${nextVolNum}`, smartRange, 'Trọn bộ']
+}
 
 function calcProgress(done: number, total: number): number {
   if (!total || total <= 0) return 0
@@ -110,11 +136,11 @@ export function DashboardPage({
   onRefreshSeries,
   onRefreshVolumes,
   onNavigate,
+  onNotifySystem,
 }: DashboardPageProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [langFilter, setLangFilter] = useState<'all' | SourceLang>('all')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
 
   // Series modal state (clean: Title, Source Lang, Default Mode only)
   const [seriesModalOpen, setSeriesModalOpen] = useState(false)
@@ -144,10 +170,11 @@ export function DashboardPage({
   const [importingVolume, setImportingVolume] = useState<Volume | null>(null)
 
   const notify = (msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 3500)
+    onNotifySystem?.({
+      level: 'success',
+      title: 'Quản lý truyện',
+      message: msg,
+    })
   }
 
   const filteredSeries = useMemo(() => {
@@ -340,12 +367,6 @@ export function DashboardPage({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {toastMsg && (
-        <div className="px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
-          {toastMsg}
         </div>
       )}
 
@@ -1090,9 +1111,16 @@ export function DashboardPage({
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <div
+                data-volume-suggestions="1"
+                className="flex flex-wrap items-center gap-1.5 text-[11px]"
+              >
                 <span className="text-slate-400">Gợi ý nhanh:</span>
-                {VOLUME_LABEL_SUGGESTIONS.map((sugg) => (
+                {computeSmartVolumeSuggestions(
+                  volumes,
+                  volNumber,
+                  editingVolume?.id ?? null,
+                ).map((sugg) => (
                   <button
                     key={sugg}
                     type="button"
@@ -1184,6 +1212,8 @@ export function DashboardPage({
         <ImportVolumeModal
           volume={importingVolume}
           seriesTitle={selectedSeries.title}
+          sourceLang={selectedSeries.source_lang}
+          existingChaptersCount={importingVolume.total_chapters ?? 0}
           onClose={() => setImportingVolume(null)}
           onImported={(res) => {
             notify(

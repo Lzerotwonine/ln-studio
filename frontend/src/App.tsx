@@ -298,6 +298,11 @@ export function App() {
     useState<ProofreadJumpTarget | null>(null)
   const [proofreadSilentReloadToken, setProofreadSilentReloadToken] =
     useState(0)
+  const [savedChapterToken, setSavedChapterToken] = useState<{
+    chapterId: number
+    nonce: number
+  } | null>(null)
+  const savedChapterNonceRef = useRef(0)
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceSettings(),
   )
@@ -356,7 +361,13 @@ export function App() {
           const data = JSON.parse(ev.data) as { type?: string }
           const t = data?.type
           if (!t || t === 'connected') return
-          if (t === 'chapter_saved' || t === 'chapter_translated' || t === 'quotes_transformed') {
+          if (
+            t === 'chapter_saved' ||
+            t === 'chapter_translated' ||
+            t === 'quotes_transformed' ||
+            t === 'volume_replace_undone' ||
+            t === 'chapters_updated'
+          ) {
             invalidateCachePrefix('proofread:')
             invalidateCachePrefix('chapters:')
             invalidateCachePrefix('translate:')
@@ -767,7 +778,10 @@ export function App() {
         job.job_type === 'continuity_reduce'
       ) {
         navigateToSection('characters')
-      } else if (job.job_type === 'translate_volume') {
+      } else if (
+        job.job_type === 'translate_volume' ||
+        job.job_type === 'prompt_suggest'
+      ) {
         navigateToSection('translate')
       }
     },
@@ -1054,6 +1068,7 @@ export function App() {
             open={globalSearchOpen}
             volume={selectedVolume}
             incomingSeed={globalSearchSeed}
+            savedChapterToken={savedChapterToken}
             onClose={() => setGlobalSearchOpen(false)}
             onJumpToMatch={handleJumpFromGlobalSearch}
             onDidReplace={({ totalMatches, chaptersAffected }) => {
@@ -1065,6 +1080,17 @@ export function App() {
                 level: 'success',
                 title: 'Thay thế toàn tập hoàn tất',
                 message: `Đã thay ${totalMatches} vị trí trên ${chaptersAffected} chương.`,
+              })
+            }}
+            onDidUndoReplace={({ restoredChapters }) => {
+              invalidateCachePrefix('proofread:')
+              invalidateCachePrefix('chapters:')
+              invalidateCachePrefix('translate:')
+              setProofreadSilentReloadToken((t) => t + 1)
+              pushNotification({
+                level: 'info',
+                title: 'Đã hoàn tác thay thế toàn tập',
+                message: `Đã khôi phục nội dung trước đó cho ${restoredChapters} chương.`,
               })
             }}
           />
@@ -1092,6 +1118,7 @@ export function App() {
                 onRefreshSeries={refreshSeries}
                 onRefreshVolumes={refreshVolumes}
                 onNavigate={navigateToSection}
+                onNotifySystem={pushNotification}
               />
             )}
 
@@ -1101,6 +1128,7 @@ export function App() {
                 selectedVolume={selectedVolume}
                 onBackToDashboard={() => navigateToSection('dashboard')}
                 onRefreshVolumes={refreshVolumes}
+                onNotifySystem={pushNotification}
               />
             )}
 
@@ -1145,6 +1173,7 @@ export function App() {
                 onBackToDashboard={() => navigateToSection('dashboard')}
                 onSeriesUpdated={handleSeriesUpdated}
                 runningJobs={runningJobs}
+                recentJobs={recentJobs}
                 onRefreshJobs={refreshActiveJobs}
                 modelOverride={modelOverrides.translate_main ?? ''}
                 thinkingLevelOverride={thinkingOverrides.translate_main || null}
@@ -1171,6 +1200,14 @@ export function App() {
                 jumpTarget={proofreadJumpTarget}
                 onJumpConsumed={handleConsumeProofreadJump}
                 silentReloadToken={proofreadSilentReloadToken}
+                globalSearchOpen={globalSearchOpen}
+                onChapterSaved={(chId) => {
+                  savedChapterNonceRef.current += 1
+                  setSavedChapterToken({
+                    chapterId: chId,
+                    nonce: savedChapterNonceRef.current,
+                  })
+                }}
                 onSelectionContextChange={(ctx) => {
                   latestProofreadSelectionRef.current = ctx
                 }}
@@ -1183,6 +1220,7 @@ export function App() {
                 appearance={appearance}
                 onChangeAppearance={setAppearance}
                 onSaveStateChange={setGlobalSaveState}
+                onNotifySystem={pushNotification}
               />
             )}
 

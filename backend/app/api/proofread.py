@@ -14,10 +14,13 @@ from app.models.schemas import (
     FindReplaceResponse,
     QuoteTransformRequest,
     QuoteTransformResponse,
+    ReplaceHistoryListResponse,
+    ReplaceUndoResponse,
     RetranslateSelectionRequest,
     RetranslateSelectionResponse,
     SaveTranslationRequest,
     SaveTranslationResponse,
+    VolumeSearchChapterGroup,
     VolumeSearchRequest,
     VolumeSearchResponse,
 )
@@ -27,10 +30,13 @@ from app.services.export_service import (
     export_volume_epub,
     find_replace_volume,
     get_chapter_proofread_data,
+    list_replace_history,
     retranslate_selection,
     save_chapter_translation,
+    search_single_chapter,
     search_volume_chapters,
     transform_quotes_bulk,
+    undo_replace_history,
 )
 
 router = APIRouter(prefix="/api", tags=["proofread & export"])
@@ -106,6 +112,30 @@ def volume_search(
 
 
 @router.post(
+    "/chapters/{chapter_id}/search",
+    response_model=VolumeSearchChapterGroup,
+)
+def chapter_search(
+    chapter_id: int, payload: VolumeSearchRequest
+) -> VolumeSearchChapterGroup:
+    try:
+        res = search_single_chapter(
+            chapter_id,
+            payload.query,
+            scope=payload.scope,
+            use_regex=payload.use_regex,
+            case_sensitive=payload.case_sensitive,
+            whole_word=payload.whole_word,
+            max_matches_per_chapter=payload.max_matches_per_chapter,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return VolumeSearchChapterGroup(**res)
+
+
+@router.post(
     "/volumes/{volume_id}/find-replace",
     response_model=FindReplaceResponse,
 )
@@ -129,6 +159,32 @@ def volume_find_replace(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return FindReplaceResponse(**res)
+
+
+@router.get(
+    "/volumes/{volume_id}/replace-history",
+    response_model=ReplaceHistoryListResponse,
+)
+def get_volume_replace_history(volume_id: int) -> ReplaceHistoryListResponse:
+    try:
+        res = list_replace_history(volume_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return ReplaceHistoryListResponse(**res)
+
+
+@router.post(
+    "/volumes/{volume_id}/replace-history/{history_id}/undo",
+    response_model=ReplaceUndoResponse,
+)
+def undo_volume_replace(
+    volume_id: int, history_id: int
+) -> ReplaceUndoResponse:
+    try:
+        res = undo_replace_history(volume_id, history_id)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return ReplaceUndoResponse(**res)
 
 
 @router.post(

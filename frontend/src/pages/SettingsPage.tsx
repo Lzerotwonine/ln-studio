@@ -27,6 +27,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { LanSettingsPanel } from '../components/LanSettingsPanel'
 import { ModelCombobox } from '../components/ModelCombobox'
+import { NlpDictModal } from '../components/NlpDictModal'
 import { ReferencePacksManager } from '../components/ReferencePacksManager'
 import { SensitiveMasksManager } from '../components/SensitiveMasksManager'
 import {
@@ -68,6 +69,7 @@ import type {
   AiProviderChoice,
   AiSourcesConfig,
   ApiKeyItem,
+  AppNotification,
   DiscoveredModelItem,
   GlobalSaveState,
   ModelLimitItem,
@@ -137,17 +139,23 @@ interface SettingsPageProps {
   appearance: AppearanceSettings
   onChangeAppearance: (next: AppearanceSettings) => void
   onSaveStateChange?: (state: GlobalSaveState) => void
+  onNotifySystem?: (
+    item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
+      dedupeKey?: string
+    },
+  ) => void
 }
 
 export function SettingsPage({
   selectedSeries = null,
   appearance,
   onChangeAppearance,
+  onNotifySystem,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [aiSourceSubTab, setAiSourceSubTab] = useState<AiSourceSubTab>('gemini_api')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
+  const [nlpDictOpen, setNlpDictOpen] = useState(false)
 
   // AI Sources state (Gemini API options + Antigravity CLI + Web Translate)
   const [aiSources, setAiSources] = useState<AiSourcesConfig>({
@@ -303,10 +311,11 @@ export function SettingsPage({
   const [savingPreset, setSavingPreset] = useState(false)
 
   const notify = (msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 3200)
+    onNotifySystem?.({
+      level: 'success',
+      title: 'Cài đặt',
+      message: msg,
+    })
   }
 
   const refreshQuota = useCallback(async () => {
@@ -576,7 +585,7 @@ export function SettingsPage({
   }
 
   const handleActivateTaskProfile = async (profile: TaskModelProfile) => {
-    if (profile.id === activeProfileId) return
+    if (profile.id === activeProfileId || profileBusy) return
     if (
       isTaskModelsDirty &&
       !window.confirm(
@@ -585,6 +594,19 @@ export function SettingsPage({
     ) {
       return
     }
+    // Anchor #settings-sec-task-routing viewport position so quota refresh or state change NEVER jumps scroll!
+    const mainScroller = document.querySelector<HTMLElement>('[data-main-scroll="1"]')
+    const cardEl = document.getElementById('settings-sec-task-routing')
+    const beforeTop = cardEl ? cardEl.getBoundingClientRect().top : null
+    const restoreAnchor = () => {
+      if (!mainScroller || !cardEl || beforeTop === null) return
+      const afterTop = cardEl.getBoundingClientRect().top
+      const delta = afterTop - beforeTop
+      if (Math.abs(delta) > 1) {
+        mainScroller.scrollTop = Math.max(0, mainScroller.scrollTop + delta)
+      }
+    }
+
     setProfileBusy(true)
     setErrorMsg(null)
     setRenameMode(false)
@@ -592,7 +614,9 @@ export function SettingsPage({
       const res = await activateTaskModelProfile(profile.id)
       applyProfilesResponse(res)
       notify(`Đang áp dụng hồ sơ “${profile.name}”.`)
-      void refreshQuota()
+      window.requestAnimationFrame(restoreAnchor)
+      await refreshQuota()
+      window.requestAnimationFrame(restoreAnchor)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -865,14 +889,9 @@ export function SettingsPage({
         </div>
       )}
 
-      {toastMsg && (
-        <div className="px-4 py-3 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-sm font-medium">
-          {toastMsg}
-        </div>
-      )}
-
       {/* Tabs */}
-      <div className="flex flex-wrap gap-1.5 border-b border-slate-200 dark:border-zinc-800 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 pb-3">
+        <div className="flex flex-wrap gap-1.5">
         {tabs.map((tab) => {
           const Icon = tab.icon
           const active = activeTab === tab.id
@@ -903,6 +922,17 @@ export function SettingsPage({
             </button>
           )
         })}
+        </div>
+        <button
+          type="button"
+          data-settings-nlp-dict-btn="1"
+          onClick={() => setNlpDictOpen(true)}
+          title="Chỉnh sửa danh sách hậu tố ưu tiên & từ dừng khi đếm từ thuật ngữ (có lưu phiên bản khôi phục)"
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-indigo-400 cursor-pointer"
+        >
+          <Brain className="w-3.5 h-3.5 text-indigo-500" />
+          Từ điển đếm từ (NLP)
+        </button>
       </div>
 
       {/* TAB 0: APPEARANCE (GIAO DIỆN HIỂN THỊ) */}
@@ -1733,7 +1763,7 @@ export function SettingsPage({
           {/* Quota 24/24 inside Gemini API sub-tab */}
           <div
             id="settings-sec-quota"
-            className={`scroll-mt-28 space-y-4 rounded-2xl transition-all duration-300 ${
+            className={`scroll-mt-28 space-y-4 rounded-2xl transition-all duration-300 [overflow-anchor:none] ${
               highlightedSection === 'quota'
                 ? 'ring-2 ring-indigo-500/75 ring-offset-2 ring-offset-slate-50 dark:ring-offset-zinc-950'
                 : ''
@@ -2187,9 +2217,12 @@ export function SettingsPage({
                     <button
                       key={prof.id}
                       type="button"
-                      disabled={profileBusy}
+                      data-task-profile-btn={prof.id}
+                      aria-busy={profileBusy}
                       onClick={() => void handleActivateTaskProfile(prof)}
                       className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                        profileBusy ? 'opacity-70' : ''
+                      } ${
                         isActive
                           ? 'bg-indigo-600 text-white border-indigo-600 shadow-xs'
                           : 'bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
@@ -2737,6 +2770,17 @@ export function SettingsPage({
             </form>
           </div>
         </div>
+      )}
+
+      {/* Global / Per-Series NLP Custom Dictionary Modal */}
+      {nlpDictOpen && (
+        <NlpDictModal
+          lang={selectedSeries?.source_lang ?? 'ko'}
+          seriesId={selectedSeries?.id ?? null}
+          seriesTitle={selectedSeries?.title}
+          onClose={() => setNlpDictOpen(false)}
+          onSaved={(msg) => notify(msg)}
+        />
       )}
     </div>
   )

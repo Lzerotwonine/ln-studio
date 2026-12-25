@@ -24,7 +24,15 @@ _ZH_BRACKET_PATTERNS: list[re.Pattern[str]] = [
     re.compile(r"“([^“”\n]{1,24})”"),
     re.compile(r"「([^「」\n]{1,30})」"),
     re.compile(r"『([^『』\n]{1,30})』"),
+    re.compile(r"\[([^\[\]\n]{2,36})\]"),
 ]
+
+_ZH_SYSTEM_LABEL_RE = re.compile(
+    r"(?:技能|称号|功法|法宝|装备|天赋|属性|境界|特性|物品)\s*[:：—\-]\s*([^\n，。！？；：,.!?\[\]【】《》「」]{2,24})"
+)
+_ZH_RANK_TAGGED_RE = re.compile(
+    r"(?:^|[，。,\s【《「\[])([^\n，。！？；：,.!?【】《》「」\[\]()（）]{2,20}?)\s*[(\（](?:SSS|SS|EX|[SABCDEFL]|天阶|地阶|玄阶|黄阶)[)\）]"
+)
 
 _HAS_CJK_RE = re.compile(r"[\u4E00-\u9FFF]")
 _ONLY_PUNCT_DIGITS_RE = re.compile(r"^[\d０-９\W_]+$")
@@ -93,17 +101,29 @@ class ChinesePlugin(BaseLanguagePlugin):
     lang_code = "zh"
 
     def extract_terms(
-        self, texts: list[str], *, min_freq: int = 1
+        self,
+        texts: list[str],
+        *,
+        min_freq: int = 1,
+        custom_heads: set[str] | None = None,
+        custom_stopwords: set[str] | None = None,
     ) -> list[ExtractedTerm]:
         full_text = "\n".join(t for t in texts if t)
         if not full_text.strip():
             return []
 
+        effective_stopwords = (
+            _ZH_STOPWORDS | {normalize_term_key(s) for s in custom_stopwords if normalize_term_key(s)}
+            if custom_stopwords
+            else _ZH_STOPWORDS
+        )
+        extra_heads = {normalize_term_key(h) for h in (custom_heads or set()) if normalize_term_key(h)}
+
         bracket_counts: Counter[str] = Counter()
         bracket_originals: dict[str, str] = {}
         in_brackets_keys: set[str] = set()
 
-        # Pass 1: Bracketed terms (《》, 【】, “”, 「」, 『』)
+        # Pass 1: Bracketed terms (《》, 【】, “”, 「」, 『』, [...]) & system labels / rank-tagged skills
         for pattern in _ZH_BRACKET_PATTERNS:
             for match in pattern.finditer(full_text):
                 term = match.group(1).strip()
@@ -115,11 +135,37 @@ class ChinesePlugin(BaseLanguagePlugin):
                 if not _HAS_CJK_RE.search(term) or _ONLY_PUNCT_DIGITS_RE.match(term):
                     continue
                 norm = normalize_term_key(term)
-                if not norm or norm in _ZH_STOPWORDS:
+                if not norm or norm in effective_stopwords:
                     continue
                 bracket_counts[norm] += 1
                 bracket_originals.setdefault(norm, term)
                 in_brackets_keys.add(norm)
+
+        for pat in (_ZH_SYSTEM_LABEL_RE, _ZH_RANK_TAGGED_RE):
+            for match in pat.finditer(full_text):
+                term = match.group(1).strip(" 【】《》「」『』[]")
+                if not term or len(term) < 2 or len(term) > 24 or not _HAS_CJK_RE.search(term):
+                    continue
+                norm = normalize_term_key(term)
+                if not norm or norm in effective_stopwords:
+                    continue
+                bracket_counts[norm] += 1
+                bracket_originals.setdefault(norm, term)
+                in_brackets_keys.add(norm)
+
+        if extra_heads:
+            eh_pat = re.compile(
+                r"[\u4E00-\u9FFF]{1,6}(?:"
+                + "|".join(re.escape(h) for h in sorted(extra_heads, key=len, reverse=True))
+                + r")"
+            )
+            for match in eh_pat.finditer(full_text):
+                term = match.group(0).strip()
+                norm = normalize_term_key(term)
+                if norm and len(norm) >= 2 and norm not in effective_stopwords:
+                    bracket_counts[norm] += 1
+                    bracket_originals.setdefault(norm, term)
+                    in_brackets_keys.add(norm)
 
         # Pass 2: jieba POS tagging
         jieba_counts: Counter[str] = Counter()
@@ -135,7 +181,7 @@ class ChinesePlugin(BaseLanguagePlugin):
             if not _HAS_CJK_RE.search(cleaned) or _ONLY_PUNCT_DIGITS_RE.match(cleaned):
                 continue
             norm = normalize_term_key(cleaned)
-            if not norm or norm in _ZH_STOPWORDS:
+            if not norm or norm in effective_stopwords:
                 continue
             jieba_counts[norm] += 1
             jieba_originals.setdefault(norm, cleaned)

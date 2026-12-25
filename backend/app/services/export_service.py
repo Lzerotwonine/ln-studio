@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import re
 import tempfile
 import unicodedata
@@ -35,7 +36,9 @@ _MD_IMAGE_LINE_RE = re.compile(
     r"^!\[(?P<alt>[^\]]*)\]\((?:images/(?P<rel_fname>[^/\s)]+)|/api/media/vol_(?P<vol>\d+)/(?P<abs_fname>[^/\s)]+))\)$"
 )
 _MD_INLINE_RE = re.compile(
-    r"(\*\*\*[^*\n]+?\*\*\*|\*\*[^*\n]+?\*\*|\*[^*\n]+?\*)"
+    r"((?<![A-Za-z0-9*])\*\*\*(?=\S)(?:[^*\n]*?\S)?\*\*\*(?![A-Za-z0-9*])"
+    r"|(?<![A-Za-z0-9*])\*\*(?=\S)(?:[^*\n]*?\S)?\*\*(?![A-Za-z0-9*])"
+    r"|(?<![A-Za-z0-9*])\*(?=\S)(?:[^*\n]*?\S)?\*(?![A-Za-z0-9*]))"
 )
 _DOCX_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"}
 _MEDIA_TYPE_BY_EXT = {
@@ -483,6 +486,112 @@ def _find_line_index(line_starts: list[int], offset: int) -> int:
     return max(0, hi)
 
 
+def _search_chapter_row(
+    r: Any,
+    pattern: re.Pattern[str],
+    sides: list[str],
+    max_matches_per_chapter: int,
+) -> tuple[dict[str, Any] | None, int]:
+    ch_matches: list[dict[str, Any]] = []
+    ch_total = 0
+    truncated = False
+
+    for side in sides:
+        raw_str = str(r["raw_text"] if side == "raw" else r["translated_text"] or "")
+        text = raw_str.replace("\r\n", "\n").replace("\r", "\n")
+        if not text:
+            continue
+        line_starts = _build_line_starts(text)
+        lines = text.split("\n")
+
+        for m in pattern.finditer(text):
+            if m.end() == m.start():
+                continue
+            ch_total += 1
+            if len(ch_matches) >= max_matches_per_chapter:
+                truncated = True
+                continue
+            line_idx = _find_line_index(line_starts, m.start())
+            line_start = line_starts[line_idx]
+            line_text = lines[line_idx] if line_idx < len(lines) else ""
+            col_start = m.start() - line_start
+            col_end = min(len(line_text), m.end() - line_start)
+            ch_matches.append(
+                {
+                    "side": side,
+                    "line_number": line_idx + 1,
+                    "col_start": col_start,
+                    "col_end": col_end,
+                    "match_start": m.start(),
+                    "match_end": m.end(),
+                    "line_text": line_text,
+                    "matched_text": m.group(0),
+                }
+            )
+
+    if ch_total == 0:
+        return None, 0
+    return (
+        {
+            "chapter_id": int(r["id"]),
+            "chapter_index": int(r["chapter_index"]),
+            "title": str(r["title"] or ""),
+            "match_count": ch_total,
+            "truncated": truncated,
+            "matches": ch_matches,
+        },
+        ch_total,
+    )
+
+
+def search_single_chapter(
+    chapter_id: int,
+    query: str,
+    *,
+    scope: str = "translated",
+    use_regex: bool = False,
+    case_sensitive: bool = False,
+    whole_word: bool = False,
+    max_matches_per_chapter: int = 150,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Incremental 1-chapter re-scan for Global Search after editing/auto-saving a chapter."""
+    pattern = _compile_search_pattern(
+        query,
+        use_regex=use_regex,
+        case_sensitive=case_sensitive,
+        whole_word=whole_word,
+    )
+    sides: list[str] = (
+        ["translated", "raw"]
+        if scope == "both"
+        else ["raw"] if scope == "raw" else ["translated"]
+    )
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, chapter_index, title, raw_text, translated_text
+            FROM chapters
+            WHERE id = ?
+            """,
+            (chapter_id,),
+        ).fetchone()
+    if row is None:
+        raise LookupError("Không tìm thấy chương.")
+
+    group, _ = _search_chapter_row(row, pattern, sides, max_matches_per_chapter)
+    if group is not None:
+        return group
+    return {
+        "chapter_id": int(row["id"]),
+        "chapter_index": int(row["chapter_index"]),
+        "title": str(row["title"] or ""),
+        "match_count": 0,
+        "truncated": False,
+        "matches": [],
+    }
+
+
 def search_volume_chapters(
     volume_id: int,
     query: str,
@@ -525,55 +634,10 @@ def search_volume_chapters(
         ).fetchall()
 
     for r in rows:
-        ch_matches: list[dict[str, Any]] = []
-        ch_total = 0
-        truncated = False
-
-        for side in sides:
-            raw_str = str(r["raw_text"] if side == "raw" else r["translated_text"] or "")
-            text = raw_str.replace("\r\n", "\n").replace("\r", "\n")
-            if not text:
-                continue
-            line_starts = _build_line_starts(text)
-            lines = text.split("\n")
-
-            for m in pattern.finditer(text):
-                if m.end() == m.start():
-                    continue
-                ch_total += 1
-                total_matches += 1
-                if len(ch_matches) >= max_matches_per_chapter:
-                    truncated = True
-                    continue
-                line_idx = _find_line_index(line_starts, m.start())
-                line_start = line_starts[line_idx]
-                line_text = lines[line_idx] if line_idx < len(lines) else ""
-                col_start = m.start() - line_start
-                col_end = min(len(line_text), m.end() - line_start)
-                ch_matches.append(
-                    {
-                        "side": side,
-                        "line_number": line_idx + 1,
-                        "col_start": col_start,
-                        "col_end": col_end,
-                        "match_start": m.start(),
-                        "match_end": m.end(),
-                        "line_text": line_text,
-                        "matched_text": m.group(0),
-                    }
-                )
-
-        if ch_total > 0:
-            chapters_out.append(
-                {
-                    "chapter_id": int(r["id"]),
-                    "chapter_index": int(r["chapter_index"]),
-                    "title": str(r["title"] or ""),
-                    "match_count": ch_total,
-                    "truncated": truncated,
-                    "matches": ch_matches,
-                }
-            )
+        group, ch_total = _search_chapter_row(r, pattern, sides, max_matches_per_chapter)
+        total_matches += ch_total
+        if group is not None:
+            chapters_out.append(group)
 
     return {
         "volume_id": volume_id,
@@ -620,7 +684,9 @@ def find_replace_volume(
         return _apply_preserve_case_py(matched, resolved) if preserve_case else resolved
 
     affected_chapters: list[dict[str, Any]] = []
+    snapshot_chapters: list[dict[str, Any]] = []
     total_matches = 0
+    history_id: int | None = None
 
     with db_session(db_path) as conn:
         if conn.execute("SELECT id FROM volumes WHERE id = ?", (volume_id,)).fetchone() is None:
@@ -628,7 +694,7 @@ def find_replace_volume(
 
         rows = conn.execute(
             """
-            SELECT id, chapter_index, title, raw_text, masked_raw_text, translated_text
+            SELECT id, chapter_index, title, raw_text, masked_raw_text, translated_text, char_ratio
             FROM chapters
             WHERE volume_id = ?
             ORDER BY chapter_index ASC
@@ -675,6 +741,14 @@ def find_replace_volume(
                 )
 
                 if not dry_run:
+                    snapshot_chapters.append(
+                        {
+                            "chapter_id": int(r["id"]),
+                            "raw_text": raw if replace_raw else None,
+                            "translated_text": translated if replace_translated else None,
+                            "char_ratio": float(r["char_ratio"] or 0.0),
+                        }
+                    )
                     src_ref = str(r["masked_raw_text"] or new_raw or "")
                     ratio = round(len(new_translated.strip()) / max(1, len(src_ref.strip())), 4)
                     conn.execute(
@@ -689,6 +763,41 @@ def find_replace_volume(
                         (new_raw, new_translated, ratio, int(r["id"])),
                     )
 
+        if not dry_run and snapshot_chapters:
+            cur_hist = conn.execute(
+                """
+                INSERT INTO replace_history (
+                    volume_id, scope, find_text, replace_text,
+                    chapters_affected, total_matches, snapshot_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    volume_id,
+                    scope,
+                    find_text,
+                    replace_text,
+                    len(snapshot_chapters),
+                    total_matches,
+                    json.dumps(snapshot_chapters, ensure_ascii=False),
+                ),
+            )
+            history_id = int(cur_hist.lastrowid)
+            # Keep only the 10 most recent replace snapshots per volume
+            conn.execute(
+                """
+                DELETE FROM replace_history
+                WHERE volume_id = ?
+                  AND id NOT IN (
+                      SELECT id FROM replace_history
+                      WHERE volume_id = ?
+                      ORDER BY id DESC
+                      LIMIT 10
+                  )
+                """,
+                (volume_id, volume_id),
+            )
+
     return {
         "volume_id": volume_id,
         "dry_run": dry_run,
@@ -697,6 +806,91 @@ def find_replace_volume(
         "total_matches": total_matches,
         "chapters_affected": len(affected_chapters),
         "affected_chapters": affected_chapters,
+        "history_id": history_id,
+    }
+
+
+def list_replace_history(
+    volume_id: int,
+    *,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    with db_session(db_path) as conn:
+        if conn.execute("SELECT id FROM volumes WHERE id = ?", (volume_id,)).fetchone() is None:
+            raise LookupError("Không tìm thấy tập truyện.")
+        rows = conn.execute(
+            """
+            SELECT id, volume_id, scope, find_text, replace_text,
+                   chapters_affected, total_matches, created_at
+            FROM replace_history
+            WHERE volume_id = ?
+            ORDER BY id DESC
+            LIMIT 10
+            """,
+            (volume_id,),
+        ).fetchall()
+    return {
+        "volume_id": volume_id,
+        "items": [dict(r) for r in rows],
+    }
+
+
+def undo_replace_history(
+    volume_id: int,
+    history_id: int,
+    *,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    restored = 0
+    with db_session(db_path) as conn:
+        row = conn.execute(
+            """
+            SELECT id, volume_id, scope, snapshot_json
+            FROM replace_history
+            WHERE id = ? AND volume_id = ?
+            """,
+            (history_id, volume_id),
+        ).fetchone()
+        if row is None:
+            raise LookupError("Không tìm thấy bản lưu lịch sử thay thế này.")
+
+        try:
+            snaps = json.loads(str(row["snapshot_json"] or "[]"))
+        except (ValueError, TypeError):
+            snaps = []
+
+        for item in snaps:
+            ch_id = int(item["chapter_id"])
+            updates: list[str] = []
+            params: list[Any] = []
+            if item.get("raw_text") is not None:
+                updates.append("raw_text = ?")
+                params.append(str(item["raw_text"]))
+            if item.get("translated_text") is not None:
+                updates.append("translated_text = ?")
+                params.append(str(item["translated_text"]))
+            if "char_ratio" in item and item["char_ratio"] is not None:
+                updates.append("char_ratio = ?")
+                params.append(float(item["char_ratio"]))
+            if updates:
+                updates.append("updated_at = CURRENT_TIMESTAMP")
+                params.append(ch_id)
+                cur = conn.execute(
+                    f"UPDATE chapters SET {', '.join(updates)} WHERE id = ?",
+                    params,
+                )
+                restored += cur.rowcount
+
+        conn.execute("DELETE FROM replace_history WHERE id = ?", (history_id,))
+
+    event_bus.publish(
+        "volume_replace_undone",
+        {"volume_id": volume_id, "history_id": history_id, "restored_chapters": restored},
+    )
+    return {
+        "history_id": history_id,
+        "volume_id": volume_id,
+        "restored_chapters": restored,
     }
 
 

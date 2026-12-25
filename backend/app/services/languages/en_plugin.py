@@ -393,6 +393,14 @@ def _count_term_occurrences(term: str, texts: list[str]) -> int:
     return total
 
 
+_EN_GAME_HEAD_RE = re.compile(
+    r"\b([A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+){0,3}\s+"
+    r"(?:Up|Boost|Down|Resistance|Regeneration|Stomp|Mastery|Aura|Strike|Slash|Shield|Body|Step))\b"
+)
+_EN_RANK_TAGGED_RE = re.compile(
+    r"(?:^|[,;\n\[\(\":—\-]\s*)([A-Z][A-Za-z0-9' \-]{1,34}?)\s*\((?:SSS|SS|EX|[SABCDEFL])\)"
+)
+
 class EnglishPlugin(BaseLanguagePlugin):
     """3-layer English glossary extractor (spaCy NER/Chunks + Fantasy/LitRPG Heuristics + Noise Filter)."""
 
@@ -412,11 +420,19 @@ class EnglishPlugin(BaseLanguagePlugin):
         return _load_spacy_en()
 
     def extract_terms(
-        self, texts: list[str], *, min_freq: int = 1
+        self,
+        texts: list[str],
+        *,
+        min_freq: int = 1,
+        custom_heads: set[str] | None = None,
+        custom_stopwords: set[str] | None = None,
     ) -> list[ExtractedTerm]:
         cleaned_texts = [self.clean_for_nlp(t) for t in texts if t and t.strip()]
         if not cleaned_texts:
             return []
+
+        extra_stop_cf = {s.strip().casefold() for s in (custom_stopwords or set()) if s.strip()}
+        extra_heads = [h.strip() for h in (custom_heads or set()) if h.strip()]
 
         # Keyed by lowercase canonical form -> metadata accumulator
         records: dict[str, dict[str, Any]] = {}
@@ -439,6 +455,8 @@ class EnglishPlugin(BaseLanguagePlugin):
             if not _is_valid_en_candidate(canon, in_brackets=in_brackets):
                 return
             key = canon.casefold()
+            if key in extra_stop_cf and not in_brackets:
+                return
             inferred = _infer_term_type(canon, suggested_type)
             rec = records.get(key)
             if rec is None:
@@ -600,6 +618,41 @@ class EnglishPlugin(BaseLanguagePlugin):
                     is_mid_sentence=True,
                     strip_article=False,
                 )
+
+            # 2g. Game/Fantasy buff & skill headwords (Up/Boost/Resistance/Regeneration/Stomp) & Rank-tagged skills (Batch V)
+            for m in _EN_GAME_HEAD_RE.finditer(txt):
+                _register(
+                    m.group(1),
+                    suggested_type="Skill",
+                    in_brackets=True,
+                    is_mid_sentence=True,
+                    strip_article=False,
+                )
+            for m in _EN_RANK_TAGGED_RE.finditer(txt):
+                cand = m.group(1).strip()
+                if 2 <= len(cand) <= 34 and len(cand.split()) <= 5:
+                    _register(
+                        cand,
+                        suggested_type="Skill",
+                        in_brackets=True,
+                        is_mid_sentence=True,
+                        strip_article=False,
+                    )
+            if extra_heads:
+                eh_re = re.compile(
+                    r"\b([A-Z][A-Za-z'\-]+(?:\s+[A-Z][A-Za-z'\-]+){0,3}\s+(?:"
+                    + "|".join(re.escape(h) for h in sorted(extra_heads, key=len, reverse=True))
+                    + r"))\b",
+                    re.IGNORECASE,
+                )
+                for m in eh_re.finditer(txt):
+                    _register(
+                        m.group(1),
+                        suggested_type="Concept",
+                        in_brackets=True,
+                        is_mid_sentence=True,
+                        strip_article=False,
+                    )
 
         # ---------- Layer 3: Sentence-Initial Capitalization Filter & Sub-span Pruning ----------
         survivors: list[dict[str, Any]] = []

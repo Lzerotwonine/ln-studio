@@ -263,7 +263,12 @@ def get_chapter_web_prompt(
         mature_mode=req.mature_mode,
     )
     try:
-        data = build_chapter_web_prompt(chapter_id, opts)
+        data = build_chapter_web_prompt(
+            chapter_id,
+            opts,
+            split_part=req.split_part,
+            include_drift_reminder=req.include_drift_reminder,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:

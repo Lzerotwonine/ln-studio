@@ -1,53 +1,52 @@
 # LN-Studio
 
-**LN-Studio** là nền tảng biên dịch và hiệu đính Light Novel / Web Novel đa ngôn ngữ (**Tiếng Nhật · Tiếng Trung · Tiếng Hàn → Tiếng Việt**) chạy hoàn toàn cục bộ trên máy cá nhân với FastAPI, SQLite (WAL) và React + TypeScript.
+**LN-Studio** là ứng dụng web chạy cục bộ để quản lý, dịch và hiệu đính Light Novel / Web Novel dài tập từ **Tiếng Nhật · Tiếng Trung · Tiếng Hàn · Tiếng Anh → Tiếng Việt** (FastAPI, SQLite WAL, React + TypeScript).
 
-Ứng dụng được thiết kế cho quy trình dịch truyện dài nhiều tập: tự động giữ đồng nhất **Kho thuật ngữ**, khóa chặt **Xưng hô hai chiều** giữa các nhân vật xuyên suốt nhiều tập, hỗ trợ cả **Dịch tự động qua Gemini API** lẫn **Dịch qua Web** (Gemini Web / Google AI Studio), và cung cấp không gian **Hiệu đính kiểu VS Code** kèm xuất **Word (.docx)** và **EPUB (.epub)** hoàn chỉnh có ảnh minh họa.
+Ứng dụng giữ nhất quán **Kho thuật ngữ** và **Xưng hô hai chiều** xuyên suốt nhiều tập, hỗ trợ đa nguồn AI (**Gemini API**, **Antigravity CLI**, **Dịch qua Web**), kèm trình **Hiệu đính** đồng bộ hai khung, **Tìm trong truyện**, xuất **Word (.docx) / EPUB (.epub)** có ảnh minh họa và truy cập từ điện thoại cùng Wi-Fi.
 
 ---
 
-## Tính năng nổi bật
+## Tính năng chính
 
-- **Quản lý truyện & Tập trực quan**: Phân màu nhận diện theo ngôn ngữ gốc (Nhật / Trung / Hàn), theo dõi tiến độ dịch tổng thể và từng tập, nhập sách `.epub`, `.txt`, `.docx` giữ nguyên ảnh bìa, ảnh minh họa, phiên âm *furigana* và tự chia nhỏ chương dài theo ranh giới đoạn văn.
-- **Kho chương độc lập**: Dán thêm chương mới, đổi tên trực tiếp, xem trước bản gốc, tách chương tại vị trí con trỏ, gộp hai chương kề nhau và xóa lẻ tự đánh lại số thứ tự.
-- **Kho thuật ngữ xuyên suốt Series**: Tách từ tự động bằng SudachiPy (Nhật), jieba (Trung), kiwipiepy (Hàn); lọc riêng theo **Chỉ tập này** hoặc **Toàn bộ truyện**; chọn đa dòng kiểu bảng tính (`Shift+Click`, `Ctrl+Click`); nhập/xuất TSV/CSV có xem trước ánh xạ cột (giữ đủ cột Hán-Việt và Nghĩa tiếng Anh).
-- **Nhân vật & Xưng hô hai chiều**: Quy trình 2 bước *Phân tích từng chương* → *Tổng hợp cả tập*, tự động kế thừa 100% các cặp xưng hô đã khóa sang các tập tiếp theo, cảnh báo cặp thiếu chiều ngược và xuất tệp `volN_continuity_pack.xml`.
-- **Dịch thuật đa chế độ (API & Web)**:
-  - 3 chế độ: **Chuẩn xuất bản**, **Tùy chọn linh hoạt**, và **Dịch tự do**.
-  - **Chỉnh Prompt mẫu 3 phần** (*Vai trò · Nhiệm vụ · Văn phong*) với 6 Prompt mẫu dựng sẵn theo triết lý dịch và thể loại.
-  - **Dịch qua API**: Xoay vòng nhiều khóa API, theo dõi nhật ký trực tiếp (SSE), hỗ trợ 2 mức dừng an toàn (**Dừng sau chương này** và **Dừng ngay**).
-  - **Dịch qua Web**: Tự ghép gói 3 khối kèm `<CHAPTER_TITLE>` và khung đánh dấu `===TITLE=== / ===CONTENT=== / ===END===`, bảo vệ vị trí ảnh minh họa `[[IMAGE_NNN]]`, tự cắt bỏ lời chào thừa của AI và khôi phục ảnh khi dán kết quả về.
-  - **Kho từ nhạy cảm & Chế độ 18+**: Quản lý từ nhạy cảm đa ngôn ngữ có chọn/sửa/xóa hàng loạt, tự che trước khi gửi AI mà vẫn giữ nguyên bản gốc.
-- **Hiệu đính kiểu VS Code & Đối chiếu đoạn (Diff Checker)**:
-  - Cột **Bản gốc** có chế độ *Bản đọc* hiển thị giống sách điện tử (giữ phiên âm trên đầu chữ, ảnh minh họa và tô sáng thuật ngữ khi rê chuột).
-  - Cột **Bản dịch tiếng Việt** dùng trình soạn thảo **CodeMirror 6**: tự tô sáng cụm trùng khi bôi đen, sửa đa con trỏ với `Ctrl + D`, thanh Tìm & Thay thế chuẩn VS Code (`Aa`, `ab`, `.*`, `AB` Preserve Case), chuyển nhanh *Soạn thảo ↔ Xem trước Markdown* và tự lưu sau 1,5 giây.
-  - **Đối chiếu đoạn (Diff Checker)**: Căn chỉnh từng đoạn Bản gốc – Bản dịch, chèn ô gạch chéo kiểu VS Code Diff tại điểm thiếu/gộp đoạn, cảnh báo lệch độ dài/thoại và cho sửa/tách/gộp trực tiếp.
-- **Hồ sơ Phân bổ Model theo 6 tác vụ**: Quản lý riêng biệt các hồ sơ (*Tiết kiệm hạn mức*, *Chất lượng tối đa*, *Cấu hình của tôi* và hồ sơ tự tạo), chuyển đổi linh hoạt không làm mất cấu hình cá nhân.
+- **Quản lý truyện & Kho chương**: Tạo bộ truyện theo 4 ngôn ngữ gốc (Nhật, Trung, Hàn, Anh), đặt nhãn tập tự do (tự gợi ý khoảng chương kế tiếp), nhập `.epub` / `.txt` / `.docx` giữ ảnh bìa, ảnh minh họa và *furigana*; tự chia nhỏ chương dài; dán, đổi tên, tách, gộp, xóa lẻ chương và **nhập bản dịch có sẵn từ `.docx`** (tự tách theo Heading Word, bỏ qua chương ảnh, xem trước ghép cặp 2 cột).
+- **Kho thuật ngữ xuyên suốt bộ truyện**: Tách từ offline bằng **SudachiPy** (Nhật), **jieba** (Trung), **kiwipiepy** (Hàn — hỗ trợ cụm có khoảng trắng, kỹ năng trong ngoặc, chú thích Hán tự gốc của tác giả) và **spaCy** (Anh); tùy chỉnh **Từ điển đếm từ (NLP)** (Toàn cục / Riêng truyện) kèm khôi phục phiên bản; lọc theo tập hoặc toàn truyện; nhập/xuất TSV/CSV có xem trước ánh xạ cột; hỗ trợ chọn nhiều dòng, chuẩn hóa Hán-Việt, sửa hàng loạt kèm **Hoàn tác nhanh**.
+- **Nhân vật & Xưng hô theo dòng thời gian**: Quy trình *Phân tích từng chương* (hỗ trợ tiếp tục khi gián đoạn) → *Tổng hợp cả tập*; phân biệt nhân vật mới / cũ, lưu mốc hiệu lực xưng hô theo tập (`valid_from_vol`), bổ sung **xưng hô dẫn truyện** & **điều kiện chuyển**, đề xuất biến động quan hệ trên cặp đã khóa và xuất `volN_continuity_pack.xml`.
+- **Dịch thuật đa chế độ & Đa nguồn AI**:
+  - 3 chế độ: *Chuẩn xuất bản* (hỗ trợ `LN-VN-Translator` của `thangdam97`), *Tùy chọn linh hoạt*, *Dịch tự do*.
+  - Prompt mẫu 3 phần (*Vai trò · Nhiệm vụ · Văn phong*), 11 mẫu dựng sẵn, công cụ *Gợi ý Prompt từ chương mẫu* (chạy nền, chọn chương tiêu biểu, lưu nháp riêng theo truyện), *Tự bắt nhịp sắc thái chương*, *Đoạn văn phong mẫu* và nạp thuật ngữ theo nguyên tắc ưu tiên cụm dài nhất (*Maximal-Match*).
+  - Hỗ trợ **Gemini API** (xoay vòng nhiều khóa, cấu hình *Mức suy nghĩ*, 2 chế độ dừng), **Antigravity CLI (`agy`)**, và **Dịch qua Web** (tự bảo vệ ảnh, hỗ trợ tải `prompt.md`, tạm **Chia đôi Web A/B**, *Nhắc chống lệch* và tách sạch tiêu đề/thân bài).
+  - Quản lý **Kho từ nhạy cảm** đa ngôn ngữ, *Tự che từ nhạy cảm* và *Chế độ 18+*.
+- **Hiệu đính & Tìm trong truyện**:
+  - Bố cục *Song song* (tách riêng cuộn độc lập và *Đồng bộ cuộn* thẳng hàng từng đoạn), *Bản gốc* (Markdown / Bản đọc EPUB) và *Bản dịch* (**CodeMirror 6** với đa con trỏ, tìm/thay thế nâng cao, *Đổi kiểu chữ*, *Đổi dấu ngoặc*, bảo vệ dấu `*` kỹ thuật).
+  - **Tìm trong truyện** theo phạm vi *Bản dịch / Bản gốc / Cả hai* với xem trước thay thế trực tiếp, cập nhật tức thì khi lưu chương và **Hoàn tác thay thế toàn tập** (lưu 10 lượt gần nhất).
+  - Xuất **Docx** (phông Times New Roman) và **Epub** kèm mục lục và ảnh minh họa.
+- **Truy cập LAN & Di động**: Giao diện thích ứng chuẩn Material Design 3 (thanh điều hướng đáy trên điện thoại, *Navigation Rail* trên màn hình xoay ngang / gập / tablet, chế độ *Đan xen* từng đoạn trên Android). Hỗ trợ mở trên điện thoại cùng Wi-Fi bằng mã **PIN**, **QR** và đồng bộ thời gian thực qua **SSE**.
 
 ---
 
 ## Yêu cầu môi trường
 
-- **Python**: `3.12` trở lên
-- **Node.js**: `20` trở lên (kèm `npm`)
-- **Trình duyệt hiện đại**: Chrome, Edge, Firefox hoặc Safari (hỗ trợ cả Desktop và Mobile)
+- **Python** `3.12+`
+- **Node.js** `20+` (kèm `npm`)
+- *(Tùy chọn)* **Antigravity CLI (`agy`)** nếu dùng nguồn AI từ gói đăng nhập CLI trên máy
+- *(Tùy chọn)* Mô hình `en_core_web_sm` của `spaCy` để tối ưu trích xuất thuật ngữ tiếng Anh (app vẫn có bộ lọc dự phòng nếu chưa tải)
 
 ---
 
 ## Cài đặt & Chạy nhanh
 
-### 1. Cài đặt Backend (Python)
+### 1. Cài đặt Backend
 
 ```powershell
-# Tạo và kích hoạt môi trường ảo tại thư mục gốc dự án
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-
-# Cài đặt toàn bộ thư viện Backend
 pip install -r backend\requirements.txt
+
+# Tùy chọn: tải mô hình spaCy nhẹ cho tiếng Anh
+python -m spacy download en_core_web_sm
 ```
 
-### 2. Cài đặt & Build Frontend (React / Vite)
+### 2. Cài đặt & Build Frontend
 
 ```powershell
 cd frontend
@@ -56,27 +55,25 @@ npm run build
 cd ..
 ```
 
-### 3. Khởi chạy ứng dụng
+### 3. Khởi chạy
 
-- **Chạy chế độ gọn (1 cổng duy nhất, phục vụ sẵn bản build Frontend):**
+- **Chế độ gọn (1 cổng duy nhất, phục vụ sẵn bản build Frontend):**
   ```powershell
-  .\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000
+  .\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 0.0.0.0 --port 8000
   ```
-  Sau đó mở trình duyệt tại: `http://127.0.0.1:8000`
+  Mở `http://127.0.0.1:8000` trên máy tính. *(Truy cập từ thiết bị khác trong mạng LAN bị chặn mặc định cho tới khi bạn bật **Cài đặt → Điện thoại (LAN)** và nhập đúng mã PIN.)*
 
-- **Chạy chế độ phát triển (Hot Reload cho Frontend):**
-  - Terminal 1 (Backend):
-    ```powershell
-    .\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
-    ```
-  - Terminal 2 (Frontend):
-    ```powershell
-    cd frontend
-    npm run dev -- --host 127.0.0.1 --port 5173
-    ```
-  Mở trình duyệt tại: `http://127.0.0.1:5173`
+- **Chế độ phát triển (Hot Reload):**
+  ```powershell
+  # Terminal 1 — Backend
+  .\.venv\Scripts\uvicorn.exe app.main:app --app-dir backend --host 127.0.0.1 --port 8000 --reload
 
-### 4. Chạy kiểm thử tự động
+  # Terminal 2 — Frontend
+  cd frontend
+  npm run dev -- --host 127.0.0.1 --port 5173
+  ```
+
+### 4. Kiểm thử
 
 ```powershell
 .\.venv\Scripts\pytest.exe backend/tests -q
@@ -84,52 +81,46 @@ cd ..
 
 ---
 
-## Hướng dẫn nạp bộ quy tắc `LN-VN-Translator` của `thangdam97`
+## Nạp bộ quy tắc `LN-VN-Translator` (`thangdam97`)
 
-Chế độ **Chuẩn xuất bản** sử dụng bộ quy tắc dịch Light Novel từ **Hệ thống LN-VN-Translator của `thangdam97` (`master_prompt_vn.xml`)** cùng các tài liệu tham chiếu đính kèm:
+Chế độ *Chuẩn xuất bản* (cho Light Novel Nhật) sử dụng bộ quy tắc từ **LN-VN-Translator** của `thangdam97`:
 
-1. Đặt tệp `master_prompt_vn.xml` vào thư mục:
-   ```text
-   data/prompts/ln_vn/master_prompt_vn.xml
-   ```
-2. Đặt các tệp tài liệu tham chiếu (`.xml`, `.txt`, `.md`) vào thư mục:
-   ```text
-   data/prompts/ln_vn/references/
-   ```
-3. Mở **Cài đặt → Tài liệu tham chiếu** trong giao diện web để đồng bộ từ ổ đĩa hoặc tải tệp lên trực tiếp, sau đó bật/tắt từng tệp cho bước phân tích hoặc bước dịch theo nhu cầu token.
+1. Đặt `master_prompt_vn.xml` vào `data/prompts/ln_vn/master_prompt_vn.xml`.
+2. Đặt các tài liệu tham chiếu (`.xml`, `.md`, `.txt`) vào `data/prompts/ln_vn/references/`.
+3. Vào **Cài đặt → Tài liệu tham chiếu**, đồng bộ từ thư mục và bật/tắt từng tệp cho bước phân tích hoặc bước dịch.
 
-> **Lưu ý:** Với truyện **Tiếng Trung** hoặc **Tiếng Hàn**, khuyến nghị sử dụng chế độ **Tùy chọn linh hoạt** kèm các **Prompt mẫu** phù hợp thay vì chế độ *Chuẩn xuất bản* (vốn tối ưu riêng cho Light Novel Nhật).
+Với truyện **Tiếng Trung**, **Tiếng Hàn** hoặc **Tiếng Anh**, nên chọn chế độ *Tùy chọn linh hoạt* kèm các Prompt mẫu tương ứng.
 
 ---
 
-## Cấu trúc thư mục dự án
+## Cấu trúc thư mục
 
 ```text
 ln-studio/
 ├── backend/
 │   ├── app/
-│   │   ├── api/            # Các REST endpoint (series, chapters, glossary, continuity, translate, proofread, masks, presets, settings, references)
-│   │   ├── core/           # Kết nối SQLite WAL, migration tự động, GeminiPool xoay vòng khóa & hạn mức
+│   │   ├── api/            # REST & SSE endpoints
+│   │   ├── core/           # SQLite WAL, GeminiPool, Antigravity CLI, AI Router, LAN Auth, QR SVG, Event Bus
 │   │   ├── models/         # Pydantic schemas
-│   │   ├── services/       # Xử lý EPUB/DOCX/TXT, NLP thuật ngữ, Continuity Map-Reduce, Engine dịch & xuất Word/EPUB
-│   │   └── main.py         # Khởi tạo FastAPI + phục vụ static SPA & media
-│   ├── tests/              # Bộ kiểm thử tự động pytest
-│   └── requirements.txt    # Danh sách thư viện Python 3.12+
+│   │   ├── services/       # EPUB/DOCX/TXT, NLP (JA/ZH/KO/EN), Glossary, Continuity, Translator, Export
+│   │   └── main.py         # Entrypoint FastAPI + static SPA & media
+│   ├── tests/              # Kiểm thử tự động pytest
+│   └── requirements.txt
 ├── frontend/
 │   ├── src/
-│   │   ├── components/     # Sidebar, TopHeader, CodeMirror 6 Editor, Diff Checker, SensitiveMasksManager, HelpDrawer...
-│   │   ├── data/           # Dữ liệu hệ thống Hướng dẫn
-│   │   ├── lib/            # Client API & cài đặt giao diện hiển thị
-│   │   ├── pages/          # Dashboard, Chapters, Glossary, Continuity, Translate, Proofread, Settings, Guide
-│   │   └── types/          # Kiểu TypeScript & hàm chuẩn hóa hiển thị
+│   │   ├── components/     # Sidebar, NavigationRail, MobileBottomNav, TopHeader, CodeMirror 6 Editor, Drawer...
+│   │   ├── data/           # Dữ liệu Hướng dẫn
+│   │   ├── lib/            # API client, viewCache, alignment, appearance, viewport layout
+│   │   ├── pages/          # Quản lý truyện, Kho chương, Thuật ngữ, Nhân vật, Dịch thuật, Hiệu đính, Cài đặt, Hướng dẫn
+│   │   └── types/
 │   └── package.json
-├── data/                   # Dữ liệu cục bộ: app.db (SQLite), media ảnh trích xuất từ EPUB, prompts/ln_vn
-└── docs/                   # Lược đồ SQL (schema.sql) và tài liệu tham khảo
+├── data/                   # Dữ liệu cục bộ (gitignored): app.db, media/, prompts/ln_vn/
+└── docs/                   # schema.sql, guide_style_standard.md và tài liệu tham chiếu
 ```
 
 ---
 
-## Giấy phép & Ghi công
+## Ghi công
 
 - Dự án phục vụ mục đích biên dịch, học tập và lưu trữ cá nhân.
-- Ghi công bộ quy tắc dịch Light Novel chuẩn xuất bản (`master_prompt_vn.xml`) thuộc **Hệ thống LN-VN-Translator** của tác giả **`thangdam97`**.
+- Ghi công bộ quy tắc dịch Light Novel *LN-VN-Translator* (`master_prompt_vn.xml`) của tác giả **`thangdam97`**.

@@ -159,9 +159,42 @@ function renderTextWithGlossaryAndSearch(
     )
   }
 
-  const parts = text.split(compiled.regex)
-  return parts.map((part, idx) => {
-    if (!part) return null
+  // Run search regex on FULL un-split text first so phrases crossing glossary highlight boundaries always match!
+  const searchSpans: Array<{ start: number; end: number; matchIdx: number }> = []
+  if (searchRe) {
+    const sRe = new RegExp(searchRe.source, searchRe.flags)
+    let sm: RegExpExecArray | null
+    let guard = 0
+    while ((sm = sRe.exec(text)) !== null && guard < 4000) {
+      guard += 1
+      if (sm[0].length === 0) {
+        sRe.lastIndex += 1
+        continue
+      }
+      searchSpans.push({
+        start: sm.index,
+        end: sm.index + sm[0].length,
+        matchIdx: counter.current++,
+      })
+    }
+  }
+
+  // Collect glossary spans on FULL text
+  const glossarySpans: Array<{
+    start: number
+    end: number
+    term: GlossaryHighlightItem
+  }> = []
+  const gRe = new RegExp(compiled.regex.source, compiled.regex.flags)
+  let gm: RegExpExecArray | null
+  let gGuard = 0
+  while ((gm = gRe.exec(text)) !== null && gGuard < 4000) {
+    gGuard += 1
+    if (gm[0].length === 0) {
+      gRe.lastIndex += 1
+      continue
+    }
+    const part = gm[0]
     const rawMatch = compiled.map.get(
       compiled.isEnglish ? part.toLowerCase() : part,
     )
@@ -172,27 +205,77 @@ function renderTextWithGlossaryAndSearch(
       part !== rawMatch.source_term
         ? undefined
         : rawMatch
-    const inner = renderSearchDecorated(
-      part,
-      searchRe,
-      counter,
-      activeIndex,
-      `${keyPrefix}-g${idx}`,
-    )
-    if (!term) {
-      return <React.Fragment key={`${keyPrefix}-p${idx}`}>{inner}</React.Fragment>
+    if (term) {
+      glossarySpans.push({
+        start: gm.index,
+        end: gm.index + part.length,
+        term,
+      })
     }
-    return (
-      <mark
-        key={`${keyPrefix}-t${idx}`}
-        onMouseEnter={(e) => onHoverTerm(term, e.currentTarget.getBoundingClientRect())}
-        onMouseLeave={onLeaveTerm}
-        className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-help transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
-      >
-        {inner}
-      </mark>
-    )
-  })
+  }
+
+  if (searchSpans.length === 0 && glossarySpans.length === 0) return text
+
+  const cutSet = new Set<number>([0, text.length])
+  for (const s of searchSpans) {
+    cutSet.add(s.start)
+    cutSet.add(s.end)
+  }
+  for (const g of glossarySpans) {
+    cutSet.add(g.start)
+    cutSet.add(g.end)
+  }
+  const cuts = Array.from(cutSet).sort((a, b) => a - b)
+
+  const seenMatchIds = new Set<number>()
+  const nodes: React.ReactNode[] = []
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const a = cuts[i]
+    const b = cuts[i + 1]
+    if (b <= a) continue
+    const slice = text.slice(a, b)
+    const gSpan = glossarySpans.find((g) => a >= g.start && b <= g.end)
+    const sSpan = searchSpans.find((s) => a >= s.start && b <= s.end)
+
+    let inner: React.ReactNode = slice
+    if (sSpan) {
+      const isFirstPartOfMatch = !seenMatchIds.has(sSpan.matchIdx)
+      seenMatchIds.add(sSpan.matchIdx)
+      const isActive = sSpan.matchIdx === activeIndex
+      inner = (
+        <mark
+          data-raw-search-match={isFirstPartOfMatch ? sSpan.matchIdx : undefined}
+          className={`rounded px-0.5 ${
+            isActive
+              ? 'bg-orange-400 text-slate-950 ring-2 ring-orange-500'
+              : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
+          }`}
+        >
+          {slice}
+        </mark>
+      )
+    }
+
+    if (gSpan) {
+      nodes.push(
+        <mark
+          key={`${keyPrefix}-seg-${i}`}
+          onMouseEnter={(e) =>
+            onHoverTerm(gSpan.term, e.currentTarget.getBoundingClientRect())
+          }
+          onMouseLeave={onLeaveTerm}
+          className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-help transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+        >
+          {inner}
+        </mark>,
+      )
+    } else {
+      nodes.push(
+        <React.Fragment key={`${keyPrefix}-seg-${i}`}>{inner}</React.Fragment>,
+      )
+    }
+  }
+  return nodes
 }
 
 export function SafeReaderView({

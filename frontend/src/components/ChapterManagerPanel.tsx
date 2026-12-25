@@ -2,12 +2,13 @@ import {
   Eye,
   FilePlus2,
   FileText,
+  FileUp,
   Merge,
   Scissors,
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   createManualChapter,
   deleteSingleChapter,
@@ -25,8 +26,10 @@ import {
   isDataEqual,
   setCached,
 } from '../lib/viewCache'
+import { useScrollHideHeader } from '../lib/useScrollHideHeader'
 import { useViewportLayout } from '../lib/useViewportLayout'
 import { TableLoadingBar, TableSkeletonRows } from './TableLoadingBar'
+import { TranslationImportModal } from './TranslationImportModal'
 import type {
   ChapterDetail,
   ChapterStatus,
@@ -41,16 +44,20 @@ import {
 
 interface ChapterManagerPanelProps {
   volume: Volume
+  seriesTitle?: string
   refreshSignal?: number
   onNotify: (msg: string) => void
   onError: (msg: string) => void
+  onVolumesChanged?: () => void
 }
 
 export function ChapterManagerPanel({
   volume,
+  seriesTitle,
   refreshSignal = 0,
   onNotify,
   onError,
+  onVolumesChanged,
 }: ChapterManagerPanelProps) {
   const viewport = useViewportLayout()
   const isCardMode = viewport.width < 768
@@ -63,6 +70,32 @@ export function ChapterManagerPanel({
   )
   const [loading, setLoading] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
+  const [translationImportOpen, setTranslationImportOpen] = useState(false)
+  const hasAnyTranslation = useMemo(
+    () => chapters.some((c) => (c.translated_chars || 0) > 0),
+    [chapters],
+  )
+  const [showTranslationMgmt, setShowTranslationMgmt] = useState<boolean>(() =>
+    (getCached<ChapterSummary[]>(cacheKey) ?? []).some(
+      (c) => (c.translated_chars || 0) > 0,
+    ),
+  )
+  const prevVolForToggleRef = useRef<number>(volume.id)
+  const cardListRef = useRef<HTMLDivElement | null>(null)
+  const { hidden: mobileHeaderHidden } = useScrollHideHeader({
+    enabled: isCardMode,
+    scrollElementRef: cardListRef,
+  })
+
+  useEffect(() => {
+    if (prevVolForToggleRef.current !== volume.id) {
+      prevVolForToggleRef.current = volume.id
+      setShowTranslationMgmt(hasAnyTranslation)
+    } else if (hasAnyTranslation) {
+      // Auto-reveal once translations exist in this volume
+      setShowTranslationMgmt((prev) => prev || hasAnyTranslation)
+    }
+  }, [volume.id, hasAnyTranslation])
 
   // Paste new chapter modal
   const [pasteOpen, setPasteOpen] = useState(false)
@@ -259,7 +292,13 @@ export function ChapterManagerPanel({
           : 'flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs'
       }
     >
-      <div className="shrink-0 px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2.5">
+      <div
+        className={`shrink-0 px-3.5 sm:px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2.5 transition-all duration-200 ${
+          isCardMode && mobileHeaderHidden
+            ? 'max-h-0 !py-0 opacity-0 overflow-hidden border-b-0 pointer-events-none'
+            : 'max-h-44 opacity-100'
+        }`}
+      >
         <div className="min-w-0">
           <h4 className="text-sm font-semibold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
             <FileText className="w-4 h-4 text-indigo-500 shrink-0" />
@@ -274,6 +313,34 @@ export function ChapterManagerPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {chapters.length > 0 && (
+            <label
+              data-toggle-translation-mgmt="1"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-medium text-slate-700 dark:text-zinc-300 cursor-pointer select-none"
+              title="Hiện cột số ký tự bản dịch và trạng thái dịch"
+            >
+              <input
+                type="checkbox"
+                checked={showTranslationMgmt}
+                onChange={(e) => setShowTranslationMgmt(e.target.checked)}
+                className="rounded border-slate-300 text-indigo-600 cursor-pointer"
+              />
+              <span>Hiện quản lý bản dịch</span>
+            </label>
+          )}
+
+          {chapters.length > 0 && (
+            <button
+              type="button"
+              data-import-docx-tr-btn="1"
+              onClick={() => setTranslationImportOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer"
+            >
+              <FileUp className="w-3.5 h-3.5" />
+              Nhập bản dịch (.docx)
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -309,8 +376,9 @@ export function ChapterManagerPanel({
         </div>
       ) : isCardMode ? (
         <div
+          ref={cardListRef}
           data-chapters-card-list="1"
-          className="divide-y divide-slate-100 dark:divide-zinc-800"
+          className="divide-y divide-slate-100 dark:divide-zinc-800 overflow-y-auto"
         >
           {chapters.map((ch, idx) => {
             const stMeta =
@@ -331,16 +399,20 @@ export function ChapterManagerPanel({
                       />
                     </div>
                   </div>
-                  <span
-                    className={`shrink-0 inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
-                  >
-                    {stMeta.label}
-                  </span>
+                  {showTranslationMgmt && (
+                    <span
+                      className={`shrink-0 inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
+                    >
+                      {stMeta.label}
+                    </span>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
                   <span className="font-mono">
-                    Gốc {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}{' '}
-                    · Dịch {(ch.translated_chars || 0).toLocaleString('vi-VN')}
+                    Gốc {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}
+                    {showTranslationMgmt
+                      ? ` · Dịch ${(ch.translated_chars || 0).toLocaleString('vi-VN')}`
+                      : ' ký tự'}
                   </span>
                   <div className="inline-flex items-center gap-1.5">
                     <button
@@ -391,12 +463,16 @@ export function ChapterManagerPanel({
                 <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
                   Bản gốc
                 </th>
-                <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
-                  Dịch
-                </th>
-                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
-                  Trạng thái
-                </th>
+                {showTranslationMgmt && (
+                  <>
+                    <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
+                      Dịch
+                    </th>
+                    <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
+                      Trạng thái
+                    </th>
+                  </>
+                )}
                 <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
                   Thao tác
                 </th>
@@ -433,16 +509,20 @@ export function ChapterManagerPanel({
                     <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                       {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}
                     </td>
-                    <td className="px-2.5 py-2 text-right font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
-                      {(ch.translated_chars || 0).toLocaleString('vi-VN')}
-                    </td>
-                    <td className="px-2.5 py-2 whitespace-nowrap">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.badgeClass}`}
-                      >
-                        {stMeta.label}
-                      </span>
-                    </td>
+                    {showTranslationMgmt && (
+                      <>
+                        <td className="px-2.5 py-2 text-right font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
+                          {(ch.translated_chars || 0).toLocaleString('vi-VN')}
+                        </td>
+                        <td className="px-2.5 py-2 whitespace-nowrap">
+                          <span
+                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.badgeClass}`}
+                          >
+                            {stMeta.label}
+                          </span>
+                        </td>
+                      </>
+                    )}
                     <td className="px-3 py-1.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button
@@ -647,6 +727,24 @@ export function ChapterManagerPanel({
             )}
           </div>
         </div>
+      )}
+      {/* Import Pre-translated .docx Modal */}
+      {translationImportOpen && (
+        <TranslationImportModal
+          volume={volume}
+          seriesTitle={seriesTitle}
+          onClose={() => setTranslationImportOpen(false)}
+          onImported={(res) => {
+            setTranslationImportOpen(false)
+            setShowTranslationMgmt(true)
+            invalidateChapterCaches()
+            onNotify(
+              `Đã nhập bản dịch cho ${res.updated_chapters} chương${res.skipped_empty > 0 ? ` (bỏ qua ${res.skipped_empty} chương trống)` : ''}.`,
+            )
+            void loadChapters()
+            onVolumesChanged?.()
+          }}
+        />
       )}
     </div>
   )

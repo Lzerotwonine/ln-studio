@@ -1,22 +1,28 @@
 import {
   ChevronDown,
   ChevronRight,
+  History,
   Loader2,
   ReplaceAll,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   extractErrorMessage,
+  fetchReplaceHistory,
   findReplaceVolume,
   isRequestCanceled,
+  searchSingleChapterApi,
   searchVolumeChapters,
+  undoReplaceHistory,
 } from '../lib/api'
 import { TableLoadingBar } from './TableLoadingBar'
 import type {
   ProofreadGlobalSearchSeed,
   ProofreadJumpTarget,
+  ReplaceHistoryItem,
   SearchScope,
   Volume,
   VolumeSearchMatch,
@@ -28,9 +34,11 @@ interface GlobalSearchSidebarProps {
   open: boolean
   volume: Volume | null
   incomingSeed?: ProofreadGlobalSearchSeed | null
+  savedChapterToken?: { chapterId: number; nonce: number } | null
   onClose: () => void
   onJumpToMatch: (target: ProofreadJumpTarget) => void
   onDidReplace?: (info: { totalMatches: number; chaptersAffected: number }) => void
+  onDidUndoReplace?: (info: { restoredChapters: number }) => void
 }
 
 function applyPreserveCaseClient(matched: string, replacement: string): string {
@@ -102,9 +110,11 @@ export function GlobalSearchSidebar({
   open,
   volume,
   incomingSeed = null,
+  savedChapterToken = null,
   onClose,
   onJumpToMatch,
   onDidReplace,
+  onDidUndoReplace,
 }: GlobalSearchSidebarProps) {
   const [scope, setScope] = useState<SearchScope>('translated')
   const [scopeInputs, setScopeInputs] = useState<
@@ -143,6 +153,9 @@ export function GlobalSearchSidebar({
 
   const [loading, setLoading] = useState(false)
   const [replacing, setReplacing] = useState(false)
+  const [undoingHistoryId, setUndoingHistoryId] = useState<number | null>(null)
+  const [replaceHistory, setReplaceHistory] = useState<ReplaceHistoryItem[]>([])
+  const [historyOpen, setHistoryOpen] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null)
   const [result, setResult] = useState<VolumeSearchResponse | null>(null)
@@ -153,9 +166,27 @@ export function GlobalSearchSidebar({
   const searchSeqRef = useRef(0)
   const jumpNonceRef = useRef(0)
   const lastAppliedSeedNonceRef = useRef(0)
+  const lastRescannedNonceRef = useRef(0)
   const abortCtrlRef = useRef<AbortController | null>(null)
   const queryInputRef = useRef<HTMLInputElement | null>(null)
   const volumeId = volume?.id ?? null
+
+  const refreshReplaceHistory = useCallback(async (targetVolId: number) => {
+    try {
+      const res = await fetchReplaceHistory(targetVolId)
+      setReplaceHistory(res.items ?? [])
+    } catch {
+      // ignore non-critical history fetch errors
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open || !volumeId) {
+      setHistoryOpen(false)
+      return
+    }
+    void refreshReplaceHistory(volumeId)
+  }, [open, volumeId, refreshReplaceHistory])
 
   // Apply text selected in Raw / Translated pane when opening Global Search (never overwrite if scope === 'both')
   useEffect(() => {
@@ -252,7 +283,95 @@ export function GlobalSearchSidebar({
     return () => window.clearTimeout(timer)
   }, [open, volumeId, query, executeSearch])
 
+  // Incremental 1-chapter re-scan when Proofread auto-saves a chapter (500ms debounce, zero full-volume lag)
+  useEffect(() => {
+    if (!open || !volumeId || !query || !savedChapterToken) return
+    if (savedChapterToken.nonce === lastRescannedNonceRef.current) return
+    lastRescannedNonceRef.current = savedChapterToken.nonce
+    const targetChapterId = savedChapterToken.chapterId
+    const ctrl = new AbortController()
+    const timer = window.setTimeout(async () => {
+      try {
+        const updatedGroup = await searchSingleChapterApi(
+          targetChapterId,
+          {
+            query,
+            scope,
+            use_regex: useRegex,
+            case_sensitive: caseSensitive,
+            whole_word: wholeWord,
+            max_matches_per_chapter: 120,
+          },
+          { signal: ctrl.signal },
+        )
+        if (ctrl.signal.aborted) return
+        setResult((prev) => {
+          if (!prev || prev.volume_id !== volumeId || prev.query !== query) {
+            return prev
+          }
+          const others = prev.chapters.filter(
+            (g) => g.chapter_id !== targetChapterId,
+          )
+          const nextChapters =
+            updatedGroup.match_count > 0
+              ? [...others, updatedGroup].sort(
+                  (a, b) => a.chapter_index - b.chapter_index,
+                )
+              : others
+          const nextTotal = nextChapters.reduce(
+            (acc, g) => acc + g.match_count,
+            0,
+          )
+          return {
+            ...prev,
+            total_matches: nextTotal,
+            chapters_matched: nextChapters.length,
+            chapters: nextChapters,
+          }
+        })
+      } catch (err) {
+        if (!isRequestCanceled(err)) {
+          // ignore transient incremental re-scan failure
+        }
+      }
+    }, 500)
+    return () => {
+      window.clearTimeout(timer)
+      ctrl.abort()
+    }
+  }, [
+    open,
+    volumeId,
+    query,
+    savedChapterToken,
+    scope,
+    useRegex,
+    caseSensitive,
+    wholeWord,
+  ])
+
   const showReplacePreview = replaceExpanded && replaceText.length > 0
+
+  const handleUndoReplaceItem = async (hist: ReplaceHistoryItem) => {
+    if (!volume || undoingHistoryId !== null) return
+    setUndoingHistoryId(hist.id)
+    setErrorMsg(null)
+    try {
+      const res = await undoReplaceHistory(volume.id, hist.id)
+      setFeedbackMsg(
+        `Đã hoàn tác thay thế “${hist.find_text}” → “${hist.replace_text}” (${res.restored_chapters} chương).`,
+      )
+      await refreshReplaceHistory(volume.id)
+      onDidUndoReplace?.({ restoredChapters: res.restored_chapters })
+      if (query) {
+        await executeSearch(volume.id, query)
+      }
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setUndoingHistoryId(null)
+    }
+  }
 
   const handleReplaceAll = async () => {
     if (!volume || !query || !result || result.total_matches === 0 || replacing) {
@@ -287,6 +406,7 @@ export function GlobalSearchSidebar({
         totalMatches: res.total_matches,
         chaptersAffected: res.chapters_affected,
       })
+      await refreshReplaceHistory(volume.id)
       await executeSearch(volume.id, query)
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
@@ -581,6 +701,70 @@ export function GlobalSearchSidebar({
                 {feedbackMsg}
               </div>
             )}
+
+            {/* Replace Undo bar (last 10 per volume persisted in SQLite) */}
+            {replaceHistory.length > 0 && (
+              <div className="pt-1 border-t border-slate-200/70 dark:border-zinc-800/80 space-y-1">
+                <div className="flex items-center justify-between gap-1.5">
+                  <button
+                    type="button"
+                    data-global-search-undo-btn="1"
+                    disabled={undoingHistoryId !== null}
+                    onClick={() => void handleUndoReplaceItem(replaceHistory[0])}
+                    title={`Hoàn tác lần thay thế gần nhất: “${replaceHistory[0].find_text}” → “${replaceHistory[0].replace_text}”`}
+                    className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer disabled:opacity-45 truncate"
+                  >
+                    {undoingHistoryId === replaceHistory[0].id ? (
+                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
+                    ) : (
+                      <RotateCcw className="w-3 h-3 shrink-0" />
+                    )}
+                    <span className="truncate">Hoàn tác thay thế</span>
+                  </button>
+                  {replaceHistory.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => setHistoryOpen((o) => !o)}
+                      className="!min-h-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] font-medium text-slate-500 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                    >
+                      <History className="w-3 h-3" />
+                      {replaceHistory.length}
+                    </button>
+                  )}
+                </div>
+                {historyOpen && (
+                  <div className="max-h-36 overflow-y-auto space-y-1 pt-0.5">
+                    {replaceHistory.map((h) => (
+                      <div
+                        key={h.id}
+                        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 text-[10px]"
+                      >
+                        <div className="min-w-0 truncate text-slate-600 dark:text-zinc-300">
+                          <span className="line-through text-rose-600 dark:text-rose-400">
+                            {h.find_text}
+                          </span>{' '}
+                          →{' '}
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            {h.replace_text || '(xóa)'}
+                          </span>{' '}
+                          <span className="text-slate-400">
+                            ({h.total_matches} · {h.chapters_affected} ch.)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          disabled={undoingHistoryId !== null}
+                          onClick={() => void handleUndoReplaceItem(h)}
+                          className="!min-h-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-semibold hover:bg-amber-200 cursor-pointer shrink-0"
+                        >
+                          Hoàn tác
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           <TableLoadingBar active={loading} />
 
@@ -645,7 +829,7 @@ export function GlobalSearchSidebar({
                                 colEnd: m.col_end,
                                 matchStart: m.match_start,
                                 matchEnd: m.match_end,
-                                token: ++jumpNonceRef.current,
+                                token: Date.now() * 100 + (++jumpNonceRef.current % 100),
                               })
                             }
                             className="!min-h-0 w-full text-left px-3 py-1.5 hover:bg-indigo-50/70 dark:hover:bg-indigo-500/15 transition-colors cursor-pointer flex items-start gap-1.5"

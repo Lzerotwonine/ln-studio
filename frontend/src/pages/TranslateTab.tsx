@@ -18,6 +18,7 @@ import {
   RefreshCw,
   RotateCcw,
   Save,
+  Scissors,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
@@ -26,7 +27,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionMenu } from '../components/ActionMenu'
 import { DebugContextModal } from '../components/DebugContextModal'
 import { SensitiveMaskModal } from '../components/SensitiveMaskModal'
@@ -49,7 +50,7 @@ import {
   resumeTranslationJob,
   startTranslationJob,
   stopTranslationJob,
-  suggestPromptFromSampleApi,
+  suggestPromptFromSampleBackgroundApi,
   updatePreset,
   updateSeries,
 } from '../lib/api'
@@ -63,6 +64,7 @@ import type {
   GlobalSaveState,
   HybridConfig,
   PromptPreset,
+  PromptSuggestResponse,
   Series,
   ThinkingLevel,
   TranslateChapterRow,
@@ -84,6 +86,7 @@ interface TranslateTabProps {
   onBackToDashboard: () => void
   onSeriesUpdated?: (updated: Series) => void
   runningJobs?: BackgroundJobItem[]
+  recentJobs?: BackgroundJobItem[]
   onRefreshJobs?: () => Promise<void> | void
   modelOverride?: string
   thinkingLevelOverride?: ThinkingLevel | null
@@ -239,17 +242,48 @@ function loadSavedTranslateChannel(): ExecutionChannel {
   return 'api'
 }
 
+function loadPromptSuggestDraft(
+  seriesId: number | null,
+): PromptSuggestResponse | null {
+  if (typeof window === 'undefined' || !seriesId) return null
+  try {
+    const raw = window.sessionStorage.getItem(
+      `ln-studio-prompt-suggest-draft:${seriesId}`,
+    )
+    if (!raw) return null
+    return JSON.parse(raw) as PromptSuggestResponse
+  } catch {
+    return null
+  }
+}
+
+function savePromptSuggestDraft(
+  seriesId: number | null,
+  draft: PromptSuggestResponse | null,
+): void {
+  if (typeof window === 'undefined' || !seriesId) return
+  try {
+    const key = `ln-studio-prompt-suggest-draft:${seriesId}`
+    if (!draft) window.sessionStorage.removeItem(key)
+    else window.sessionStorage.setItem(key, JSON.stringify(draft))
+  } catch {
+    // ignore
+  }
+}
+
 export function TranslateTab({
   selectedSeries,
   selectedVolume,
   onBackToDashboard,
   onSeriesUpdated,
   runningJobs = [],
+  recentJobs = [],
   onRefreshJobs,
   modelOverride = '',
   thinkingLevelOverride = null,
   onSaveStateChange,
   onNotifySystem,
+  onOpenAiLog,
 }: TranslateTabProps) {
   const viewport = useViewportLayout()
   const isMobileMode = viewport.width < 768
@@ -277,11 +311,74 @@ export function TranslateTab({
   const activeAutoProvider: ActiveAiProvider =
     providerOverride ?? aiSourcesCfg.default_provider
 
-  // Suggest Prompt from Sample Modal state
+  // Suggest Prompt from Sample Modal state (runs via BackgroundJobManager + per-series draft, never overwrites presets!)
   const [suggestModalOpen, setSuggestModalOpen] = useState(false)
   const [suggestGenreHint, setSuggestGenreHint] = useState('')
   const [suggestSampleText, setSuggestSampleText] = useState('')
-  const [suggestingPrompt, setSuggestingPrompt] = useState(false)
+  const [submittingSuggest, setSubmittingSuggest] = useState(false)
+  const [suggestDraft, setSuggestDraft] = useState<PromptSuggestResponse | null>(
+    () => loadPromptSuggestDraft(selectedSeries?.id ?? null),
+  )
+  const [savingDraftPreset, setSavingDraftPreset] = useState(false)
+  const handledSuggestJobIdsRef = useRef<Set<string>>(new Set())
+
+  const activeSuggestJob = useMemo(
+    () =>
+      runningJobs.find(
+        (j) =>
+          j.job_type === 'prompt_suggest' &&
+          (j.series_id === (selectedSeries?.id ?? -1) ||
+            j.volume_id === (selectedVolume?.id ?? -1)),
+      ) ?? null,
+    [runningJobs, selectedSeries?.id, selectedVolume?.id],
+  )
+  const suggestingPrompt = submittingSuggest || activeSuggestJob !== null
+
+  useEffect(() => {
+    setSuggestDraft(loadPromptSuggestDraft(selectedSeries?.id ?? null))
+  }, [selectedSeries?.id])
+
+  // Watch completed background prompt_suggest jobs -> hydrate per-series draft without overwriting presets
+  useEffect(() => {
+    if (!selectedSeries) return
+    for (const job of recentJobs) {
+      if (job.job_type !== 'prompt_suggest') continue
+      if (
+        job.series_id !== selectedSeries.id &&
+        job.volume_id !== (selectedVolume?.id ?? -1)
+      ) {
+        continue
+      }
+      if (handledSuggestJobIdsRef.current.has(job.job_id)) continue
+      if (job.status === 'completed' && job.result) {
+        handledSuggestJobIdsRef.current.add(job.job_id)
+        const r = job.result as Record<string, unknown>
+        const parsed: PromptSuggestResponse = {
+          suggested_name: String(r.suggested_name ?? 'Prompt gợi ý'),
+          description: String(r.description ?? ''),
+          role_prompt: String(r.role_prompt ?? ''),
+          task_prompt: String(r.task_prompt ?? ''),
+          style_prompt: String(r.style_prompt ?? ''),
+          used_slot: String(r.used_slot ?? ''),
+          sample_chapters_used: Array.isArray(r.sample_chapters_used)
+            ? r.sample_chapters_used
+                .filter((x): x is Record<string, unknown> => Boolean(x && typeof x === 'object'))
+                .map((x) => ({
+                  chapter_index: Number(x.chapter_index ?? 0),
+                  title: String(x.title ?? ''),
+                  pure_chars: Number(x.pure_chars ?? 0),
+                  reason: String(x.reason ?? ''),
+                }))
+            : [],
+        }
+        setSuggestDraft(parsed)
+        savePromptSuggestDraft(selectedSeries.id, parsed)
+      } else if (job.status === 'failed') {
+        handledSuggestJobIdsRef.current.add(job.job_id)
+        setErrorMsg(job.error || job.message || 'Gợi ý Prompt gặp lỗi.')
+      }
+    }
+  }, [recentJobs, selectedSeries, selectedVolume?.id])
 
   useEffect(() => {
     const cached = getCached<AiSourcesConfig>('ai-sources')
@@ -382,11 +479,20 @@ export function TranslateTab({
     },
   )
 
-  // Web Translation state
+  // Web Translation state (with temporary Web Split A/B + drift reminder + gentle 10-ch new-chat tip)
   const [webChapterId, setWebChapterId] = useState<number | null>(null)
   const [webPrompt, setWebPrompt] = useState<WebPromptResponse | null>(null)
   const [webPromptLoading, setWebPromptLoading] = useState(false)
   const [webPasteText, setWebPasteText] = useState('')
+  const [webSplitEnabled, setWebSplitEnabled] = useState(false)
+  const [webSplitPart, setWebSplitPart] = useState<'A' | 'B'>('A')
+  const [webPastePartA, setWebPastePartA] = useState('')
+  const [webPastePartB, setWebPastePartB] = useState('')
+  const [webDriftReminder, setWebDriftReminder] = useState<boolean>(() =>
+    Boolean(selectedSeries?.hybrid_config?.web_drift_reminder),
+  )
+  const [webSessionSavedCount, setWebSessionSavedCount] = useState(0)
+  const [webNewChatHintDismissed, setWebNewChatHintDismissed] = useState(false)
   const [webUpdateTitle, setWebUpdateTitle] = useState(true)
   const [webSaving, setWebSaving] = useState(false)
   const [webPreviewOpen, setWebPreviewOpen] = useState(false)
@@ -402,17 +508,17 @@ export function TranslateTab({
   )
   const [retranslatingId, setRetranslatingId] = useState<number | null>(null)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [toastMsg, setToastMsg] = useState<string | null>(null)
 
   const loadSeqRef = useRef(0)
   const hydratedSeriesIdRef = useRef<number | null>(selectedSeries?.id ?? null)
   const prevJobStateRef = useRef<string>('idle')
 
   const notify = (msg: string) => {
-    setToastMsg(msg)
-    window.setTimeout(() => {
-      setToastMsg((curr) => (curr === msg ? null : curr))
-    }, 4500)
+    onNotifySystem?.({
+      level: 'success',
+      title: 'Dịch thuật',
+      message: msg,
+    })
   }
 
   useEffect(() => {
@@ -451,6 +557,7 @@ export function TranslateTab({
     if (!selectedSeries) return
     setMode(selectedSeries.translation_mode)
     setHybridCfg({ ...selectedSeries.hybrid_config })
+    setWebDriftReminder(Boolean(selectedSeries.hybrid_config?.web_drift_reminder))
     setRolePrompt(selectedSeries.role_prompt ?? '')
     setTaskPrompt(selectedSeries.task_prompt ?? '')
     setStylePrompt(selectedSeries.style_prompt ?? '')
@@ -631,6 +738,11 @@ export function TranslateTab({
     setWebChapterId(null)
     setWebPrompt(null)
     setWebPasteText('')
+    setWebSplitEnabled(false)
+    setWebSplitPart('A')
+    setWebPastePartA('')
+    setWebPastePartB('')
+    setWebNewChatHintDismissed(false)
     setErrorMsg(null)
     void loadStatus('init')
   }, [volumeId, loadStatus])
@@ -740,6 +852,9 @@ export function TranslateTab({
           system_prompt_override: composedOverride || null,
           pre_mask: preMask,
           mature_mode: matureMode,
+          split_part: webSplitEnabled ? webSplitPart : null,
+          include_drift_reminder:
+            (mode === 'hybrid' || mode === 'freeform') && webDriftReminder,
         })
         if (seq !== webPromptSeqRef.current) return
         setWebPrompt(res)
@@ -752,7 +867,18 @@ export function TranslateTab({
         }
       }
     },
-    [mode, hybridCfg, rolePrompt, taskPrompt, stylePrompt, preMask, matureMode],
+    [
+      mode,
+      hybridCfg,
+      rolePrompt,
+      taskPrompt,
+      stylePrompt,
+      preMask,
+      matureMode,
+      webSplitEnabled,
+      webSplitPart,
+      webDriftReminder,
+    ],
   )
 
   useEffect(() => {
@@ -1124,10 +1250,10 @@ export function TranslateTab({
 
   const handleRunSuggestPrompt = async () => {
     if (!selectedVolume && !suggestSampleText.trim()) return
-    setSuggestingPrompt(true)
+    setSubmittingSuggest(true)
     setErrorMsg(null)
     try {
-      const res = await suggestPromptFromSampleApi({
+      await suggestPromptFromSampleBackgroundApi({
         volume_id: suggestSampleText.trim() ? null : selectedVolume?.id ?? null,
         sample_text: suggestSampleText.trim() || null,
         source_lang: selectedSeries?.source_lang ?? 'ja',
@@ -1136,19 +1262,70 @@ export function TranslateTab({
         thinking_level: thinkingLevelOverride || null,
         provider_override: activeAutoProvider,
       })
-      setRolePrompt(res.role_prompt)
-      setTaskPrompt(res.task_prompt)
-      setStylePrompt(res.style_prompt)
-      setSelectedPresetId('')
-      if (res.suggested_name) {
-        setNewPresetName(res.suggested_name)
-      }
-      setSuggestModalOpen(false)
-      notify(`Đã điền gợi ý Prompt “${res.suggested_name}” vào 3 ô. Hãy xem lại và bấm Lưu.`)
+      void onRefreshJobs?.()
+      onNotifySystem?.({
+        level: 'info',
+        title: 'Đang phân tích chương mẫu',
+        message:
+          'Tiến trình gợi ý Prompt đang chạy nền — bạn có thể xem chi tiết trong Nhật ký AI.',
+      })
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
-      setSuggestingPrompt(false)
+      setSubmittingSuggest(false)
+    }
+  }
+
+  const handleApplySuggestDraftToSeries = () => {
+    if (!suggestDraft) return
+    setRolePrompt(suggestDraft.role_prompt)
+    setTaskPrompt(suggestDraft.task_prompt)
+    setStylePrompt(suggestDraft.style_prompt)
+    // Clear selectedPresetId so saving NEVER overwrites an existing preset!
+    setSelectedPresetId('')
+    if (suggestDraft.suggested_name) {
+      setNewPresetName(suggestDraft.suggested_name)
+    }
+    setSuggestModalOpen(false)
+    setOptionsOpen(false)
+    setPromptEditorOpen(true)
+    notify(
+      `Đã điền gợi ý “${suggestDraft.suggested_name}” vào bản nháp bộ truyện (không ghi đè Prompt mẫu cũ).`,
+    )
+  }
+
+  const handleSaveSuggestDraftAsNewPreset = async () => {
+    if (!selectedSeries || !suggestDraft) return
+    const name = (suggestDraft.suggested_name || '').trim() || `Prompt ${selectedSeries.title}`
+    const composed = composeStructuredPromptLocal(
+      suggestDraft.role_prompt,
+      suggestDraft.task_prompt,
+      suggestDraft.style_prompt,
+    )
+    if (!composed) return
+    setSavingDraftPreset(true)
+    setErrorMsg(null)
+    try {
+      const created = await createPreset({
+        name,
+        source_lang: selectedSeries.source_lang,
+        mode: mode === 'ln_vn' ? 'hybrid' : mode,
+        role_prompt: suggestDraft.role_prompt,
+        task_prompt: suggestDraft.task_prompt,
+        style_prompt: suggestDraft.style_prompt,
+        content: composed,
+      })
+      setPresets((prev) => [...prev, created])
+      setRolePrompt(suggestDraft.role_prompt)
+      setTaskPrompt(suggestDraft.task_prompt)
+      setStylePrompt(suggestDraft.style_prompt)
+      setSelectedPresetId(String(created.id))
+      setSuggestModalOpen(false)
+      notify(`Đã lưu thành Prompt mẫu mới “${created.name}”.`)
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSavingDraftPreset(false)
     }
   }
 
@@ -1176,12 +1353,15 @@ export function TranslateTab({
   }
 
   const handleSaveWebResult = async (advanceNext: boolean) => {
-    if (!webChapterId || !webPasteText.trim()) return
+    const combinedOutput = webSplitEnabled
+      ? [webPastePartA.trim(), webPastePartB.trim()].filter(Boolean).join('\n\n')
+      : webPasteText
+    if (!webChapterId || !combinedOutput.trim()) return
     setWebSaving(true)
     setErrorMsg(null)
     try {
       const res = await importChapterWebTranslation(webChapterId, {
-        translated_text: webPasteText,
+        translated_text: combinedOutput,
         protected_images: webPrompt?.protected_images ?? null,
         update_title: webUpdateTitle,
       })
@@ -1189,6 +1369,7 @@ export function TranslateTab({
         `tỷ lệ ${res.char_ratio.toFixed(2)}`,
         `${res.translated_chars.toLocaleString('vi-VN')} ký tự`,
       ]
+      if (webSplitEnabled) notes.push('đã ghép Phần A + Phần B')
       if (res.marker_parsed) notes.push('đã tách gọn phần nội dung')
       if (res.title_updated && res.extracted_title) {
         notes.push(`đã cập nhật tiêu đề “${res.extracted_title}”`)
@@ -1198,6 +1379,14 @@ export function TranslateTab({
       }
       notify(`Đã lưu Chương ${res.chapter_index} (${notes.join(' · ')}).`)
       setWebPasteText('')
+      setWebPastePartA('')
+      setWebPastePartB('')
+      setWebSplitPart('A')
+      setWebSessionSavedCount((c) => {
+        const next = c + 1
+        if (next % 10 === 0) setWebNewChatHintDismissed(false)
+        return next
+      })
       await loadStatus('keep')
       if (advanceNext && statusData) {
         const list = statusData.chapters
@@ -1386,12 +1575,6 @@ export function TranslateTab({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {toastMsg && (
-        <div className="shrink-0 px-4 py-2 rounded-xl border border-emerald-200 dark:border-emerald-500/30 bg-emerald-50 dark:bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-medium">
-          {toastMsg}
         </div>
       )}
 
@@ -1689,7 +1872,14 @@ export function TranslateTab({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => setPromptEditorOpen((o) => !o)}
+              data-translate-prompt-toggle="1"
+              onClick={() => {
+                setPromptEditorOpen((prev) => {
+                  const next = !prev
+                  if (next) setOptionsOpen(false)
+                  return next
+                })
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
                 promptEditorOpen
                   ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
@@ -1713,7 +1903,14 @@ export function TranslateTab({
 
             <button
               type="button"
-              onClick={() => setOptionsOpen((o) => !o)}
+              data-translate-options-toggle="1"
+              onClick={() => {
+                setOptionsOpen((prev) => {
+                  const next = !prev
+                  if (next) setPromptEditorOpen(false)
+                  return next
+                })
+              }}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                 optionsOpen
                   ? 'border-indigo-500 bg-indigo-50 text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
@@ -1802,11 +1999,15 @@ export function TranslateTab({
                 <button
                   type="button"
                   data-suggest-prompt-btn="1"
-                  onClick={() => setSuggestModalOpen((v) => !v)}
+                  onClick={() => setSuggestModalOpen(true)}
                   className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border border-violet-200 dark:border-violet-500/40 bg-violet-50/80 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 cursor-pointer"
                 >
                   <Wand2 className="w-3.5 h-3.5" />
-                  Gợi ý từ chương mẫu
+                  {suggestingPrompt
+                    ? 'Đang phân tích mẫu...'
+                    : suggestDraft
+                      ? 'Xem gợi ý Prompt'
+                      : 'Gợi ý từ chương mẫu'}
                 </button>
 
                 <button
@@ -1833,71 +2034,6 @@ export function TranslateTab({
                 </button>
               </div>
             </div>
-
-            {suggestModalOpen && (
-              <div
-                data-suggest-prompt-panel="1"
-                className="p-3.5 rounded-xl border border-violet-200 dark:border-violet-500/35 bg-white dark:bg-zinc-900 space-y-2.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-xs font-semibold text-violet-800 dark:text-violet-300 flex items-center gap-1.5">
-                    <Wand2 className="w-3.5 h-3.5" />
-                    Tạo gợi ý Prompt riêng từ chương mẫu
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSuggestModalOpen(false)}
-                    className="!min-h-0 p-1 text-slate-400 hover:text-slate-600 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                      Thể loại / Gu đọc mong muốn
-                    </label>
-                    <input
-                      type="text"
-                      value={suggestGenreHint}
-                      onChange={(e) => setSuggestGenreHint(e.target.value)}
-                      placeholder="VD: Dark fantasy u ám, hài hước đời thường, chiến thuật game..."
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                      Đoạn trích tùy chọn (để trống để tự lấy 1–2 chương đầu của tập)
-                    </label>
-                    <input
-                      type="text"
-                      value={suggestSampleText}
-                      onChange={(e) => setSuggestSampleText(e.target.value)}
-                      placeholder="Để trống để tự động đọc chương đầu của tập hiện tại..."
-                      className="w-full px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                    />
-                  </div>
-                </div>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSuggestModalOpen(false)}
-                    className="!min-h-0 px-3 py-1.5 rounded-lg text-xs text-slate-500 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                  <button
-                    type="button"
-                    disabled={suggestingPrompt || (!selectedVolume && !suggestSampleText.trim())}
-                    onClick={() => void handleRunSuggestPrompt()}
-                    className="!min-h-0 inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white cursor-pointer"
-                  >
-                    <Wand2 className="w-3.5 h-3.5" />
-                    {suggestingPrompt ? 'Đang phân tích...' : 'Phân tích & Điền vào 3 ô'}
-                  </button>
-                </div>
-              </div>
-            )}
 
             {saveAsPresetOpen && (
               <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900">
@@ -2183,6 +2319,25 @@ export function TranslateTab({
                 )}
 
                 <label
+                  className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300"
+                  title="Tự động bổ sung nhận định ngắn về sắc thái chương (hài hước / căng thẳng / lắng đọng) để AI bắt đúng nhịp câu"
+                >
+                  <input
+                    type="checkbox"
+                    data-use-chapter-tone-toggle="1"
+                    checked={Boolean(hybridCfg.use_chapter_tone)}
+                    onChange={(e) =>
+                      void updateHybridConfig({
+                        ...hybridCfg,
+                        use_chapter_tone: e.target.checked,
+                      })
+                    }
+                    className="rounded border-slate-300 text-indigo-600"
+                  />
+                  <span>Tự bắt nhịp sắc thái chương</span>
+                </label>
+
+                <label
                   className="inline-flex items-center gap-1.5"
                   title="Số câu cuối của bản dịch chương trước được gửi kèm cho AI để giữ liền mạch cốt truyện và văn phong"
                 >
@@ -2208,6 +2363,30 @@ export function TranslateTab({
                     className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-center"
                   />
                 </label>
+              </div>
+            )}
+
+            {(mode === 'freeform' || mode === 'hybrid') && (
+              <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-800 space-y-1">
+                <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400">
+                  Đoạn văn phong mẫu (200–300 từ, tùy chọn — dán đoạn bạn đã dịch ưng ý để AI giữ đúng nhịp văn)
+                </label>
+                <textarea
+                  rows={2}
+                  data-style-sample-input="1"
+                  value={hybridCfg.style_sample ?? ''}
+                  onChange={(e) =>
+                    void updateHybridConfig(
+                      {
+                        ...hybridCfg,
+                        style_sample: e.target.value,
+                      },
+                      500,
+                    )
+                  }
+                  placeholder="Dán 1 đoạn tiếng Việt bạn đã biên tập ưng ý nhất để làm chuẩn giọng văn..."
+                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
+                />
               </div>
             )}
           </div>
@@ -2735,11 +2914,120 @@ export function TranslateTab({
               </div>
             ) : (
               <div className="flex-1 min-h-0 overflow-y-auto p-4 space-y-3 flex flex-col">
-                {/* Step 1: Copy Prompt — clean single row (Primary Copy + Dropdown Menu + Preview Toggle) */}
+                {/* Gentle 10-chapter / new-volume New Chat Reminder */}
+                {!webNewChatHintDismissed &&
+                  ((webSessionSavedCount > 0 &&
+                    webSessionSavedCount % 10 === 0) ||
+                    (selectedVolume.volume_number > 1 &&
+                      activeWebIndex === 0)) && (
+                    <div
+                      data-web-new-chat-tip="1"
+                      className="shrink-0 flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-sky-200 dark:border-sky-500/30 bg-sky-50/80 dark:bg-sky-500/10 text-[11px] text-sky-900 dark:text-sky-200"
+                    >
+                      <span>
+                        <strong>Mẹo giữ văn phong ổn định:</strong> nên mở cuộc
+                        trò chuyện mới trên Gemini Web sau mỗi ~10 chương hoặc
+                        khi bắt đầu tập mới để AI không bị trôi văn phong.
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setWebNewChatHintDismissed(true)}
+                        className="!min-h-0 p-0.5 text-sky-600 hover:text-sky-900 dark:text-sky-300 cursor-pointer shrink-0"
+                        aria-label="Ẩn mẹo"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                {/* Step 1: Copy Prompt — clean single row + Temporary Web Split A/B & Drift Reminder */}
                 <div className="shrink-0 rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-3 space-y-2">
-                  <div className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                    Bước 1 · Sao chép Prompt
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                      Bước 1 · Sao chép Prompt
+                      {webSplitEnabled && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300 text-[10px]">
+                          Phần {webSplitPart}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      {(mode === 'hybrid' || mode === 'freeform') && (
+                        <label
+                          className="inline-flex items-center gap-1 text-slate-600 dark:text-zinc-400 cursor-pointer select-none"
+                          title="Kèm 4 dòng nhắc cuối prompt giúp AI giữ đúng xưng hô, thuật ngữ và không lặp cấu trúc khi dịch nhiều chương liên tiếp trên Web"
+                        >
+                          <input
+                            type="checkbox"
+                            data-web-drift-reminder-toggle="1"
+                            checked={webDriftReminder}
+                            onChange={(e) => {
+                              const next = e.target.checked
+                              setWebDriftReminder(next)
+                              void updateHybridConfig({
+                                ...hybridCfg,
+                                web_drift_reminder: next,
+                              })
+                            }}
+                            className="rounded border-slate-300 text-indigo-600 cursor-pointer"
+                          />
+                          <span>Nhắc chống lệch (4 dòng)</span>
+                        </label>
+                      )}
+                      <button
+                        type="button"
+                        data-web-split-toggle="1"
+                        onClick={() => {
+                          setWebSplitEnabled((v) => !v)
+                          setWebSplitPart('A')
+                        }}
+                        title="Tạm chia đôi chương dài thành Phần A / Phần B để dán sang AI Web (không làm tách chương trong kho dữ liệu)"
+                        className={`!min-h-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-lg border font-medium cursor-pointer transition-colors ${
+                          webSplitEnabled
+                            ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300'
+                            : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:border-indigo-400'
+                        }`}
+                      >
+                        <Scissors className="w-3 h-3" />
+                        Chia đôi Web
+                      </button>
+                    </div>
                   </div>
+
+                  {webSplitEnabled && (
+                    <div
+                      data-web-split-tabs="1"
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200/70 dark:border-indigo-500/25 text-[11px]"
+                    >
+                      <div className="inline-flex rounded-lg bg-white dark:bg-zinc-900 p-0.5 border border-indigo-200/70 dark:border-indigo-500/30">
+                        <button
+                          type="button"
+                          onClick={() => setWebSplitPart('A')}
+                          className={`!min-h-0 px-2.5 py-0.5 rounded-md font-semibold cursor-pointer ${
+                            webSplitPart === 'A'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          Phần A {webPastePartA.trim() ? '✓' : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setWebSplitPart('B')}
+                          className={`!min-h-0 px-2.5 py-0.5 rounded-md font-semibold cursor-pointer ${
+                            webSplitPart === 'B'
+                              ? 'bg-indigo-600 text-white'
+                              : 'text-slate-600 dark:text-zinc-300'
+                          }`}
+                        >
+                          Phần B {webPastePartB.trim() ? '✓' : ''}
+                        </button>
+                      </div>
+                      <span className="text-indigo-800 dark:text-indigo-200 truncate">
+                        Tạm chia 2 nửa — lưu sẽ tự ghép A + B (không đổi kho chương)
+                      </span>
+                    </div>
+                  )}
                   <div
                     data-web-step1-row="1"
                     className="@container flex flex-nowrap items-center justify-between gap-2 min-w-0"
@@ -2876,16 +3164,38 @@ export function TranslateTab({
                 >
                   <div className="flex items-center justify-between text-xs shrink-0">
                     <label className="font-semibold text-slate-700 dark:text-zinc-200">
-                      Bước 2 · Dán kết quả AI trả về
+                      {webSplitEnabled
+                        ? `Bước 2 · Dán kết quả Phần ${webSplitPart}`
+                        : 'Bước 2 · Dán kết quả AI trả về'}
                     </label>
                     <span className="font-mono text-[11px] text-slate-400">
-                      {webPasteText.trim().length.toLocaleString('vi-VN')} ký tự
+                      {webSplitEnabled
+                        ? `A: ${webPastePartA.trim().length.toLocaleString('vi-VN')} · B: ${webPastePartB.trim().length.toLocaleString('vi-VN')} ký tự`
+                        : `${webPasteText.trim().length.toLocaleString('vi-VN')} ký tự`}
                     </span>
                   </div>
                   <textarea
-                    value={webPasteText}
-                    onChange={(e) => setWebPasteText(e.target.value)}
-                    placeholder="Dán toàn bộ kết quả bản dịch từ AI vào đây..."
+                    value={
+                      webSplitEnabled
+                        ? webSplitPart === 'A'
+                          ? webPastePartA
+                          : webPastePartB
+                        : webPasteText
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value
+                      if (webSplitEnabled) {
+                        if (webSplitPart === 'A') setWebPastePartA(val)
+                        else setWebPastePartB(val)
+                      } else {
+                        setWebPasteText(val)
+                      }
+                    }}
+                    placeholder={
+                      webSplitEnabled
+                        ? `Dán kết quả dịch cho Phần ${webSplitPart} vào đây...`
+                        : 'Dán toàn bộ kết quả bản dịch từ AI vào đây...'
+                    }
                     className="flex-1 min-h-[190px] w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm font-serif leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40 resize-y"
                   />
                 </div>
@@ -2904,16 +3214,26 @@ export function TranslateTab({
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
-                      disabled={webSaving || !webPasteText.trim()}
+                      disabled={
+                        webSaving ||
+                        (webSplitEnabled
+                          ? !webPastePartA.trim() && !webPastePartB.trim()
+                          : !webPasteText.trim())
+                      }
                       onClick={() => void handleSaveWebResult(false)}
                       className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer"
                     >
                       <Save className="w-3.5 h-3.5" />
-                      Lưu chương này
+                      {webSplitEnabled ? 'Lưu & Ghép A+B' : 'Lưu chương này'}
                     </button>
                     <button
                       type="button"
-                      disabled={webSaving || !webPasteText.trim()}
+                      disabled={
+                        webSaving ||
+                        (webSplitEnabled
+                          ? !webPastePartA.trim() && !webPastePartB.trim()
+                          : !webPasteText.trim())
+                      }
                       onClick={() => void handleSaveWebResult(true)}
                       className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-45 text-white shadow-xs cursor-pointer"
                     >
@@ -2922,7 +3242,9 @@ export function TranslateTab({
                         ? 'Đang lưu...'
                         : activeWebIndex >= 0 &&
                             activeWebIndex + 1 < chapters.length
-                          ? 'Lưu & Sang chương tiếp'
+                          ? webSplitEnabled
+                            ? 'Ghép A+B & Sang chương tiếp'
+                            : 'Lưu & Sang chương tiếp'
                           : 'Lưu chương cuối'}
                     </button>
                   </div>
@@ -2932,6 +3254,199 @@ export function TranslateTab({
           </section>
         </div>
       ) : null}
+
+      {/* Prompt Suggest Modal (Background Job + Per-Series Draft — never overwrites saved presets!) */}
+      {suggestModalOpen && (
+        <div
+          data-suggest-prompt-modal="1"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+        >
+          <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+            <div className="shrink-0 px-5 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
+                  <Wand2 className="w-4 h-4 text-violet-600 shrink-0" />
+                  Gợi ý Prompt từ chương mẫu
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  Tự chọn chương giàu thoại & nội dung dài (bỏ qua chương ảnh / mở đầu ngắn), phân tích chạy nền qua Nhật ký AI và giữ bản nháp riêng cho bộ truyện này.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSuggestModalOpen(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                    Thể loại / Gu đọc mong muốn
+                  </label>
+                  <input
+                    type="text"
+                    value={suggestGenreHint}
+                    onChange={(e) => setSuggestGenreHint(e.target.value)}
+                    placeholder="VD: Dark fantasy u ám, hài hước đời thường, chiến thuật game..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 dark:text-zinc-300 mb-1">
+                    Đoạn trích tùy chọn (để trống để tự chọn chương tiêu biểu)
+                  </label>
+                  <input
+                    type="text"
+                    value={suggestSampleText}
+                    onChange={(e) => setSuggestSampleText(e.target.value)}
+                    placeholder="Để trống để hệ thống tự chọn 1–2 chương mẫu tốt nhất..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={
+                    suggestingPrompt ||
+                    (!selectedVolume && !suggestSampleText.trim())
+                  }
+                  onClick={() => void handleRunSuggestPrompt()}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-violet-600 hover:bg-violet-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  <Wand2 className="w-3.5 h-3.5" />
+                  {suggestingPrompt
+                    ? activeSuggestJob?.message || 'Đang chạy nền...'
+                    : suggestDraft
+                      ? 'Phân tích lại'
+                      : 'Bắt đầu phân tích chương mẫu'}
+                </button>
+                {suggestingPrompt && onOpenAiLog && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAiLog()}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-indigo-200 dark:border-indigo-500/35 text-indigo-700 dark:text-indigo-300 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 font-medium cursor-pointer"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    Xem Nhật ký AI
+                  </button>
+                )}
+              </div>
+
+              {suggestDraft && (
+                <div className="rounded-xl border border-violet-200 dark:border-violet-500/30 bg-violet-50/40 dark:bg-violet-500/5 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold text-violet-900 dark:text-violet-200">
+                      Bản nháp gợi ý: {suggestDraft.suggested_name}
+                    </div>
+                    {suggestDraft.sample_chapters_used &&
+                      suggestDraft.sample_chapters_used.length > 0 && (
+                        <span className="text-[11px] px-2 py-0.5 rounded-full bg-white dark:bg-zinc-900 border border-violet-200 dark:border-violet-500/30 text-violet-700 dark:text-violet-300">
+                          Đã đọc:{' '}
+                          {suggestDraft.sample_chapters_used
+                            .map((c) => `#${c.chapter_index} ${c.title}`)
+                            .join(' · ')}
+                        </span>
+                      )}
+                  </div>
+                  <div className="space-y-2.5">
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-zinc-300 mb-1">
+                        1. Vai trò
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={suggestDraft.role_prompt}
+                        onChange={(e) => {
+                          const next = {
+                            ...suggestDraft,
+                            role_prompt: e.target.value,
+                          }
+                          setSuggestDraft(next)
+                          savePromptSuggestDraft(selectedSeries.id, next)
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-zinc-300 mb-1">
+                        2. Nhiệm vụ
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={suggestDraft.task_prompt}
+                        onChange={(e) => {
+                          const next = {
+                            ...suggestDraft,
+                            task_prompt: e.target.value,
+                          }
+                          setSuggestDraft(next)
+                          savePromptSuggestDraft(selectedSeries.id, next)
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-zinc-300 mb-1">
+                        3. Văn phong
+                      </label>
+                      <textarea
+                        rows={4}
+                        value={suggestDraft.style_prompt}
+                        onChange={(e) => {
+                          const next = {
+                            ...suggestDraft,
+                            style_prompt: e.target.value,
+                          }
+                          setSuggestDraft(next)
+                          savePromptSuggestDraft(selectedSeries.id, next)
+                        }}
+                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-end gap-2 bg-slate-50/70 dark:bg-zinc-950/50">
+              <button
+                type="button"
+                onClick={() => setSuggestModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Đóng
+              </button>
+              {suggestDraft && (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingDraftPreset}
+                    onClick={() => void handleSaveSuggestDraftAsNewPreset()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border border-emerald-300 dark:border-emerald-500/40 bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    {savingDraftPreset ? 'Đang lưu...' : 'Lưu thành mẫu mới'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleApplySuggestDraftToSeries}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                  >
+                    <Check className="w-3.5 h-3.5" />
+                    Áp dụng vào bộ truyện này
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Debug Context Modal */}
       {debugChapter && (

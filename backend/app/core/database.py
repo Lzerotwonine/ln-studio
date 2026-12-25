@@ -380,8 +380,14 @@ def _preset_entry(
     }
 
 
-_VIETNAMESE_GUARDRAIL = (
+_VIETNAMESE_GUARDRAIL_V1 = (
     "- Giữ tiếng Việt chuẩn mực: cấm tự chế thành ngữ lạ hoặc lệch âm tiết; tránh lối dịch máy “một cách + tính từ” và hạn chế lạm dụng thể bị động.\n"
+    "- Dùng dấu ngoặc kép cong “...” thống nhất cho lời thoại trực tiếp."
+)
+
+_VIETNAMESE_GUARDRAIL = (
+    "- Giữ tiếng Việt chuẩn mực: cấm tự chế thành ngữ lạ, sai loại từ hoặc sai chính tả từ láy/thành ngữ (tránh kiểu “vỡ vạc”, “ròn rã”, “một mống độ thân thiết”); tránh lối dịch máy “một cách + tính từ” và hạn chế lạm dụng thể bị động.\n"
+    "- Phân biệt sắc nét lời nói lịch sự bên ngoài với độc thoại nội tâm sắc sảo bên trong; hạn chế tiếng lóng quá trẻ trong bối cảnh giả tưởng cổ điển.\n"
     "- Dùng dấu ngoặc kép cong “...” thống nhất cho lời thoại trực tiếp."
 )
 
@@ -742,7 +748,17 @@ def seed_default_presets(conn: sqlite3.Connection) -> int:
 
         is_empty_parts = not (cur_role or cur_task or cur_style)
         legacy_sigs = _LEGACY_UNMODIFIED_PRESET_SIGNATURES.get(preset["name"], set())
-        is_untouched_legacy = (cur_role, cur_task, cur_style) in legacy_sigs
+        v1_style = preset.get("style_prompt", "").replace(
+            _VIETNAMESE_GUARDRAIL, _VIETNAMESE_GUARDRAIL_V1
+        ).strip()
+        is_v1_unmodified = (
+            cur_role == preset.get("role_prompt", "").strip()
+            and cur_task == preset.get("task_prompt", "").strip()
+            and cur_style == v1_style
+        )
+        is_untouched_legacy = (
+            (cur_role, cur_task, cur_style) in legacy_sigs or is_v1_unmodified
+        )
 
         if is_empty_parts or is_untouched_legacy:
             conn.execute(
@@ -1136,11 +1152,65 @@ def init_db(db_path: Path | str | None = None) -> Path:
                 ("proposed_rtas", "REAL"),
                 ("proposed_reason", "TEXT DEFAULT ''"),
                 ("proposed_vol", "INTEGER"),
+                ("narrative_pronoun", "TEXT NOT NULL DEFAULT ''"),
+                ("condition_note", "TEXT NOT NULL DEFAULT ''"),
             ):
                 if col_name not in rel_cols:
                     conn.execute(
                         f"ALTER TABLE relationships ADD COLUMN {col_name} {col_def}"
                     )
+
+        # Ensure new Batch V columns exist even right after relationships_v2 rebuild
+        rel_cols_after = {
+            r["name"] for r in conn.execute("PRAGMA table_info(relationships)").fetchall()
+        }
+        for col_name, col_def in (
+            ("narrative_pronoun", "TEXT NOT NULL DEFAULT ''"),
+            ("condition_note", "TEXT NOT NULL DEFAULT ''"),
+        ):
+            if col_name not in rel_cols_after:
+                conn.execute(
+                    f"ALTER TABLE relationships ADD COLUMN {col_name} {col_def}"
+                )
+
+        # Idempotent schema migration (Batch V): glossary_terms.source_note (author's Hanja/origin annotation)
+        gl_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(glossary_terms)").fetchall()
+        }
+        if "source_note" not in gl_cols:
+            conn.execute(
+                "ALTER TABLE glossary_terms ADD COLUMN source_note TEXT NOT NULL DEFAULT ''"
+            )
+
+        # Idempotent schema migration (Batch V): replace_history & nlp_dict_versions tables
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS replace_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+                scope TEXT NOT NULL DEFAULT 'translated',
+                find_text TEXT NOT NULL,
+                replace_text TEXT NOT NULL,
+                chapters_affected INTEGER NOT NULL DEFAULT 0,
+                total_matches INTEGER NOT NULL DEFAULT 0,
+                snapshot_json TEXT NOT NULL,
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS nlp_dict_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_key TEXT NOT NULL,
+                lang TEXT NOT NULL,
+                custom_heads_json TEXT NOT NULL DEFAULT '[]',
+                custom_stopwords_json TEXT NOT NULL DEFAULT '[]',
+                note TEXT DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP
+            )
+            """
+        )
 
         # Idempotent repair (Batch R): if a relationship has valid_from_vol earlier than
         # MAX(source.first_seen_vol, target.first_seen_vol) (caused by legacy DEFAULT 1 migration),
@@ -1241,6 +1311,12 @@ def init_db(db_path: Path | str | None = None) -> Path:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_relationships_series_valid_vol ON relationships(series_id, valid_from_vol)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_replace_history_vol_id ON replace_history(volume_id, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_nlp_dict_versions_scope ON nlp_dict_versions(scope_key, lang, id DESC)"
         )
 
     return resolved_path

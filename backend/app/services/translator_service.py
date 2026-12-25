@@ -59,15 +59,25 @@ _IMAGE_MARKER_RULE = (
 
 _CORE_TRANSLATION_RULES = (
     "[QUY TẮC CỐT LÕI DỊCH THUẬT]\n"
-    "1. Dẫn truyện vs Hội thoại: Phân biệt rõ đoạn dẫn truyện (tuân thủ ngôi kể và đại từ ngôi 3 trong hồ sơ nhân vật) "
-    "với lời thoại trực tiếp (dùng đúng cặp xưng hô nền người nói → người nghe).\n"
+    "1. Dẫn truyện vs Hội thoại: Phân biệt rõ đoạn dẫn truyện (tuân thủ ngôi kể và thuộc tính `narrative_pronoun` nếu có) "
+    "với lời thoại trực tiếp (dùng đúng cặp xưng hô nền `pair` người nói → người nghe).\n"
     "2. Thứ tự ưu tiên xưng hô: Quy tắc đã khóa (locked=\"true\" / ĐÃ KHÓA) > Xưng hô nền trong bộ nhớ tập (<BOOK_CONTEXT>) "
-    "> Suy luận từ vai vế, tuổi tác và kính ngữ nguyên tác. KHÔNG tự ý đổi đại từ nền vì cảm xúc nhất thời; "
-    "chỉ thay đổi khi có biến cố quan hệ rõ ràng trong mạch truyện.\n"
+    "> Suy luận từ vai vế, tuổi tác và kính ngữ nguyên tác. Nếu thẻ <PAIR> có thuộc tính `condition` (điều kiện chuyển xưng hô), "
+    "chỉ chuyển theo đúng điều kiện đó; KHÔNG tự ý đổi đại từ nền vì cảm xúc nhất thời.\n"
     "3. Bảo toàn mức độ xác định và phép lược chủ ngữ: KHÔNG tự đoán hoặc thêm từ chỉ định giới tính/quan hệ "
     "(như “em trai/em gái”, “ông ta/bà ta”, “anh ấy/cô ấy”) khi nguyên tác cố ý để trung tính hoặc lược chủ ngữ.\n"
-    "4. Trình bày sạch: Giữ nguyên dấu hội thoại chuẩn (“ ”, ‘ ’) và các thẻ giữ chỗ ảnh [[IMAGE_NNN]] (nếu có); "
+    "4. Rào chắn tiếng Việt tự nhiên: Tránh cấu trúc dịch máy (“một cách + tính từ”, “cảm thấy một tia…”, “ánh mắt lóe lên một tia…”, "
+    "lạm dụng “bị/được”, “tiến hành + động từ”); ưu tiên động từ/tính từ thuần Việt giàu hình ảnh, nhịp câu gọn gàng.\n"
+    "5. Trình bày sạch: Giữ nguyên dấu hội thoại chuẩn (“ ”, ‘ ’) và các thẻ giữ chỗ ảnh [[IMAGE_NNN]] (nếu có); "
     "KHÔNG tự ý thêm định dạng Markdown thừa (như tiêu đề #, danh sách -, hoặc in đậm không có trong bản gốc)."
+)
+
+_WEB_DRIFT_REMINDER = (
+    "[NHẮC NHANH CHỐNG LỆCH PHONG CÁCH]\n"
+    "- Giữ ĐÚNG 100% cặp xưng hô đã khóa và bảng thuật ngữ trong <BOOK_CONTEXT>, không tự đổi tên hay đổi ngôi xưng.\n"
+    "- Dịch đầy đủ 1:1 từng câu, tuyệt đối không tóm tắt, không bỏ đoạn, không thêm lời bình ngoài bản dịch.\n"
+    "- Giữ văn phong tiếng Việt tự nhiên, bỏ cấu trúc dịch máy (“một cách + tính từ”, lạm dụng “bị/được”).\n"
+    "- Xuất đúng khung ===TITLE=== / ===CONTENT=== / ===END=== và giữ nguyên toàn bộ thẻ [[IMAGE_NNN]] (nếu có)."
 )
 
 _EN_TRANSLATION_RULES = (
@@ -174,6 +184,9 @@ class HybridOptions:
     use_subarc: bool = False
     rolling_context_lines: int = 5
     en_han_viet_mode: bool = False
+    use_chapter_tone: bool = False
+    style_sample: str = ""
+    web_drift_reminder: bool = False
 
     @classmethod
     def from_json_or_dict(cls, raw: str | dict[str, Any] | None) -> "HybridOptions":
@@ -196,6 +209,9 @@ class HybridOptions:
             use_subarc=bool(data.get("use_subarc", False)),
             rolling_context_lines=max(0, min(50, int(data.get("rolling_context_lines", 5)))),
             en_han_viet_mode=bool(data.get("en_han_viet_mode", False)),
+            use_chapter_tone=bool(data.get("use_chapter_tone", False)),
+            style_sample=str(data.get("style_sample") or "").strip()[:3000],
+            web_drift_reminder=bool(data.get("web_drift_reminder", False)),
         )
 
 
@@ -237,6 +253,7 @@ class ChapterTranslationContext:
     reference_files_used: list[str] = field(default_factory=list)
     protected_images: list[str] = field(default_factory=list)
     protected_source_text: str = ""
+    chapter_summary_tone: str = ""
 
     @property
     def effective_source_text(self) -> str:
@@ -290,6 +307,8 @@ def _render_book_context_xml(
     include_subarc: bool = True,
     include_glossary: bool = True,
     rolling_context: str = "",
+    include_chapter_tone: bool = False,
+    style_sample: str = "",
 ) -> str:
     """Deterministically serialize <BOOK_CONTEXT> via ElementTree (never via LLM)."""
     rel_ctx = ctx.relevant_context
@@ -348,6 +367,12 @@ def _render_book_context_xml(
             if is_locked:
                 pair_attrs["locked"] = "true"
                 pair_attrs["priority"] = "ĐÃ KHÓA"
+            narr = str(r.get("narrative_pronoun") or "").strip()
+            cond = str(r.get("condition_note") or "").strip()
+            if narr:
+                pair_attrs["narrative_pronoun"] = narr
+            if cond:
+                pair_attrs["condition"] = cond
             pair_attrs["notes"] = str(r.get("notes") or "")
             ET.SubElement(rels_el, "PAIR", pair_attrs)
 
@@ -364,6 +389,14 @@ def _render_book_context_xml(
             if g.get("han_viet"):
                 attrs["han_viet"] = str(g["han_viet"])
             ET.SubElement(gl_el, "TERM", attrs)
+
+    if include_chapter_tone and ctx.chapter_summary_tone:
+        tone_el = ET.SubElement(root, "CHAPTER_TONE")
+        tone_el.text = ctx.chapter_summary_tone
+
+    if style_sample and style_sample.strip():
+        style_el = ET.SubElement(root, "STYLE_REFERENCE")
+        style_el.text = style_sample.strip()[:2400]
 
     if rolling_context:
         rc_el = ET.SubElement(root, "ROLLING_CONTEXT")
@@ -419,6 +452,8 @@ class LnVnStrategy(BaseTranslationStrategy):
             include_subarc=True,
             include_glossary=True,
             rolling_context=rolling,
+            include_chapter_tone=hybrid.use_chapter_tone,
+            style_sample=hybrid.style_sample,
         )
 
         parts: list[str] = [_PULSE_TAG]
@@ -494,6 +529,18 @@ class FreeformStrategy(BaseTranslationStrategy):
             ]
             parts.append("=== Thuật ngữ bắt buộc (Gốc = Việt) ===\n" + "\n".join(gl_lines))
 
+        if cfg.use_chapter_tone and ctx.chapter_summary_tone:
+            parts.append(
+                "=== Bối cảnh & sắc thái chương (chỉ để giữ nhịp, không dịch lại) ===\n"
+                + ctx.chapter_summary_tone
+            )
+
+        if cfg.style_sample and cfg.style_sample.strip():
+            parts.append(
+                "=== Đoạn văn mẫu tham khảo văn phong (chỉ học nhịp câu và giọng văn, không dịch lại) ===\n"
+                + cfg.style_sample.strip()[:2400]
+            )
+
         if rolling:
             parts.append(
                 "=== Ngữ cảnh đoạn cuối chương trước (chỉ để giữ mạch văn, không dịch lại) ===\n"
@@ -545,6 +592,8 @@ class HybridStrategy(BaseTranslationStrategy):
                 cfg.use_relationships,
                 cfg.use_subarc,
                 bool(rolling),
+                bool(cfg.use_chapter_tone and ctx.chapter_summary_tone),
+                bool(cfg.style_sample and cfg.style_sample.strip()),
             ]
         ):
             parts.append(
@@ -555,6 +604,8 @@ class HybridStrategy(BaseTranslationStrategy):
                     include_subarc=cfg.use_subarc,
                     include_glossary=cfg.use_glossary,
                     rolling_context=rolling,
+                    include_chapter_tone=cfg.use_chapter_tone,
+                    style_sample=cfg.style_sample,
                 )
             )
 
@@ -585,6 +636,27 @@ def get_translation_strategy(mode: str) -> BaseTranslationStrategy:
 
 # ---------- Context Loader & Debug Context ----------
 
+def _extract_chapter_tone_from_summary_json(raw_json: str | None) -> str:
+    if not raw_json or not raw_json.strip():
+        return ""
+    try:
+        data = json.loads(raw_json)
+    except (ValueError, TypeError):
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    parts: list[str] = []
+    tone = str(data.get("tone") or data.get("mood") or "").strip()
+    if tone:
+        parts.append(f"Sắc thái: {tone}")
+    events = data.get("main_events")
+    if isinstance(events, list):
+        clean_ev = [str(e).strip() for e in events if str(e).strip()][:5]
+        if clean_ev:
+            parts.append("Diễn biến chính: " + " · ".join(clean_ev))
+    return "\n".join(parts)[:1200]
+
+
 def _load_chapter_context(
     chapter_id: int, db_path: Path | str | None = None
 ) -> ChapterTranslationContext:
@@ -592,7 +664,7 @@ def _load_chapter_context(
         row = conn.execute(
             """
             SELECT c.id AS chapter_id, c.volume_id, c.chapter_index, c.title AS chapter_title,
-                   c.raw_text, c.masked_raw_text,
+                   c.raw_text, c.masked_raw_text, c.summary_json,
                    v.series_id, v.volume_number,
                    s.title AS series_title, s.source_lang, s.translation_mode,
                    s.system_prompt,
@@ -629,6 +701,7 @@ def _load_chapter_context(
     protected_text, protected_images = protect_image_markers(effective_text)
     rel_ctx = build_relevant_context(int(row["volume_id"]), effective_text, db_path=db_path)
     ref_block, ref_files = load_active_reference_block(phase="translate", db_path=db_path)
+    chapter_tone = _extract_chapter_tone_from_summary_json(row["summary_json"])
 
     return ChapterTranslationContext(
         chapter_id=int(row["chapter_id"]),
@@ -654,6 +727,7 @@ def _load_chapter_context(
         reference_files_used=ref_files,
         protected_images=protected_images,
         protected_source_text=protected_text,
+        chapter_summary_tone=chapter_tone,
     )
 
 
@@ -780,10 +854,41 @@ def parse_web_translation_markers(raw_pasted: str) -> tuple[str, str, bool]:
     return extracted_title, body, True
 
 
+def _split_text_at_paragraph_midpoint(text: str) -> tuple[str, str, int]:
+    """Temporarily split a long chapter into 2 parts (A / B) at the paragraph boundary nearest 50% length."""
+    normalized = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return "", "", 0
+    # Prefer double-newline paragraphs; fall back to single-newline paragraphs
+    sep = "\n\n" if "\n\n" in normalized else "\n"
+    paras = [p for p in normalized.split(sep) if p.strip()]
+    total_paras = len(paras)
+    if total_paras <= 1:
+        return normalized, "", total_paras
+
+    total_chars = sum(len(p) for p in paras)
+    half_target = total_chars / 2.0
+    best_split = 1
+    best_diff = float("inf")
+    acc = 0
+    for idx in range(1, total_paras):
+        acc += len(paras[idx - 1])
+        diff = abs(acc - half_target)
+        if diff < best_diff:
+            best_diff = diff
+            best_split = idx
+
+    part_a = sep.join(paras[:best_split]).strip()
+    part_b = sep.join(paras[best_split:]).strip()
+    return part_a, part_b, total_paras
+
+
 def build_chapter_web_prompt(
     chapter_id: int,
     options: TranslationOptions | None = None,
     *,
+    split_part: str | None = None,
+    include_drift_reminder: bool = False,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Build a complete 3-block copy-paste translation package for Gemini Web / Google AI Studio."""
@@ -794,22 +899,44 @@ def build_chapter_web_prompt(
         pre_masked_count = int(pre_res.get("applied_count", 0))
 
     ctx = _load_chapter_context(chapter_id, db_path=db_path)
+    part_a, part_b, total_paras = _split_text_at_paragraph_midpoint(ctx.effective_source_text)
+    active_split = ""
+    if split_part in ("A", "B") and part_b:
+        active_split = split_part
+        chosen_chunk = part_a if split_part == "A" else part_b
+        ctx.protected_source_text = chosen_chunk
+        ctx.relevant_context = build_relevant_context(ctx.volume_id, chosen_chunk, db_path=db_path)
+
     effective_mode = opts.mode or ctx.series_mode
+    effective_cfg = opts.hybrid_config or ctx.series_hybrid_config
     strategy = get_translation_strategy(effective_mode)
     built = strategy.build_prompt(ctx, opts, fiction_retry=opts.mature_mode)
 
     # Ensure <CHAPTER_TITLE> is always included beside <RAW_TEXT> in Web Prompt
     ch_title_tag = f"<CHAPTER_TITLE>{ctx.chapter_title or f'Chương {ctx.chapter_index}'}</CHAPTER_TITLE>"
+    split_note = ""
+    if active_split == "A":
+        split_note = "\n[CHIA ĐÔI TẠM THỜI — PHẦN A (1/2): Chỉ dịch đầy đủ đoạn nguyên tác Phần A dưới đây, không tự bịa phần sau.]\n"
+    elif active_split == "B":
+        split_note = "\n[CHIA ĐÔI TẠM THỜI — PHẦN B (2/2): Đây là nửa sau nối tiếp Phần A của cùng chương; hãy dịch đầy đủ Phần B, giữ nguyên mạch văn và xưng hô.]\n"
+
     web_user_prompt = built.user_prompt
     if "<CHAPTER_TITLE>" not in web_user_prompt:
         if "<INPUT>\n<RAW_TEXT>" in web_user_prompt:
             web_user_prompt = web_user_prompt.replace(
                 "<INPUT>\n<RAW_TEXT>",
-                f"<INPUT>\n{ch_title_tag}\n<RAW_TEXT>",
+                f"<INPUT>\n{ch_title_tag}{split_note}\n<RAW_TEXT>",
                 1,
             )
         else:
-            web_user_prompt = f"{ch_title_tag}\n\n{web_user_prompt}"
+            web_user_prompt = f"{ch_title_tag}{split_note}\n\n{web_user_prompt}"
+
+    want_drift = (
+        (bool(include_drift_reminder) or bool(effective_cfg.web_drift_reminder))
+        and effective_mode in ("hybrid", "freeform")
+    )
+    if want_drift:
+        web_user_prompt = f"{web_user_prompt}\n\n{_WEB_DRIFT_REMINDER}"
 
     combined_prompt = (
         "=== SYSTEM INSTRUCTIONS ===\n"
@@ -834,6 +961,8 @@ def build_chapter_web_prompt(
         "pre_masked_count": pre_masked_count,
         "source_chars": len(ctx.effective_source_text),
         "estimated_tokens": estimated_tokens,
+        "split_part": active_split,
+        "total_paragraphs": total_paras,
     }
 
 
@@ -1738,6 +1867,59 @@ def _extract_json_dict(raw_text: str) -> dict[str, Any]:
     raise ValueError("AI không trả về cấu trúc JSON hợp lệ cho gợi ý prompt.")
 
 
+_DIALOGUE_QUOTE_RE = re.compile(r'[“”"「」『』\'‘’]')
+
+
+def _select_smart_sample_chapters(rows: list[Any]) -> list[dict[str, Any]]:
+    """Smart sample chapter picker:
+    1. Strip Markdown image tags (![...](...)) and count pure text chars.
+    2. Prefer chapters with >= 2000 pure chars (skip image-only / very short prologues).
+    3. Among the first 5 valid chapters, pick:
+       - Primary: first chapter with >= 3500 pure chars (or longest in the first 5).
+       - Secondary: remaining chapter with the highest dialogue density (rich voice/pronoun cues).
+    4. Fall back gracefully if volume only has short chapters (< 2000 chars).
+    """
+    candidates: list[dict[str, Any]] = []
+    for r in rows:
+        raw_full = str(r["raw_text"] or "")
+        pure = _MD_IMAGE_TAG_RE.sub("", raw_full).strip()
+        if not pure:
+            continue
+        pure_len = len(pure)
+        quote_hits = len(_DIALOGUE_QUOTE_RE.findall(pure))
+        dialogue_density = quote_hits / max(1, pure_len / 500.0)
+        candidates.append(
+            {
+                "chapter_index": int(r["chapter_index"]),
+                "title": str(r["title"] or ""),
+                "pure_text": pure,
+                "pure_chars": pure_len,
+                "dialogue_score": dialogue_density,
+            }
+        )
+
+    if not candidates:
+        return []
+
+    valid = [c for c in candidates if c["pure_chars"] >= 2000]
+    pool = valid[:5] if valid else sorted(candidates, key=lambda c: -c["pure_chars"])[:5]
+
+    # Pick #1: first long chapter (>= 3500 chars) else longest in pool
+    long_ones = [c for c in pool if c["pure_chars"] >= 3500]
+    first = long_ones[0] if long_ones else max(pool, key=lambda c: c["pure_chars"])
+    picked: list[dict[str, Any]] = [
+        {**first, "reason": "chương dài tiêu biểu" if first["pure_chars"] >= 3500 else "chương nội dung chính"}
+    ]
+
+    remaining = [c for c in pool if c["chapter_index"] != first["chapter_index"]]
+    if remaining:
+        second = max(remaining, key=lambda c: (c["dialogue_score"], c["pure_chars"]))
+        picked.append({**second, "reason": "chương nhiều hội thoại"})
+
+    picked.sort(key=lambda c: c["chapter_index"])
+    return picked
+
+
 def suggest_prompt_from_sample(
     *,
     volume_id: int | None = None,
@@ -1750,14 +1932,15 @@ def suggest_prompt_from_sample(
     pool: GeminiPool | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Analyze 1–2 early chapter snippets (or pasted text) and return structured Role/Task/Style prompt suggestions."""
+    """Analyze 1–2 smartly selected chapter snippets (or pasted text) and return structured Role/Task/Style prompt suggestions."""
     snippets: list[str] = []
+    sample_chapters_used: list[dict[str, Any]] = []
     series_title = ""
     detected_lang = (source_lang or "").strip().lower()
 
     pasted = (sample_text or "").strip()
     if pasted:
-        snippets.append(pasted[:5000])
+        snippets.append(pasted[:5500])
     elif volume_id is not None:
         with db_session(db_path) as conn:
             vol_row = conn.execute(
@@ -1780,14 +1963,24 @@ def suggest_prompt_from_sample(
                 FROM chapters
                 WHERE volume_id = ? AND TRIM(raw_text) != ''
                 ORDER BY chapter_index ASC
-                LIMIT 2
+                LIMIT 15
                 """,
                 (volume_id,),
             ).fetchall()
-            for r in ch_rows:
-                raw_chunk = str(r["raw_text"] or "").strip()[:2600]
-                if raw_chunk:
-                    snippets.append(f"[Chương {r['chapter_index']}: {r['title'] or ''}]\n{raw_chunk}")
+            chosen = _select_smart_sample_chapters(ch_rows)
+            for item in chosen:
+                raw_chunk = item["pure_text"][:2800]
+                snippets.append(
+                    f"[Chương {item['chapter_index']}: {item['title']} ({item['reason']})]\n{raw_chunk}"
+                )
+                sample_chapters_used.append(
+                    {
+                        "chapter_index": item["chapter_index"],
+                        "title": item["title"],
+                        "pure_chars": item["pure_chars"],
+                        "reason": item["reason"],
+                    }
+                )
 
     if not snippets:
         raise ValueError("Cần chọn tập có chương sẵn hoặc dán đoạn trích mẫu để AI gợi ý Prompt.")
@@ -1845,4 +2038,5 @@ def suggest_prompt_from_sample(
         "task_prompt": task_p,
         "style_prompt": style_p,
         "used_slot": resp.slot_id,
+        "sample_chapters_used": sample_chapters_used,
     }

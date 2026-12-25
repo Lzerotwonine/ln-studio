@@ -14,7 +14,9 @@ from app.core.database import (
     split_legacy_prompt_to_parts,
 )
 from app.core.gemini_pool import NoAvailableSlotsError
+from app.core.job_manager import DuplicateJobError, background_job_manager
 from app.models.schemas import (
+    BackgroundJobResponse,
     PresetSourceLang,
     PromptPresetCreate,
     PromptPresetResponse,
@@ -230,9 +232,59 @@ def restore_default_presets() -> dict[str, Any]:
     }
 
 
-@router.post("/suggest", response_model=PromptSuggestResponse)
-def suggest_prompt_preset(payload: PromptSuggestRequest) -> PromptSuggestResponse:
-    """Analyze 1–2 early chapter snippets (or pasted text) and return Role/Task/Style prompt suggestions."""
+@router.post("/suggest", response_model=PromptSuggestResponse | BackgroundJobResponse)
+def suggest_prompt_preset(
+    payload: PromptSuggestRequest,
+    background: bool = Query(default=False),
+) -> PromptSuggestResponse | BackgroundJobResponse:
+    """Analyze 1–2 smartly picked chapter snippets (or pasted text) and return Role/Task/Style prompt suggestions."""
+    if background:
+        series_id: int | None = None
+        label = "Đoạn mẫu"
+        if payload.volume_id is not None:
+            with db_session() as conn:
+                vrow = conn.execute(
+                    """
+                    SELECT v.series_id, v.volume_number, s.title AS series_title
+                    FROM volumes v JOIN series s ON s.id = v.series_id
+                    WHERE v.id = ?
+                    """,
+                    (payload.volume_id,),
+                ).fetchone()
+                if vrow is None:
+                    raise HTTPException(status_code=404, detail="Không tìm thấy tập truyện.")
+                series_id = int(vrow["series_id"])
+                label = f"{vrow['series_title']} · Tập {vrow['volume_number']}"
+        title = f"Gợi ý Prompt · {label}"
+
+        def _worker(progress_cb):
+            progress_cb(0, 1, "Đang chọn chương mẫu và gửi AI phân tích văn phong...")
+            res = suggest_prompt_from_sample(
+                volume_id=payload.volume_id,
+                sample_text=payload.sample_text,
+                source_lang=payload.source_lang,
+                genre_hint=payload.genre_hint,
+                model_override=payload.model_override,
+                thinking_level=payload.thinking_level,
+                provider_override=payload.provider_override,
+            )
+            progress_cb(1, 1, f"Đã tạo gợi ý Prompt “{res.get('suggested_name', '')}”.")
+            return res
+
+        try:
+            job = background_job_manager.submit_background(
+                job_type="prompt_suggest",
+                series_id=series_id,
+                volume_id=payload.volume_id,
+                title=title,
+                worker_fn=_worker,
+                initial_total=1,
+                initial_message="Đang phân tích chương mẫu để gợi ý Prompt...",
+            )
+            return BackgroundJobResponse(**job)
+        except DuplicateJobError as exc:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
     try:
         res = suggest_prompt_from_sample(
             volume_id=payload.volume_id,

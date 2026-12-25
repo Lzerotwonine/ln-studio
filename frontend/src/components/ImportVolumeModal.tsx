@@ -7,6 +7,7 @@ import {
 } from '../lib/api'
 import type {
   ChapterSummary,
+  SourceLang,
   SplitMode,
   Volume,
   VolumeImportResponse,
@@ -15,6 +16,8 @@ import type {
 interface ImportVolumeModalProps {
   volume: Volume
   seriesTitle: string
+  sourceLang?: SourceLang
+  existingChaptersCount?: number
   onClose: () => void
   onImported?: (result: VolumeImportResponse) => void
 }
@@ -22,6 +25,8 @@ interface ImportVolumeModalProps {
 export function ImportVolumeModal({
   volume,
   seriesTitle,
+  sourceLang,
+  existingChaptersCount,
   onClose,
   onImported,
 }: ImportVolumeModalProps) {
@@ -50,6 +55,14 @@ export function ImportVolumeModal({
     }
   }, [volume.id])
 
+  const isEpubFile = Boolean(
+    file && file.name.toLowerCase().endsWith('.epub'),
+  )
+  const showFuriganaOption = sourceLang === 'ja' && isEpubFile
+  const hasExistingChapters =
+    (existingChaptersCount ?? volume.total_chapters ?? 0) > 0 ||
+    existingChapters.length > 0
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!file) {
@@ -61,10 +74,10 @@ export function ImportVolumeModal({
     try {
       const res = await importVolumeBook(volume.id, file, {
         split_mode: splitMode,
-        keep_furigana: keepFurigana,
+        keep_furigana: showFuriganaOption ? keepFurigana : false,
         chunk_min: chunkMin,
         chunk_max: chunkMax,
-        replace_existing: replaceExisting,
+        replace_existing: hasExistingChapters ? replaceExisting : false,
         auto_split_long: autoSplitLong,
         long_chapter_threshold: longChapterThreshold,
       })
@@ -120,9 +133,15 @@ export function ImportVolumeModal({
                   Chế độ:{' '}
                   {result.split_mode === 'epub_chapters'
                     ? 'Theo cấu trúc chương gốc'
-                    : 'Chia chunk theo ranh giới đoạn văn'}
-                  {' · '}
-                  Furigana: {result.keep_furigana ? 'Giữ nguyên' : 'Đã lược bỏ'}
+                    : 'Chia phần theo ranh giới đoạn văn'}
+                  {sourceLang === 'ja' &&
+                    result.filename.toLowerCase().endsWith('.epub') && (
+                      <>
+                        {' · '}
+                        Furigana:{' '}
+                        {result.keep_furigana ? 'Giữ nguyên' : 'Đã lược bỏ'}
+                      </>
+                    )}
                 </div>
               </div>
             </div>
@@ -265,34 +284,48 @@ export function ImportVolumeModal({
             </div>
           )}
 
-          {/* Options */}
-          <div className="space-y-2.5 text-sm">
-            <label className="flex items-center gap-2.5 text-slate-700 dark:text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={keepFurigana}
-                onChange={(e) => setKeepFurigana(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span>
-                Giữ furigana dạng{' '}
-                <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-xs">
-                  漢字（ふりがな）
-                </code>{' '}
-                khi nhập EPUB
-              </span>
-            </label>
+          {/* Conditional Options: Furigana ONLY for Japanese .epub; Replace Existing ONLY when volume already has chapters */}
+          {(showFuriganaOption || hasExistingChapters) && (
+            <div className="space-y-2.5 text-sm">
+              {showFuriganaOption && (
+                <label
+                  data-import-furigana-option="1"
+                  className="flex items-center gap-2.5 text-slate-700 dark:text-zinc-300 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={keepFurigana}
+                    onChange={(e) => setKeepFurigana(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>
+                    Giữ furigana dạng{' '}
+                    <code className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-xs">
+                      漢字（ふりがな）
+                    </code>{' '}
+                    khi nhập EPUB tiếng Nhật
+                  </span>
+                </label>
+              )}
 
-            <label className="flex items-center gap-2.5 text-slate-700 dark:text-zinc-300 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={replaceExisting}
-                onChange={(e) => setReplaceExisting(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-              />
-              <span>Thay thế toàn bộ chương cũ của tập này (nếu đã có)</span>
-            </label>
-          </div>
+              {hasExistingChapters && (
+                <label
+                  data-import-replace-option="1"
+                  className="flex items-center gap-2.5 text-slate-700 dark:text-zinc-300 cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={replaceExisting}
+                    onChange={(e) => setReplaceExisting(e.target.checked)}
+                    className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+                  />
+                  <span>
+                    Thay thế toàn bộ chương cũ của tập này ({existingChapters.length || existingChaptersCount || volume.total_chapters || 0} chương hiện có)
+                  </span>
+                </label>
+              )}
+            </div>
+          )}
 
           {/* Existing chapters preview */}
           {existingChapters.length > 0 && (

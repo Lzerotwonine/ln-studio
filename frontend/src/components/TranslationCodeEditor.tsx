@@ -85,6 +85,16 @@ export interface TranslationCodeEditorHandle {
     nextText: string,
     opts?: { addToHistory?: boolean },
   ) => void
+  replaceMatches: (
+    changes: Array<{ from: number; to: number; insert: string }>,
+    opts?: { addToHistory?: boolean },
+  ) => void
+  scrollRangeToSafeView: (
+    from: number,
+    to: number,
+    container?: HTMLElement | null,
+    minTopClearancePx?: number,
+  ) => boolean
   changeCase: (mode: ChangeCaseMode) => boolean
   getScrollElement: () => HTMLElement | null
   setScrollTop: (top: number) => void
@@ -1176,6 +1186,88 @@ export const TranslationCodeEditor = forwardRef<
             annotations: Transaction.addToHistory.of(addToHist),
           })
           view.requestMeasure()
+        },
+        replaceMatches: (
+          changes: Array<{ from: number; to: number; insert: string }>,
+          opts?: { addToHistory?: boolean },
+        ) => {
+          const view = viewRef.current
+          if (!view || changes.length === 0) return
+          const docLen = view.state.doc.length
+          const addToHist = opts?.addToHistory !== false
+          const cleanChanges = changes
+            .map((c) => ({
+              from: Math.max(0, Math.min(docLen, c.from)),
+              to: Math.max(0, Math.min(docLen, c.to)),
+              insert: c.insert,
+            }))
+            .filter((c) => c.to >= c.from)
+          if (cleanChanges.length === 0) return
+          view.dispatch({
+            changes: cleanChanges,
+            annotations: Transaction.addToHistory.of(addToHist),
+          })
+          view.requestMeasure()
+        },
+        scrollRangeToSafeView: (
+          from: number,
+          to: number,
+          container?: HTMLElement | null,
+          minTopClearancePx = 136,
+        ) => {
+          const view = viewRef.current
+          if (!view) return false
+          const scroller = container ?? view.scrollDOM
+          if (!scroller) return false
+          const docLen = view.state.doc.length
+          const clampedFrom = Math.max(0, Math.min(docLen, from))
+          const clampedTo = Math.max(clampedFrom, Math.min(docLen, to))
+          const cRect = scroller.getBoundingClientRect()
+          const desiredOffset = Math.max(
+            minTopClearancePx,
+            Math.round(scroller.clientHeight * 0.45),
+          )
+
+          const alignWithCoords = (): boolean => {
+            const coords = view.coordsAtPos(clampedFrom)
+            if (!coords) return false
+            const absTop = coords.top - cRect.top + scroller.scrollTop
+            scroller.scrollTop = Math.max(0, Math.round(absTop - desiredOffset))
+            view.requestMeasure()
+            return true
+          }
+
+          if (alignWithCoords()) {
+            return true
+          }
+
+          // Off-screen fallback via CM6 lineBlockAt + 1-frame coordsAtPos refinement
+          const block = view.lineBlockAt(clampedFrom)
+          const contentRect = view.contentDOM.getBoundingClientRect()
+          const approxTop =
+            block.top + (contentRect.top - cRect.top) + scroller.scrollTop
+          scroller.scrollTop = Math.max(0, Math.round(approxTop - desiredOffset))
+          view.requestMeasure()
+          window.requestAnimationFrame(() => {
+            if (!viewRef.current) return
+            const c2 = viewRef.current.coordsAtPos(clampedFrom)
+            if (c2) {
+              const r2 = scroller.getBoundingClientRect()
+              const abs2 = c2.top - r2.top + scroller.scrollTop
+              const safeMin = r2.top + minTopClearancePx
+              const safeMax = r2.bottom - 48
+              if (c2.top < safeMin || c2.top > safeMax) {
+                scroller.scrollTop = Math.max(
+                  0,
+                  Math.round(abs2 - desiredOffset),
+                )
+              }
+              viewRef.current.requestMeasure()
+            }
+          })
+          // Keep clampedTo referenced to preserve signature symmetry
+          void clampedTo
+          return true
         },
         changeCase: (mode: ChangeCaseMode) => {
           const view = viewRef.current
