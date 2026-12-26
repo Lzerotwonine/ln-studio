@@ -1044,6 +1044,14 @@ export function App() {
           hasActiveVolume={selectedVolume !== null}
           globalSaveState={globalSaveState}
           continuityProgress={continuityProgress}
+          returnToProofread={
+            activeSection === 'glossary' && proofreadReturnCtx
+              ? {
+                  searchTerm: proofreadReturnCtx.searchTerm,
+                  onReturn: handleReturnToProofread,
+                }
+              : null
+          }
           globalSearchOpen={globalSearchOpen}
           onToggleGlobalSearch={() => openOrToggleGlobalSearch(false)}
           aiLogOpen={aiLogOpen}

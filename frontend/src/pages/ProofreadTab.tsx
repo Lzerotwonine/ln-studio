@@ -17,6 +17,7 @@ import {
   Eye,
   FileStack,
   FileText,
+  Image as ImageIcon,
   Italic,
   Link2,
   Loader2,
@@ -39,6 +40,7 @@ import React, {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { ActionMenu } from '../components/ActionMenu'
+import { ImageShelfPanel } from '../components/ImageShelfPanel'
 import { MarkdownPreview } from '../components/MarkdownPreview'
 import { SafeReaderView } from '../components/SafeReaderView'
 import { TableLoadingBar } from '../components/TableLoadingBar'
@@ -463,22 +465,11 @@ function loadSavedProofreadSyncScroll(): boolean {
 }
 
 const PROOFREAD_INCLUDE_UNAPPROVED_KEY = 'ln-studio-proofread-include-unapproved'
-const PROOFREAD_SHOW_RAW_ASTERISKS_KEY = 'ln-studio-proofread-raw-asterisks'
 
 function loadSavedIncludeUnapproved(): boolean {
   if (typeof window === 'undefined') return false
   try {
     const raw = window.localStorage.getItem(PROOFREAD_INCLUDE_UNAPPROVED_KEY)
-    return raw === '1' || raw === 'true'
-  } catch {
-    return false
-  }
-}
-
-function loadSavedShowRawAsterisks(): boolean {
-  if (typeof window === 'undefined') return false
-  try {
-    const raw = window.localStorage.getItem(PROOFREAD_SHOW_RAW_ASTERISKS_KEY)
     return raw === '1' || raw === 'true'
   } catch {
     return false
@@ -1020,14 +1011,13 @@ export function ProofreadTab({
     openUp: boolean
   } | null>(null)
   const [toolsMenuOpen, setToolsMenuOpen] = useState(false)
+  const [imageShelfOpen, setImageShelfOpen] = useState(false)
+  const jumpLockUntilRef = useRef<number>(0)
   const [includeUnapprovedTerms, setIncludeUnapprovedTerms] = useState<boolean>(
     () => initialIncludeUnapproved,
   )
   const includeUnapprovedRef = useRef(includeUnapprovedTerms)
   includeUnapprovedRef.current = includeUnapprovedTerms
-  const [showRawAsterisks, setShowRawAsterisks] = useState<boolean>(
-    loadSavedShowRawAsterisks,
-  )
   useEffect(() => {
     try {
       window.localStorage.setItem(
@@ -1038,16 +1028,6 @@ export function ProofreadTab({
       // ignore
     }
   }, [includeUnapprovedTerms])
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        PROOFREAD_SHOW_RAW_ASTERISKS_KEY,
-        showRawAsterisks ? '1' : '0',
-      )
-    } catch {
-      // ignore
-    }
-  }, [showRawAsterisks])
   const toolsBtnRef = useRef<HTMLButtonElement | null>(null)
   const toolsPortalRef = useRef<HTMLDivElement | null>(null)
   const [toolsMenuPos, setToolsMenuPos] = useState<{
@@ -3224,8 +3204,8 @@ export function ProofreadTab({
     onActiveChapterChange,
   ])
 
-  // Execute pending jump once target chapter is loaded (always centered with >= 130px top clearance,
-  // handles repeated/same-chapter/post-scroll jumps cleanly via monotonic token & zero spacer thrashing!)
+  // Execute pending jump once target chapter AND CM6 EditorState are fully ready
+  // (1-click guaranteed convergence: aligns spacers first, centers target, selects + flashes range!)
   useEffect(() => {
     const target = pendingJumpRef.current ?? jumpTarget
     if (!target || loadingChapter || !chapterData) return
@@ -3237,18 +3217,24 @@ export function ProofreadTab({
     activeJumpCancelRef.current?.()
     activeJumpCancelRef.current = null
 
-    lastExecutedJumpTokenRef.current = target.token
-    pendingJumpRef.current = null
-    pendingScrollRestoreRef.current = null
-    onJumpConsumed?.()
-
+    const expectedDocKey = `${volumeId ?? 0}:${chapterData.id}`
     let cancelled = false
+    let waitRaf = 0
+    let waitAttempts = 0
     let innerRaf1 = 0
-    let innerRaf2 = 0
+    let settleTimer = 0
 
-    const executeJump = () => {
+    const performJumpNow = () => {
       if (cancelled) return
-      // Avoid thrashing alignment spacers on rapid clicks within an already-aligned chapter
+      lastExecutedJumpTokenRef.current = target.token
+      pendingJumpRef.current = null
+      pendingScrollRestoreRef.current = null
+      onJumpConsumed?.()
+
+      // Lock out spontaneous alignment recomputes during the jump convergence window
+      jumpLockUntilRef.current = Date.now() + 380
+
+      // Ensure alignment spacers exist BEFORE computing line Y in unified scroll mode
       if (
         unifiedScrollActive &&
         Object.keys(rawSpacersRef.current).length === 0 &&
@@ -3265,12 +3251,12 @@ export function ProofreadTab({
           rawContentRef.current ?? scroller
         )?.querySelector<HTMLElement>(`[data-raw-line="${target.lineNumber}"]`)
         if (scroller && lineEl) {
-          lockScrollDriver('programmatic', 220)
+          lockScrollDriver('programmatic', 280)
           const cRect = scroller.getBoundingClientRect()
           const lRect = lineEl.getBoundingClientRect()
           const lineTop = lRect.top - cRect.top + scroller.scrollTop
           const centerOffset = Math.max(
-            130,
+            136,
             Math.round(scroller.clientHeight * 0.45),
           )
           scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
@@ -3282,11 +3268,13 @@ export function ProofreadTab({
           jumpFlashTimerRef.current = window.setTimeout(() => {
             setJumpFlashRawLine(null)
             jumpFlashTimerRef.current = null
-          }, 2000)
+          }, 2200)
           innerRaf1 = window.requestAnimationFrame(() => {
             if (cancelled) return
             editorRef.current?.requestMeasure()
-            scheduleDomAlignmentVerify()
+            if (unifiedScrollActive) {
+              scheduleDomAlignmentVerify()
+            }
           })
         }
         return
@@ -3301,60 +3289,54 @@ export function ProofreadTab({
         : getTranslatedScrollElement()
 
       if (viewMode === 'edit' && editorRef.current && scroller) {
-        lockScrollDriver('programmatic', 240)
-        // Compute exact line Y via CM6 heightMap (works even outside virtual viewport)
-        const lineTop = editorRef.current.getLineTopInContainer(
-          target.lineNumber,
-          scroller,
-        )
-        if (lineTop !== null) {
-          const centerOffset = Math.max(
-            136,
-            Math.round(scroller.clientHeight * 0.45),
-          )
-          scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
-        }
-        editorRef.current.requestMeasure()
-
-        // After CM6 paints DOM at target scrollTop, refine to exact sub-line coordsAtPos & select match
-        innerRaf1 = window.requestAnimationFrame(() => {
-          if (cancelled) return
-          editorRef.current?.requestMeasure()
-          innerRaf2 = window.requestAnimationFrame(() => {
-            if (cancelled) return
-            editorRef.current?.selectRange(from, to, {
-              focus: true,
-              scrollIntoView: false,
-            })
-            editorRef.current?.scrollRangeToSafeView(
-              from,
-              to,
-              scroller,
-              136,
-            )
-            if (unifiedScrollActive) {
-              scheduleDomAlignmentVerify()
-            }
-          })
+        lockScrollDriver('programmatic', 340)
+        // Highlight & select immediately so user sees the match on click #1
+        editorRef.current.flashRange(from, to, 2400)
+        editorRef.current.selectRange(from, to, {
+          focus: true,
+          scrollIntoView: false,
         })
+        editorRef.current.scrollRangeToSafeView(from, to, scroller, 136)
+
+        // Second convergence pass after CM6 finishes measuring/painting DOM at target scrollTop
+        settleTimer = window.setTimeout(() => {
+          if (cancelled || !editorRef.current) return
+          editorRef.current.requestMeasure()
+          editorRef.current.selectRange(from, to, {
+            focus: true,
+            scrollIntoView: false,
+          })
+          editorRef.current.scrollRangeToSafeView(from, to, scroller, 136)
+          if (unifiedScrollActive) {
+            scheduleDomAlignmentVerify()
+          }
+        }, 170)
       }
     }
 
-    const startRaf = window.requestAnimationFrame(executeJump)
-    const settleTimer = window.setTimeout(() => {
+    const waitUntilEditorReady = () => {
       if (cancelled) return
-      editorRef.current?.requestMeasure()
-      if (unifiedScrollActive) {
-        scheduleDomAlignmentVerify()
+      waitAttempts += 1
+      if (target.side === 'translated' && viewMode === 'edit') {
+        const synced = editorRef.current?.isDocSynced(
+          expectedDocKey,
+          draftTextRef.current.length,
+        )
+        if (!synced && waitAttempts < 14) {
+          waitRaf = window.requestAnimationFrame(waitUntilEditorReady)
+          return
+        }
       }
-    }, 180)
+      performJumpNow()
+    }
+
+    waitRaf = window.requestAnimationFrame(waitUntilEditorReady)
 
     activeJumpCancelRef.current = () => {
       cancelled = true
-      window.cancelAnimationFrame(startRaf)
-      window.clearTimeout(settleTimer)
+      if (waitRaf) window.cancelAnimationFrame(waitRaf)
       if (innerRaf1) window.cancelAnimationFrame(innerRaf1)
-      if (innerRaf2) window.cancelAnimationFrame(innerRaf2)
+      if (settleTimer) window.clearTimeout(settleTimer)
     }
   }, [
     jumpTarget,
@@ -3362,6 +3344,7 @@ export function ProofreadTab({
     loadingChapter,
     unifiedScrollActive,
     viewMode,
+    volumeId,
     lockScrollDriver,
     computeAlignmentSpacers,
     scheduleDomAlignmentVerify,
@@ -4381,6 +4364,15 @@ export function ProofreadTab({
           <span className="hidden @[440px]:inline">Bản dịch tiếng Việt</span>
           <span className="@[440px]:hidden">Bản dịch</span>
         </span>
+        {chapterData?.translated_title && (
+          <span
+            data-proofread-tr-title="1"
+            title={chapterData.translated_title}
+            className="hidden @[540px]:inline text-[11px] font-medium text-indigo-600 dark:text-indigo-400 truncate max-w-[180px]"
+          >
+            · {chapterData.translated_title}
+          </span>
+        )}
         <span className="hidden @[480px]:inline font-mono font-normal text-slate-400 truncate text-[11px]">
           {draftText.length.toLocaleString('vi-VN')} ký tự ·{' '}
           {liveRatio.toFixed(2)}x
@@ -4765,7 +4757,10 @@ export function ProofreadTab({
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
-                      {formatChapterDisplayTitle(ch.chapter_index, ch.title)}
+                      {formatChapterDisplayTitle(
+                        ch.chapter_index,
+                        ch.translated_title || ch.title,
+                      )}
                     </option>
                   ))}
                 </select>
@@ -4924,8 +4919,24 @@ export function ProofreadTab({
             )}
           </div>
 
-          {/* Right Group: Retranslate Selection + Export */}
+          {/* Right Group: Image Shelf + Retranslate Selection + Export */}
           <div className="flex flex-nowrap items-center gap-1.5 ml-auto shrink-0">
+            <button
+              type="button"
+              data-proofread-image-shelf-btn="1"
+              onClick={() => setImageShelfOpen((o) => !o)}
+              aria-pressed={imageShelfOpen}
+              title="Mở Kho ảnh để sao chép hoặc chèn mã ảnh vào bản dịch"
+              className={`!min-h-0 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                imageShelfOpen
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'border border-slate-200 dark:border-zinc-700 text-slate-700 dark:text-zinc-200 hover:bg-slate-50 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <ImageIcon className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden @[1120px]:inline">Kho ảnh</span>
+            </button>
+
             <button
               type="button"
               disabled={!activeChapterId}
@@ -5191,12 +5202,11 @@ export function ProofreadTab({
                             content={trTextLine}
                             volumeId={selectedVolume.id}
                             fontSize={fontSize}
-                            showRawAsterisks={showRawAsterisks}
                             searchQuery={trFind}
                             searchCaseSensitive={trCase}
                             searchWholeWord={trWholeWord}
                             searchRegex={trRegex}
-                            emptyPlaceholder="(Chưa dịch đoạn này)"
+                            emptyPlaceholder="(Chưa dịch)"
                           />
                         </div>
                       ) : (
@@ -5212,7 +5222,7 @@ export function ProofreadTab({
                               e.target.value,
                             )
                           }
-                          placeholder="Nhập bản dịch tiếng Việt cho đoạn này..."
+                          placeholder="Nhập bản dịch..."
                           style={{
                             fontSize: `${fontSize}px`,
                             lineHeight: 1.65,
@@ -5332,6 +5342,7 @@ export function ProofreadTab({
                     onRequestFind={handleRequestEditorFind}
                     onRequestSave={handleRequestEditorSave}
                     onGeometryChange={() => {
+                      if (Date.now() < jumpLockUntilRef.current) return
                       scheduleAlignmentRecompute(100)
                       scheduleDomAlignmentVerify()
                     }}
@@ -5444,13 +5455,12 @@ export function ProofreadTab({
                       content={draftText}
                       volumeId={selectedVolume.id}
                       fontSize={fontSize}
-                      showRawAsterisks={showRawAsterisks}
                       searchQuery={trFind}
                       searchCaseSensitive={trCase}
                       searchWholeWord={trWholeWord}
                       searchRegex={trRegex}
                       activeSearchIndex={clampedTrIdx}
-                      emptyPlaceholder="Chưa có bản dịch tiếng Việt. Chuyển sang chế độ Soạn thảo để nhập nội dung."
+                      emptyPlaceholder="Chưa có bản dịch."
                     />
                   </div>
                 ) : (
@@ -5483,6 +5493,47 @@ export function ProofreadTab({
               </div>
             </section>
           )}
+        </div>
+      )}
+
+      {/* Image Shelf Slide-over Drawer (non-intrusive overlay, preserves Split scroll) */}
+      {imageShelfOpen && selectedVolume && (
+        <div
+          data-proofread-image-drawer="1"
+          className="fixed inset-0 z-40 flex justify-end"
+        >
+          <div
+            className="flex-1 bg-slate-950/35 backdrop-blur-[1px]"
+            onClick={() => setImageShelfOpen(false)}
+            aria-hidden="true"
+          />
+          <div className="relative z-10 w-[min(460px,94vw)] h-full shadow-2xl border-l border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900">
+            <ImageShelfPanel
+              volume={selectedVolume}
+              variant="drawer"
+              activeChapterId={activeChapterId}
+              onClose={() => setImageShelfOpen(false)}
+              onInsertMarkdown={(mdTag) => {
+                if (viewMode !== 'edit') setViewMode('edit')
+                editorRef.current?.insertAtCursor(mdTag, { asBlockLine: true })
+                if (onNotifySystem) {
+                  onNotifySystem({
+                    level: 'success',
+                    title: 'Kho ảnh',
+                    message: 'Đã chèn mã ảnh vào bản dịch.',
+                  })
+                }
+              }}
+              onNotify={(msg) =>
+                onNotifySystem?.({
+                  level: 'success',
+                  title: 'Kho ảnh',
+                  message: msg,
+                })
+              }
+              onError={setErrorMsg}
+            />
+          </div>
         </div>
       )}
 
@@ -5601,22 +5652,6 @@ export function ProofreadTab({
                     })
                   }
                 }}
-                className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
-              />
-            </label>
-
-            <label
-              className="px-3 pb-2 mb-1.5 border-b border-slate-100 dark:border-zinc-800 flex items-center justify-between gap-2 cursor-pointer select-none"
-              title="Hiển thị nguyên vẹn mọi dấu sao (*) ở chế độ Xem trước mà không chuyển sang chữ in nghiêng/in đậm."
-            >
-              <span className="text-[11px] font-medium text-slate-700 dark:text-zinc-300">
-                Hiển thị ký hiệu * gốc
-              </span>
-              <input
-                type="checkbox"
-                data-show-raw-asterisks-toggle="1"
-                checked={showRawAsterisks}
-                onChange={(e) => setShowRawAsterisks(e.target.checked)}
                 className="rounded border-slate-300 text-indigo-600 focus:ring-indigo-500 cursor-pointer"
               />
             </label>
@@ -6166,7 +6201,7 @@ export function ProofreadTab({
                   type="text"
                   value={retransInstruction}
                   onChange={(e) => setRetransInstruction(e.target.value)}
-                  placeholder="Nhập ghi chú yêu cầu chỉnh sửa cho AI..."
+                  placeholder="Nhập yêu cầu chỉnh sửa..."
                   className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>

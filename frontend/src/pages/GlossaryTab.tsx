@@ -1,6 +1,5 @@
 import {
   ArrowDown,
-  ArrowLeft,
   ArrowUp,
   ArrowUpDown,
   Ban,
@@ -124,8 +123,6 @@ export function GlossaryTab({
   recentJobs = [],
   onRefreshJobs,
   initialSearchTerm = null,
-  hasReturnToProofread = false,
-  onReturnToProofread,
   modelOverride = '',
   thinkingLevelOverride = null,
   onSaveStateChange,
@@ -1595,28 +1592,6 @@ export function GlossaryTab({
           className="@container flex flex-nowrap items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden"
         >
           <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
-            {/* Compact Return-to-Proofread Chip (replaces full-width banner to save vertical space) */}
-            {hasReturnToProofread && onReturnToProofread && (
-              <button
-                type="button"
-                data-glossary-return-chip="1"
-                onClick={onReturnToProofread}
-                title={
-                  initialSearchTerm
-                    ? `Đang tra nhanh “${initialSearchTerm}” — Bấm để quay lại Hiệu đính`
-                    : 'Quay lại Hiệu đính'
-                }
-                className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
-                <span>Hiệu đính</span>
-                {initialSearchTerm && (
-                  <span className="max-w-[110px] truncate opacity-90 font-normal">
-                    · “{initialSearchTerm}”
-                  </span>
-                )}
-              </button>
-            )}
             {/* Scope switch */}
             <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium shrink-0">
               <button
@@ -1809,7 +1784,7 @@ export function GlossaryTab({
               type="text"
               value={searchInput}
               onChange={(e) => handleSearchInputChange(e.target.value)}
-              placeholder="Tìm theo từ gốc, nghĩa Việt, phiên âm..."
+              placeholder="Tìm thuật ngữ..."
               className="w-full pl-9 pr-8 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
             />
             {searchInput && (
@@ -2179,25 +2154,30 @@ export function GlossaryTab({
               : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
           }
         >
-          <table className="w-full table-fixed text-left border-collapse text-xs">
+          <table
+            data-glossary-table="1"
+            className={`w-full ${
+              isEnglishSeries ? 'min-w-[760px]' : 'min-w-[960px]'
+            } table-fixed text-left border-collapse text-xs`}
+          >
             <colgroup>
               <col className="w-9" />
               <col className="w-11" />
-              <col className={isEnglishSeries ? 'w-[24%]' : 'w-[18%]'} />
+              <col className={isEnglishSeries ? 'w-[24%] min-w-[160px]' : 'w-[18%] min-w-[155px]'} />
               <col className="w-16" />
               <col className="w-14" />
-              <col className={isEnglishSeries ? 'w-[28%]' : 'w-[21%]'} />
-              {showReadingCol && <col className="hidden xl:table-column w-[13%]" />}
+              <col className={isEnglishSeries ? 'w-[28%] min-w-[200px]' : 'w-[22%] min-w-[195px]'} />
+              {showReadingCol && <col className="hidden xl:table-column w-[13%] min-w-[115px]" />}
               {showHanVietCol && (
                 <col
                   className={
                     isEnglishSeries
-                      ? 'w-[16%]'
-                      : 'hidden lg:table-column w-[13%]'
+                      ? 'w-[16%] min-w-[125px]'
+                      : 'hidden lg:table-column w-[13%] min-w-[115px]'
                   }
                 />
               )}
-              {showEnglishCol && <col className="hidden xl:table-column w-[13%]" />}
+              {showEnglishCol && <col className="hidden xl:table-column w-[12%] min-w-[110px]" />}
               <col className="w-24" />
               <col className="w-28" />
               <col className="w-9" />

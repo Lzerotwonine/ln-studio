@@ -57,7 +57,7 @@ export function GlossaryImportModal({
     'approved',
   )
   const [duplicateMode, setDuplicateMode] =
-    useState<GlossaryDuplicateMode>('upsert')
+    useState<GlossaryDuplicateMode>('update_unapproved')
   const [firstSeenVol, setFirstSeenVol] = useState<number>(0)
   const [submitting, setSubmitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -96,7 +96,7 @@ export function GlossaryImportModal({
 
   const applyPresetStep2 = () => {
     setDefaultStatus('approved')
-    setDuplicateMode('upsert')
+    setDuplicateMode('update_unapproved')
     setFirstSeenVol(0)
   }
 
@@ -364,14 +364,15 @@ export function GlossaryImportModal({
             </select>
           </div>
 
-          {/* Option 2: Duplicate handling */}
+          {/* Option 2: Duplicate handling (3 clear modes — Batch W) */}
           <div>
             <label className="block text-xs font-semibold text-slate-600 dark:text-zinc-300 mb-1.5">
               2. Chế độ xử lý từ trùng
             </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs">
               <label
-                className={`flex items-start gap-2 p-3 rounded-xl border cursor-pointer transition-colors ${
+                data-dup-mode-option="skip"
+                className={`flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
                   duplicateMode === 'skip'
                     ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-500/10'
                     : 'border-slate-200 dark:border-zinc-700'
@@ -390,14 +391,15 @@ export function GlossaryImportModal({
                     Bỏ qua từ đã có
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                    Giữ nguyên dữ liệu hiện có
+                    Chỉ thêm từ mới chưa có trong kho
                   </div>
                 </div>
               </label>
 
               <label
-                className={`flex items-start gap-2 p-3 rounded-xl border cursor-pointer transition-colors ${
-                  duplicateMode === 'upsert'
+                data-dup-mode-option="update_unapproved"
+                className={`flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  duplicateMode === 'update_unapproved'
                     ? 'border-indigo-500 bg-indigo-50/50 dark:bg-indigo-500/10'
                     : 'border-slate-200 dark:border-zinc-700'
                 }`}
@@ -405,17 +407,46 @@ export function GlossaryImportModal({
                 <input
                   type="radio"
                   name="duplicateMode"
-                  value="upsert"
-                  checked={duplicateMode === 'upsert'}
-                  onChange={() => setDuplicateMode('upsert')}
+                  value="update_unapproved"
+                  checked={duplicateMode === 'update_unapproved'}
+                  onChange={() => setDuplicateMode('update_unapproved')}
                   className="mt-0.5 text-indigo-600"
                 />
                 <div>
                   <div className="font-semibold text-slate-800 dark:text-zinc-100">
-                    Ghi đè trạng thái và bản dịch
+                    Cập nhật từ chưa duyệt
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-zinc-400">
-                    Cập nhật lại trạng thái và nghĩa tiếng Việt
+                    Bảo vệ từ đã duyệt và giữ nguyên số lần đếm
+                  </div>
+                </div>
+              </label>
+
+              <label
+                data-dup-mode-option="overwrite_all"
+                className={`flex items-start gap-2 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                  duplicateMode === 'overwrite_all' || duplicateMode === 'upsert'
+                    ? 'border-amber-500 bg-amber-50/50 dark:bg-amber-500/10'
+                    : 'border-slate-200 dark:border-zinc-700'
+                }`}
+              >
+                <input
+                  type="radio"
+                  name="duplicateMode"
+                  value="overwrite_all"
+                  checked={
+                    duplicateMode === 'overwrite_all' ||
+                    duplicateMode === 'upsert'
+                  }
+                  onChange={() => setDuplicateMode('overwrite_all')}
+                  className="mt-0.5 text-amber-600"
+                />
+                <div>
+                  <div className="font-semibold text-slate-800 dark:text-zinc-100">
+                    Ghi đè cả từ đã duyệt
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-zinc-400">
+                    Cập nhật mọi từ trùng, giữ nguyên ô trống và số lần đếm
                   </div>
                 </div>
               </label>

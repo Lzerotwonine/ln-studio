@@ -427,6 +427,7 @@ class ChapterSummaryResponse(BaseModel):
     volume_id: int
     chapter_index: int
     title: str
+    translated_title: str = ""
     char_count: int
     raw_chars: int = 0
     translated_chars: int = 0
@@ -445,6 +446,7 @@ class ChapterCreateRequest(BaseModel):
 
 class ChapterUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
+    translated_title: str | None = Field(default=None, max_length=255)
     raw_text: str | None = None
 
 
@@ -475,6 +477,7 @@ class ChapterDetailResponse(BaseModel):
     volume_id: int
     chapter_index: int
     title: str
+    translated_title: str = ""
     raw_text: str
     source_html: str = ""
     translated_text: str
@@ -488,7 +491,7 @@ GlossarySortBy = Literal[
     "source_term", "vi_term", "freq", "first_seen_vol", "term_type", "status"
 ]
 SortDir = Literal["asc", "desc"]
-GlossaryDuplicateMode = Literal["skip", "upsert"]
+GlossaryDuplicateMode = Literal["skip", "update_unapproved", "overwrite_all", "upsert"]
 
 
 class GlossaryTermCreate(BaseModel):
@@ -891,6 +894,7 @@ class TranslateChapterRow(BaseModel):
     volume_id: int
     chapter_index: int
     title: str
+    translated_title: str = ""
     raw_chars: int
     translated_chars: int
     has_mask: bool
@@ -1088,6 +1092,7 @@ class ChapterProofreadResponse(BaseModel):
     series_id: int
     chapter_index: int
     title: str
+    translated_title: str = ""
     raw_text: str
     source_html: str = ""
     masked_raw_text: str | None = None
@@ -1102,6 +1107,7 @@ class ChapterProofreadResponse(BaseModel):
 
 class SaveTranslationRequest(BaseModel):
     translated_text: str
+    translated_title: str | None = None
     expected_updated_at: str | None = None
 
 
@@ -1110,6 +1116,7 @@ class SaveTranslationResponse(BaseModel):
     status: str
     char_ratio: float
     translated_chars: int
+    translated_title: str = ""
     updated_at: str
 
 
@@ -1266,14 +1273,19 @@ class DocxTranslationPairSuggestion(BaseModel):
     chapter_index: int
     section_index: int | None = None
     split_part: str = ""
+    translated_title: str = ""
     translated_text: str = ""
     translated_chars: int = 0
+    char_ratio: float = 0.0
     note: str = ""
 
 
 class DocxTranslationPreviewResponse(BaseModel):
     volume_id: int
     filename: str
+    source_lang: str = "ja"
+    file_format: str = "docx"
+    keep_preamble: bool = False
     sections: list[DocxTranslationSectionItem] = Field(default_factory=list)
     raw_chapters: list[DocxTranslationRawChapterItem] = Field(default_factory=list)
     suggested_pairs: list[DocxTranslationPairSuggestion] = Field(default_factory=list)
@@ -1284,10 +1296,12 @@ class DocxTranslationPreviewResponse(BaseModel):
 class DocxTranslationCommitItem(BaseModel):
     chapter_id: int
     translated_text: str
+    translated_title: str | None = None
 
 
 class DocxTranslationCommitRequest(BaseModel):
     items: list[DocxTranslationCommitItem] = Field(default_factory=list)
+    prepend_title_to_body: bool = False
 
 
 class DocxTranslationCommitResponse(BaseModel):
@@ -1367,6 +1381,56 @@ class VolumeMediaItem(BaseModel):
     filename: str
     url: str
     size_bytes: int
+
+
+ImageSide = Literal["raw", "translated"]
+ImageOrientation = Literal["portrait", "landscape", "square"]
+
+
+class VolumeImageItem(BaseModel):
+    id: int
+    volume_id: int
+    chapter_id: int | None = None
+    chapter_index: int | None = None
+    volume_number: int = 1
+    image_seq_in_chapter: int = 0
+    display_label: str = ""
+    side: ImageSide = "raw"
+    filename: str
+    original_name: str = ""
+    url: str
+    markdown_tag: str
+    display_order: int = 0
+    width: int = 0
+    height: int = 0
+    orientation: ImageOrientation = "portrait"
+    mime_type: str = "image/jpeg"
+    file_size: int = 0
+    caption: str = ""
+    used_in_chapters: list[int] = Field(default_factory=list)
+    created_at: str = ""
+
+
+class VolumeImageListResponse(BaseModel):
+    volume_id: int
+    volume_number: int = 1
+    total: int = 0
+    raw_count: int = 0
+    translated_count: int = 0
+    unused_count: int = 0
+    items: list[VolumeImageItem] = Field(default_factory=list)
+
+
+class VolumeImageUpdateRequest(BaseModel):
+    caption: str | None = Field(default=None, max_length=300)
+    side: ImageSide | None = None
+    chapter_id: int | None = None
+
+
+class VolumeImageDeleteResponse(BaseModel):
+    deleted_id: int
+    filename: str
+    volume_id: int
 
 
 # ---------- Batch H: Centralized Background Jobs & Hán-Việt Fix ----------

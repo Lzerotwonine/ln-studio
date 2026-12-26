@@ -70,6 +70,7 @@ def patch_chapter_translation(
         res = save_chapter_translation(
             chapter_id,
             payload.translated_text,
+            translated_title=payload.translated_title,
             expected_updated_at=payload.expected_updated_at,
         )
     except LookupError as exc:

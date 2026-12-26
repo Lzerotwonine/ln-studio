@@ -1312,7 +1312,7 @@ export function SettingsPage({
                       required
                       value={newKeyName}
                       onChange={(e) => setNewKeyName(e.target.value)}
-                      placeholder="Nhập tên gợi nhớ cho khóa API..."
+                      placeholder="Tên gợi nhớ khóa API..."
                       className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                     />
                   </div>
@@ -1486,7 +1486,7 @@ export function SettingsPage({
               displayNames={modelDisplayNames}
               mode="single"
               ariaLabel="Chọn hoặc nhập mã model cần thêm"
-              placeholder="Chọn hoặc nhập mã model cần thêm..."
+              placeholder="Chọn hoặc nhập mã model..."
               className="flex-1 min-w-[240px]"
               inputClassName="px-3.5 py-2 text-sm rounded-xl"
             />

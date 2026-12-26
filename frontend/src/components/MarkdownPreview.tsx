@@ -11,13 +11,14 @@ interface MarkdownPreviewProps {
   searchWholeWord?: boolean
   searchRegex?: boolean
   activeSearchIndex?: number
-  showRawAsterisks?: boolean
 }
 
 const IMAGE_LINE_RE =
   /^!\[([^\]]*)\]\((images\/[^/\s)]+|\/api\/media\/vol_\d+\/[^/\s)]+|https?:\/\/[^\s)]+)\)$/
 const INLINE_RE =
   /((?<![A-Za-z0-9*])\*\*\*(?=\S)(?:[^*\n]*?\S)?\*\*\*(?![A-Za-z0-9*])|(?<![A-Za-z0-9*])\*\*(?=\S)(?:[^*\n]*?\S)?\*\*(?![A-Za-z0-9*])|(?<![A-Za-z0-9*])\*(?=\S)(?:[^*\n]*?\S)?\*(?![A-Za-z0-9*])|`[^`\n]+?`)/g
+const LITERAL_ASTERISK_LINE_RE = /^(?:\*\s+|\*TL\s*:|\*Ghi\s*chú\s*:)/i
+const ASTERISK_SCENE_BREAK_RE = /^\*\s*\*\s*\*+$/
 
 export function resolveDisplayMediaUrl(
   rawSrc: string,
@@ -105,9 +106,8 @@ function renderInlineMarkdown(
   counter: { current: number },
   activeIndex: number,
   lineIdx: number,
-  showRawAsterisks = false,
 ): React.ReactNode[] {
-  if (showRawAsterisks) {
+  if (LITERAL_ASTERISK_LINE_RE.test(text.trim())) {
     return [
       <span key={`${lineIdx}-raw`}>
         {highlightPlainText(text, searchRe, counter, activeIndex, `${lineIdx}-r`)}
@@ -167,7 +167,6 @@ export function MarkdownPreview({
   searchWholeWord = false,
   searchRegex = false,
   activeSearchIndex = -1,
-  showRawAsterisks = false,
 }: MarkdownPreviewProps) {
   const [zoomImg, setZoomImg] = useState<{ src: string; alt: string } | null>(
     null,
@@ -231,7 +230,19 @@ export function MarkdownPreview({
             )
           }
 
-          if (!showRawAsterisks && (line === '---' || line === '***' || line === '___')) {
+          if (ASTERISK_SCENE_BREAK_RE.test(line)) {
+            return (
+              <p
+                key={idx}
+                data-para-idx={curParaIdx}
+                className="text-center tracking-[0.35em] text-slate-400 dark:text-zinc-500 my-4 select-none"
+              >
+                {line}
+              </p>
+            )
+          }
+
+          if (line === '---' || line === '___') {
             return (
               <hr
                 key={idx}
@@ -248,7 +259,7 @@ export function MarkdownPreview({
                 data-para-idx={curParaIdx}
                 className="text-lg font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
-                {renderInlineMarkdown(line.slice(4), searchRe, matchCounter, activeSearchIndex, idx, showRawAsterisks)}
+                {renderInlineMarkdown(line.slice(4), searchRe, matchCounter, activeSearchIndex, idx)}
               </h3>
             )
           }
@@ -260,7 +271,7 @@ export function MarkdownPreview({
                 data-para-idx={curParaIdx}
                 className="text-xl font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
-                {renderInlineMarkdown(line.slice(3), searchRe, matchCounter, activeSearchIndex, idx, showRawAsterisks)}
+                {renderInlineMarkdown(line.slice(3), searchRe, matchCounter, activeSearchIndex, idx)}
               </h2>
             )
           }
@@ -272,7 +283,7 @@ export function MarkdownPreview({
                 data-para-idx={curParaIdx}
                 className="text-2xl font-bold text-center text-slate-900 dark:text-zinc-100 py-2"
               >
-                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx, showRawAsterisks)}
+                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
               </h1>
             )
           }
@@ -284,14 +295,14 @@ export function MarkdownPreview({
                 data-para-idx={curParaIdx}
                 className="pl-4 border-l-3 border-indigo-400/70 italic text-slate-600 dark:text-zinc-300"
               >
-                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx, showRawAsterisks)}
+                {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
               </blockquote>
             )
           }
 
           return (
             <p key={idx} data-para-idx={curParaIdx} className="indent-6 text-justify">
-              {renderInlineMarkdown(line, searchRe, matchCounter, activeSearchIndex, idx, showRawAsterisks)}
+              {renderInlineMarkdown(line, searchRe, matchCounter, activeSearchIndex, idx)}
             </p>
           )
         })}

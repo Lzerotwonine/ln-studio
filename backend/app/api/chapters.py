@@ -116,7 +116,10 @@ def get_chapter_detail(chapter_id: int) -> ChapterDetailResponse:
     with db_session() as conn:
         row = conn.execute(
             """
-            SELECT id, volume_id, chapter_index, title, raw_text, COALESCE(source_html, '') AS source_html, translated_text, status, updated_at
+            SELECT id, volume_id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
+                   raw_text, COALESCE(source_html, '') AS source_html,
+                   translated_text, status, updated_at
             FROM chapters
             WHERE id = ?
             """,
@@ -135,6 +138,7 @@ def patch_chapter(
         item = update_chapter_metadata(
             chapter_id,
             title=payload.title,
+            translated_title=payload.translated_title,
             raw_text=payload.raw_text,
         )
     except LookupError as exc:
@@ -187,16 +191,23 @@ def split_chapter(
 async def preview_volume_docx_translations(
     volume_id: int,
     file: UploadFile = File(...),
+    keep_preamble: bool = Form(default=False),
 ) -> DocxTranslationPreviewResponse:
-    if not file.filename or not file.filename.lower().endswith(".docx"):
+    if not file.filename or not file.filename.lower().endswith((".docx", ".epub", ".txt")):
         raise HTTPException(
-            status_code=400, detail="Chỉ hỗ trợ tệp bản dịch định dạng .docx."
+            status_code=400,
+            detail="Chỉ hỗ trợ tệp bản dịch định dạng .docx, .epub hoặc .txt.",
         )
     file_bytes = await file.read()
     if not file_bytes:
-        raise HTTPException(status_code=400, detail="Tệp .docx tải lên bị rỗng.")
+        raise HTTPException(status_code=400, detail="Tệp bản dịch tải lên bị rỗng.")
     try:
-        res = preview_docx_translation_import(volume_id, file.filename, file_bytes)
+        res = preview_docx_translation_import(
+            volume_id,
+            file.filename,
+            file_bytes,
+            keep_preamble=keep_preamble,
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
     except ValueError as exc:
@@ -214,7 +225,9 @@ def commit_volume_docx_translations(
 ) -> DocxTranslationCommitResponse:
     try:
         res = commit_docx_translations(
-            volume_id, [item.model_dump() for item in payload.items]
+            volume_id,
+            [item.model_dump() for item in payload.items],
+            prepend_title_to_body=payload.prepend_title_to_body,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))

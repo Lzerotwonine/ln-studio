@@ -415,6 +415,7 @@ export interface ChapterSummary {
   volume_id: number
   chapter_index: number
   title: string
+  translated_title?: string
   char_count: number
   raw_chars: number
   translated_chars: number
@@ -430,6 +431,7 @@ export interface ChapterDetail {
   volume_id: number
   chapter_index: number
   title: string
+  translated_title?: string
   raw_text: string
   translated_text: string
   status: string
@@ -491,7 +493,11 @@ export type GlossarySortBy =
   | 'term_type'
   | 'status'
 export type SortDir = 'asc' | 'desc'
-export type GlossaryDuplicateMode = 'skip' | 'upsert'
+export type GlossaryDuplicateMode =
+  | 'skip'
+  | 'update_unapproved'
+  | 'overwrite_all'
+  | 'upsert'
 
 export function formatFirstSeenVol(volNum: number): string {
   return volNum <= 0 ? 'Gốc' : `Tập ${volNum}`
@@ -778,6 +784,7 @@ export interface TranslateChapterRow {
   volume_id: number
   chapter_index: number
   title: string
+  translated_title?: string
   raw_chars: number
   translated_chars: number
   has_mask: boolean
@@ -949,6 +956,7 @@ export interface ChapterProofreadData {
   series_id: number
   chapter_index: number
   title: string
+  translated_title?: string
   raw_text: string
   source_html?: string
   masked_raw_text: string | null
@@ -1477,14 +1485,19 @@ export interface DocxTranslationPairSuggestion {
   chapter_index: number
   section_index: number | null
   split_part: string
+  translated_title?: string
   translated_text: string
   translated_chars: number
+  char_ratio?: number
   note: string
 }
 
 export interface DocxTranslationPreviewResponse {
   volume_id: number
   filename: string
+  source_lang?: SourceLang | string
+  file_format?: string
+  keep_preamble?: boolean
   sections: DocxTranslationSectionItem[]
   raw_chapters: DocxTranslationRawChapterItem[]
   suggested_pairs: DocxTranslationPairSuggestion[]
@@ -1496,6 +1509,51 @@ export interface DocxTranslationCommitResponse {
   volume_id: number
   updated_chapters: number
   skipped_empty: number
+}
+
+// ---------- Batch W: Volume Image Shelf ----------
+
+export type ImageSide = 'raw' | 'translated'
+export type ImageOrientation = 'portrait' | 'landscape' | 'square'
+
+export interface VolumeImageItem {
+  id: number
+  volume_id: number
+  chapter_id: number | null
+  chapter_index: number | null
+  volume_number: number
+  image_seq_in_chapter: number
+  display_label: string
+  side: ImageSide
+  filename: string
+  original_name: string
+  url: string
+  markdown_tag: string
+  display_order: number
+  width: number
+  height: number
+  orientation: ImageOrientation
+  mime_type: string
+  file_size: number
+  caption: string
+  used_in_chapters: number[]
+  created_at: string
+}
+
+export interface VolumeImageListResponse {
+  volume_id: number
+  volume_number: number
+  total: number
+  raw_count: number
+  translated_count: number
+  unused_count: number
+  items: VolumeImageItem[]
+}
+
+export interface VolumeImageDeleteResponse {
+  deleted_id: number
+  filename: string
+  volume_id: number
 }
 
 export interface LanSettingsResponse {

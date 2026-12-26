@@ -1037,13 +1037,17 @@ def init_db(db_path: Path | str | None = None) -> Path:
             if col not in preset_cols:
                 conn.execute(f"ALTER TABLE prompt_presets ADD COLUMN {col} TEXT DEFAULT ''")
 
-        # Idempotent schema migration: chapters.source_html
+        # Idempotent schema migration: chapters.source_html & chapters.translated_title (Batch W)
         ch_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(chapters)").fetchall()
         }
         if "source_html" not in ch_cols:
             conn.execute(
                 "ALTER TABLE chapters ADD COLUMN source_html TEXT DEFAULT ''"
+            )
+        if "translated_title" not in ch_cols:
+            conn.execute(
+                "ALTER TABLE chapters ADD COLUMN translated_title TEXT NOT NULL DEFAULT ''"
             )
 
         # Idempotent schema migration: sensitive_masks.source_lang
@@ -1299,7 +1303,30 @@ def init_db(db_path: Path | str | None = None) -> Path:
         # Seed 6 curated default prompt presets
         seed_default_presets(conn)
 
-        # Idempotent composite indexes for heavy filter/sort queries (Batch P)
+        # Idempotent schema migration (Batch W): volume_images table
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS volume_images (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+                chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+                side TEXT NOT NULL DEFAULT 'raw' CHECK (side IN ('raw', 'translated')),
+                filename TEXT NOT NULL,
+                original_name TEXT NOT NULL DEFAULT '',
+                display_order INTEGER NOT NULL DEFAULT 0,
+                width INTEGER NOT NULL DEFAULT 0,
+                height INTEGER NOT NULL DEFAULT 0,
+                orientation TEXT NOT NULL DEFAULT 'portrait' CHECK (orientation IN ('portrait', 'landscape', 'square')),
+                mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+                file_size INTEGER NOT NULL DEFAULT 0,
+                caption TEXT NOT NULL DEFAULT '',
+                created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(volume_id, filename)
+            )
+            """
+        )
+
+        # Idempotent composite indexes for heavy filter/sort queries (Batch P, V & W)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status ON glossary_terms(series_id, status)"
         )
@@ -1317,6 +1344,9 @@ def init_db(db_path: Path | str | None = None) -> Path:
         )
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_nlp_dict_versions_scope ON nlp_dict_versions(scope_key, lang, id DESC)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_volume_images_vol_order ON volume_images(volume_id, display_order ASC, id ASC)"
         )
 
     return resolved_path

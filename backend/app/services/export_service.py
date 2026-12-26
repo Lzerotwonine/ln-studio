@@ -15,8 +15,9 @@ from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
-from docx.shared import Cm, Pt
+from docx.shared import Cm, Emu, Pt
 from ebooklib import epub
+from PIL import Image, ImageOps
 
 from app.core.ai_router import ai_router
 from app.core.database import db_session
@@ -40,7 +41,8 @@ _MD_INLINE_RE = re.compile(
     r"|(?<![A-Za-z0-9*])\*\*(?=\S)(?:[^*\n]*?\S)?\*\*(?![A-Za-z0-9*])"
     r"|(?<![A-Za-z0-9*])\*(?=\S)(?:[^*\n]*?\S)?\*(?![A-Za-z0-9*]))"
 )
-_DOCX_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"}
+_DOCX_NATIVE_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".tif", ".tiff"}
+_ALL_EXPORT_IMAGE_EXTS = {*_DOCX_NATIVE_IMAGE_EXTS, ".webp", ".avif"}
 _MEDIA_TYPE_BY_EXT = {
     ".jpg": "image/jpeg",
     ".jpeg": "image/jpeg",
@@ -48,7 +50,9 @@ _MEDIA_TYPE_BY_EXT = {
     ".gif": "image/gif",
     ".webp": "image/webp",
     ".bmp": "image/bmp",
+    ".avif": "image/avif",
 }
+_LITERAL_ASTERISK_LINE_RE = re.compile(r"^(?:\*\s+|\*TL\s*:|\*Ghi\s*chú\s*:|\*{3,}\s*$)", re.IGNORECASE)
 
 _EPUB_CSS = """
 body {
@@ -99,7 +103,11 @@ def _resolve_media_path(vol_id: int, filename: str) -> Path | None:
 
 
 def _add_markdown_runs_to_paragraph(paragraph: Any, text: str, font_name: str) -> None:
-    """Render inline ***bold italic***, **bold**, *italic* cleanly as native Word runs."""
+    """Render inline ***bold italic***, **bold**, *italic* cleanly as native Word runs while preserving literal '*' notes."""
+    if _LITERAL_ASTERISK_LINE_RE.match((text or "").strip()):
+        run = paragraph.add_run(text)
+        _set_run_font_all_scripts(run, font_name)
+        return
     parts = _MD_INLINE_RE.split(text)
     for part in parts:
         if not part:
@@ -124,7 +132,9 @@ def _add_markdown_runs_to_paragraph(paragraph: Any, text: str, font_name: str) -
 
 
 def _markdown_inline_to_html(text: str) -> str:
-    """Escape HTML and render ***bold italic***, **bold**, *italic* to safe XHTML tags."""
+    """Escape HTML and render ***bold italic***, **bold**, *italic* to safe XHTML tags while preserving literal '*' notes."""
+    if _LITERAL_ASTERISK_LINE_RE.match((text or "").strip()):
+        return html.escape(text)
     out: list[str] = []
     for part in _MD_INLINE_RE.split(text):
         if not part:
@@ -138,6 +148,59 @@ def _markdown_inline_to_html(text: str) -> str:
         else:
             out.append(html.escape(part))
     return "".join(out)
+
+
+def _prepare_docx_image_payload(
+    img_path: Path,
+    printable_w_emu: int,
+    printable_h_emu: int,
+) -> tuple[str | io.BytesIO, int | None, int | None]:
+    """Prepare image stream (converting WEBP/AVIF to PNG if needed) and uniform aspect-preserving dimensions.
+
+    - Portrait (height > width): uniform height = 87% of printable page height (clamped to printable width if needed).
+    - Landscape / Square (width >= height): full printable page width (clamped to 90% of printable height if needed).
+    """
+    px_w = 0
+    px_h = 0
+    payload: str | io.BytesIO = str(img_path)
+    needs_png_convert = img_path.suffix.lower() not in _DOCX_NATIVE_IMAGE_EXTS
+
+    try:
+        with Image.open(img_path) as raw_img:
+            img = ImageOps.exif_transpose(raw_img)
+            px_w, px_h = img.size
+            if needs_png_convert or img is not raw_img:
+                buf = io.BytesIO()
+                save_img = img if img.mode in ("RGB", "RGBA", "L") else img.convert("RGBA")
+                save_img.save(buf, format="PNG")
+                buf.seek(0)
+                payload = buf
+            if img is not raw_img:
+                img.close()
+    except Exception:
+        if needs_png_convert:
+            raise
+        return str(img_path), printable_w_emu, None
+
+    if px_w <= 0 or px_h <= 0:
+        return payload, printable_w_emu, None
+
+    aspect = px_w / float(px_h)
+    if px_h > px_w:
+        # Portrait: uniform ~87% printable height across the entire document
+        target_h = int(round(printable_h_emu * 0.87))
+        projected_w = int(round(target_h * aspect))
+        if projected_w > printable_w_emu:
+            return payload, int(printable_w_emu), None
+        return payload, None, target_h
+
+    # Landscape / Square: exact printable page width
+    target_w = int(printable_w_emu)
+    max_h = int(round(printable_h_emu * 0.90))
+    projected_h = int(round(target_w / max(aspect, 1e-6)))
+    if projected_h > max_h:
+        return payload, None, max_h
+    return payload, target_w, None
 
 _SELECTION_RETRANSLATE_SYSTEM = """Bạn là biên tập viên và dịch giả Light Novel tiếng Việt chuyên nghiệp.
 Nhiệm vụ: Dịch lại hoặc biên tập trau chuốt CHÍNH XÁC đoạn văn bản được người dùng bôi đen, dựa trên văn bản gốc của chương, bảng thuật ngữ và xưng hô đã chốt.
@@ -187,7 +250,9 @@ def _load_volume_and_chapters(
 
         ch_rows = conn.execute(
             """
-            SELECT id, chapter_index, title, raw_text, translated_text, status
+            SELECT id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
+                   raw_text, translated_text, status
             FROM chapters
             WHERE volume_id = ?
             ORDER BY chapter_index ASC
@@ -268,11 +333,21 @@ def export_volume_docx(
     vol_run.font.size = Pt(16)
     _set_run_font_all_scripts(vol_run, chosen_font)
 
+    # Compute exact printable content area from page dimensions & margins
+    first_section = doc.sections[0]
+    printable_w_emu = int(
+        first_section.page_width - first_section.left_margin - first_section.right_margin
+    )
+    printable_h_emu = int(
+        first_section.page_height - first_section.top_margin - first_section.bottom_margin
+    )
+
     # Chapters: each starts on a new page with Heading 1
     for ch in chapters:
         doc.add_page_break()
-        ch_title = (ch["title"] or "").strip() or f"Chương {ch['chapter_index']}"
-        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời kết", "ngoại truyện")):
+        tr_title = str(ch.get("translated_title") or "").strip()
+        ch_title = tr_title or (ch["title"] or "").strip() or f"Chương {ch['chapter_index']}"
+        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời mở đầu", "lời kết", "ngoại truyện", "phụ lục", "bìa")):
             heading_text = f"Chương {ch['chapter_index']}: {ch_title}"
         else:
             heading_text = ch_title
@@ -285,20 +360,34 @@ def export_volume_docx(
             continue
 
         paragraphs = [p.strip() for p in re.split(r"\r?\n+", body_text) if p.strip()]
+        # Avoid duplicating the Heading 1 line when the body starts with the exact same title
+        if paragraphs and paragraphs[0].strip("# ").strip().lower() in {
+            heading_text.lower(),
+            ch_title.lower(),
+        }:
+            paragraphs = paragraphs[1:]
         for para_text in paragraphs:
             img_match = _MD_IMAGE_LINE_RE.match(para_text)
             if img_match:
                 ref_vol = int(img_match.group("vol")) if img_match.group("vol") else volume_id
                 ref_fname = img_match.group("rel_fname") or img_match.group("abs_fname") or ""
                 img_path = _resolve_media_path(ref_vol, ref_fname)
-                if img_path is not None and img_path.suffix.lower() in _DOCX_IMAGE_EXTS:
+                if img_path is not None and img_path.suffix.lower() in _ALL_EXPORT_IMAGE_EXTS:
                     img_p = doc.add_paragraph()
                     img_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
                     img_p.paragraph_format.first_line_indent = Cm(0)
                     img_p.paragraph_format.space_before = Pt(6)
                     img_p.paragraph_format.space_after = Pt(6)
                     try:
-                        img_p.add_run().add_picture(str(img_path), width=Cm(14))
+                        img_payload, pic_w, pic_h = _prepare_docx_image_payload(
+                            img_path, printable_w_emu, printable_h_emu
+                        )
+                        if pic_h is not None:
+                            img_p.add_run().add_picture(img_payload, height=Emu(pic_h))
+                        elif pic_w is not None:
+                            img_p.add_run().add_picture(img_payload, width=Emu(pic_w))
+                        else:
+                            img_p.add_run().add_picture(img_payload, width=Emu(printable_w_emu))
                         continue
                     except Exception:
                         pass
@@ -344,8 +433,9 @@ def export_volume_epub(
 
     for ch in chapters:
         idx = int(ch["chapter_index"])
-        ch_title = (ch["title"] or "").strip() or f"Chương {idx}"
-        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời kết", "ngoại truyện")):
+        tr_title = str(ch.get("translated_title") or "").strip()
+        ch_title = tr_title or (ch["title"] or "").strip() or f"Chương {idx}"
+        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời mở đầu", "lời kết", "ngoại truyện", "phụ lục", "bìa")):
             heading_text = f"Chương {idx}: {ch_title}"
         else:
             heading_text = ch_title
@@ -353,8 +443,13 @@ def export_volume_epub(
         body_text = (ch["translated_text"] or "").strip()
         if body_text:
             html_blocks: list[str] = []
-            for raw_line in re.split(r"\r?\n+", body_text):
-                line = raw_line.strip()
+            body_lines = [ln.strip() for ln in re.split(r"\r?\n+", body_text) if ln.strip()]
+            if body_lines and body_lines[0].strip("# ").strip().lower() in {
+                heading_text.lower(),
+                ch_title.lower(),
+            }:
+                body_lines = body_lines[1:]
+            for line in body_lines:
                 if not line:
                     continue
                 img_match = _MD_IMAGE_LINE_RE.match(line)
@@ -968,6 +1063,7 @@ def get_chapter_proofread_data(
         "series_id": series_id,
         "chapter_index": int(row["chapter_index"]),
         "title": str(row["title"] or ""),
+        "translated_title": str(row["translated_title"] or "") if "translated_title" in row.keys() else "",
         "raw_text": raw_text,
         "source_html": str(row["source_html"] or "") if "source_html" in row.keys() else "",
         "masked_raw_text": row["masked_raw_text"],
@@ -996,13 +1092,14 @@ def save_chapter_translation(
     chapter_id: int,
     translated_text: str,
     *,
+    translated_title: str | None = None,
     expected_updated_at: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Persist edited translated_text (auto-save) with optional optimistic concurrency check and SSE broadcast."""
+    """Persist edited translated_text (and optional translated_title) with optimistic concurrency check and SSE broadcast."""
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT id, volume_id, raw_text, masked_raw_text, translated_text, status, updated_at FROM chapters WHERE id = ?",
+            "SELECT id, volume_id, raw_text, masked_raw_text, translated_text, COALESCE(translated_title, '') AS translated_title, status, updated_at FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
         if row is None:
@@ -1022,20 +1119,26 @@ def save_chapter_translation(
         new_status = str(row["status"])
         if translated_text.strip() and new_status in ("pending", "summarized", "failed", "blocked"):
             new_status = "completed"
+        next_tr_title = (
+            translated_title.strip()[:255]
+            if translated_title is not None
+            else str(row["translated_title"] or "")
+        )
 
         conn.execute(
             """
             UPDATE chapters
             SET translated_text = ?,
+                translated_title = ?,
                 char_ratio = ?,
                 status = ?,
                 updated_at = STRFTIME('%Y-%m-%d %H:%M:%f', 'now')
             WHERE id = ?
             """,
-            (translated_text, ratio, new_status, chapter_id),
+            (translated_text, next_tr_title, ratio, new_status, chapter_id),
         )
         updated = conn.execute(
-            "SELECT id, status, char_ratio, updated_at FROM chapters WHERE id = ?",
+            "SELECT id, status, char_ratio, COALESCE(translated_title, '') AS translated_title, updated_at FROM chapters WHERE id = ?",
             (chapter_id,),
         ).fetchone()
 
@@ -1053,6 +1156,7 @@ def save_chapter_translation(
         "status": str(updated["status"]),
         "char_ratio": float(updated["char_ratio"] or 0.0),
         "translated_chars": len(translated_text),
+        "translated_title": str(updated["translated_title"] or ""),
         "updated_at": str(updated["updated_at"]),
     }
 

@@ -73,6 +73,12 @@ export interface TranslationCodeEditorHandle {
     to: number,
     opts?: { focus?: boolean; scrollIntoView?: boolean },
   ) => void
+  flashRange: (from: number, to: number, durationMs?: number) => void
+  insertAtCursor: (text: string, opts?: { asBlockLine?: boolean }) => void
+  isDocSynced: (
+    expectedDocKey: string | number | null,
+    expectedLen: number,
+  ) => boolean
   wrapSelection: (marker: '**' | '*') => void
   replaceRange: (
     from: number,
@@ -136,9 +142,77 @@ interface TranslationCodeEditorProps {
 }
 
 const setSearchHighlightsEffect = StateEffect.define<SearchHighlightSpec>()
+const setJumpFlashEffect = StateEffect.define<{ from: number; to: number } | null>()
 const setDiffLinesEffect =
   StateEffect.define<Record<number, DiffHighlightInfo>>()
 const setAlignmentWidgetsEffect = StateEffect.define<AlignmentWidgetSpec[]>()
+
+const MD_IMAGE_DECO_RE =
+  /(!\[[^\]\n]*\])(\((?:images\/[^/\s)]+|\/api\/media\/vol_\d+\/[^/\s)]+|https?:\/\/[^\s)]+)\))/g
+const imageAltMark = Decoration.mark({ class: 'cm-ln-img-alt' })
+const imageSrcMark = Decoration.mark({ class: 'cm-ln-img-src' })
+const jumpFlashMark = Decoration.mark({ class: 'cm-ln-jump-flash' })
+
+function buildImageMarkdownDecos(doc: EditorState['doc']): DecorationSet {
+  const builder = new RangeSetBuilder<Decoration>()
+  for (let ln = 1; ln <= doc.lines; ln++) {
+    const line = doc.line(ln)
+    if (!line.text.includes('![')) continue
+    MD_IMAGE_DECO_RE.lastIndex = 0
+    let m: RegExpExecArray | null
+    while ((m = MD_IMAGE_DECO_RE.exec(line.text)) !== null) {
+      const altStart = line.from + m.index
+      const altEnd = altStart + m[1].length
+      const srcEnd = altEnd + m[2].length
+      if (altEnd > altStart) {
+        builder.add(altStart, altEnd, imageAltMark)
+      }
+      if (srcEnd > altEnd) {
+        builder.add(altEnd, srcEnd, imageSrcMark)
+      }
+    }
+  }
+  return builder.finish()
+}
+
+const imageMarkdownField = StateField.define<DecorationSet>({
+  create(state) {
+    return buildImageMarkdownDecos(state.doc)
+  },
+  update(prev, tr) {
+    return tr.docChanged ? buildImageMarkdownDecos(tr.state.doc) : prev
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
+
+const jumpFlashField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none
+  },
+  update(prev, tr) {
+    let next = prev.map(tr.changes)
+    for (const ef of tr.effects) {
+      if (ef.is(setJumpFlashEffect)) {
+        if (!ef.value) {
+          next = Decoration.none
+        } else {
+          const docLen = tr.state.doc.length
+          const from = Math.max(0, Math.min(docLen, ef.value.from))
+          const to = Math.max(from, Math.min(docLen, ef.value.to))
+          if (to > from) {
+            const builder = new RangeSetBuilder<Decoration>()
+            builder.add(from, to, jumpFlashMark)
+            next = builder.finish()
+          } else {
+            next = Decoration.none
+          }
+        }
+      }
+    }
+    return next
+  },
+  provide: (f) => EditorView.decorations.from(f),
+})
 
 // Computes 1-based paragraph numbers for non-empty lines (blank lines are unnumbered)
 function buildParagraphNumberMap(
@@ -516,6 +590,81 @@ function applyChangeCaseInView(
   return changedAny
 }
 
+function hasExactOuterMarker(
+  doc: EditorState['doc'],
+  from: number,
+  to: number,
+  marker: '**' | '*',
+): boolean {
+  const mLen = marker.length
+  if (from < mLen || to + mLen > doc.length) return false
+  if (
+    doc.sliceString(from - mLen, from) !== marker ||
+    doc.sliceString(to, to + mLen) !== marker
+  ) {
+    return false
+  }
+  // When toggling single '*' italic, avoid mistaking '**bold**' delimiters for '*italic*'
+  if (marker === '*') {
+    const beforeChar = from >= 2 ? doc.sliceString(from - 2, from - 1) : ''
+    const afterChar = to + 2 <= doc.length ? doc.sliceString(to + 1, to + 2) : ''
+    if (beforeChar === '*' && afterChar === '*') {
+      const before3 = from >= 3 ? doc.sliceString(from - 3, from - 2) : ''
+      const after3 = to + 3 <= doc.length ? doc.sliceString(to + 2, to + 3) : ''
+      // '***bold+italic***' DOES contain an italic layer; pure '**bold**' does not
+      return before3 === '*' && after3 === '*'
+    }
+  }
+  return true
+}
+
+function findWordRangeAtCursor(
+  doc: EditorState['doc'],
+  pos: number,
+): { from: number; to: number } | null {
+  const line = doc.lineAt(pos)
+  if (!line.text) return null
+  const rel = pos - line.from
+  const chars = Array.from(line.text)
+  if (chars.length === 0) return null
+  const offsets: number[] = [0]
+  for (const ch of chars) {
+    offsets.push(offsets[offsets.length - 1] + ch.length)
+  }
+  let charIdx = chars.length - 1
+  for (let i = 0; i < chars.length; i++) {
+    if (offsets[i] <= rel && rel < offsets[i + 1]) {
+      charIdx = i
+      break
+    }
+    if (rel === offsets[i + 1] && i + 1 === chars.length) {
+      charIdx = i
+      break
+    }
+  }
+  if (!WORD_CHAR_RE.test(chars[charIdx])) {
+    if (charIdx > 0 && WORD_CHAR_RE.test(chars[charIdx - 1])) {
+      charIdx -= 1
+    } else {
+      return null
+    }
+  }
+  let startIdx = charIdx
+  let endIdx = charIdx
+  while (startIdx > 0 && WORD_CHAR_RE.test(chars[startIdx - 1])) {
+    startIdx -= 1
+  }
+  while (
+    endIdx + 1 < chars.length &&
+    WORD_CHAR_RE.test(chars[endIdx + 1])
+  ) {
+    endIdx += 1
+  }
+  const from = line.from + offsets[startIdx]
+  const to = line.from + offsets[endIdx + 1]
+  return to > from ? { from, to } : null
+}
+
 function toggleMarkdownWrapInView(view: EditorView, marker: '**' | '*'): boolean {
   const mLen = marker.length
   const doc = view.state.doc
@@ -524,40 +673,101 @@ function toggleMarkdownWrapInView(view: EditorView, marker: '**' | '*'): boolean
   const end = primary.to
   const selected = doc.sliceString(start, end)
 
-  if (
-    selected.length >= mLen * 2 &&
-    selected.startsWith(marker) &&
-    selected.endsWith(marker)
-  ) {
-    const inner = selected.slice(mLen, -mLen)
-    view.dispatch({
-      changes: { from: start, to: end, insert: inner },
-      selection: { anchor: start, head: start + inner.length },
-    })
-  } else if (
-    start >= mLen &&
-    end + mLen <= doc.length &&
-    doc.sliceString(start - mLen, start) === marker &&
-    doc.sliceString(end, end + mLen) === marker
-  ) {
-    view.dispatch({
-      changes: [
-        { from: start - mLen, to: start, insert: '' },
-        { from: end, to: end + mLen, insert: '' },
-      ],
-      selection: { anchor: start - mLen, head: end - mLen },
-    })
-  } else if (selected.length > 0) {
-    view.dispatch({
-      changes: { from: start, to: end, insert: `${marker}${selected}${marker}` },
-      selection: { anchor: start + mLen, head: end + mLen },
-    })
-  } else {
-    view.dispatch({
-      changes: { from: start, to: end, insert: `${marker}${marker}` },
-      selection: { anchor: start + mLen },
-    })
+  if (selected.length > 0) {
+    // Push leading/trailing whitespace outside Markdown delimiters (" từ " -> " **từ** ")
+    const leadMatch = selected.match(/^\s*/)
+    const trailMatch = selected.match(/\s*$/)
+    const lead = leadMatch ? leadMatch[0] : ''
+    const trail = trailMatch ? trailMatch[0] : ''
+    const core = selected.slice(lead.length, selected.length - trail.length)
+    if (!core) {
+      view.focus()
+      return true
+    }
+    const coreFrom = start + lead.length
+    const coreTo = end - trail.length
+
+    const coreWrapped =
+      core.length > mLen * 2 &&
+      core.startsWith(marker) &&
+      core.endsWith(marker) &&
+      !(
+        marker === '*' &&
+        core.startsWith('**') &&
+        core.endsWith('**') &&
+        !(core.startsWith('***') && core.endsWith('***'))
+      )
+
+    if (coreWrapped) {
+      const inner = core.slice(mLen, -mLen)
+      view.dispatch({
+        changes: { from: coreFrom, to: coreTo, insert: inner },
+        selection: { anchor: coreFrom, head: coreFrom + inner.length },
+      })
+    } else if (hasExactOuterMarker(doc, coreFrom, coreTo, marker)) {
+      view.dispatch({
+        changes: [
+          { from: coreFrom - mLen, to: coreFrom, insert: '' },
+          { from: coreTo, to: coreTo + mLen, insert: '' },
+        ],
+        selection: { anchor: coreFrom - mLen, head: coreTo - mLen },
+      })
+    } else {
+      view.dispatch({
+        changes: {
+          from: coreFrom,
+          to: coreTo,
+          insert: `${marker}${core}${marker}`,
+        },
+        selection: { anchor: coreFrom + mLen, head: coreTo + mLen },
+      })
+    }
+    view.focus()
+    return true
   }
+
+  // Empty selection (cursor only or empty document):
+  // 1) If cursor sits right inside empty marker pair (e.g. **|**), remove it
+  if (hasExactOuterMarker(doc, start, end, marker)) {
+    view.dispatch({
+      changes: { from: start - mLen, to: end + mLen, insert: '' },
+      selection: { anchor: start - mLen },
+    })
+    view.focus()
+    return true
+  }
+
+  // 2) If cursor sits on/beside a word, toggle wrap on that word cleanly
+  const word = findWordRangeAtCursor(doc, start)
+  if (word) {
+    if (hasExactOuterMarker(doc, word.from, word.to, marker)) {
+      view.dispatch({
+        changes: [
+          { from: word.from - mLen, to: word.from, insert: '' },
+          { from: word.to, to: word.to + mLen, insert: '' },
+        ],
+        selection: { anchor: Math.max(word.from - mLen, start - mLen) },
+      })
+    } else {
+      const wordText = doc.sliceString(word.from, word.to)
+      view.dispatch({
+        changes: {
+          from: word.from,
+          to: word.to,
+          insert: `${marker}${wordText}${marker}`,
+        },
+        selection: { anchor: start + mLen },
+      })
+    }
+    view.focus()
+    return true
+  }
+
+  // 3) Empty editor or whitespace cursor: insert **** or ** and place cursor in the middle
+  view.dispatch({
+    changes: { from: start, to: end, insert: `${marker}${marker}` },
+    selection: { anchor: start + mLen },
+  })
   view.focus()
   return true
 }
@@ -628,6 +838,25 @@ const baseEditorTheme = EditorView.theme({
     color: '#0f172a',
     borderRadius: '2px',
     outline: '1.5px solid #ea580c',
+  },
+  '.cm-ln-jump-flash': {
+    backgroundColor: 'rgba(251, 146, 60, 0.72)',
+    color: '#0f172a',
+    borderRadius: '3px',
+    outline: '1.5px solid #ea580c',
+  },
+  '.cm-ln-img-alt': {
+    color: '#0284c7',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontSize: '0.91em',
+    fontWeight: '600',
+  },
+  '.cm-ln-img-src': {
+    color: '#ea580c',
+    fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+    fontSize: '0.89em',
+    overflowWrap: 'anywhere',
+    wordBreak: 'break-word',
   },
   '.cm-ln-diff-warning': {
     boxShadow: 'inset 3px 0 0 rgba(245, 158, 11, 0.85)',
@@ -723,7 +952,7 @@ export const TranslationCodeEditor = forwardRef<
     value,
     fontSize,
     autoHeight = false,
-    placeholder = 'Bản dịch tiếng Việt sẽ hiển thị tại đây. Hỗ trợ Ctrl+D (đa con trỏ), Ctrl+B/I, Ctrl+F/H và tự lưu sau 1,5 giây.',
+    placeholder = 'Bản dịch sẽ hiển thị tại đây...',
     searchHighlight,
     diffLineHighlights,
     alignmentWidgets,
@@ -741,6 +970,7 @@ export const TranslationCodeEditor = forwardRef<
   const heightCompartmentRef = useRef<Compartment>(new Compartment())
   const isExternalSyncRef = useRef(false)
   const lastDocKeyRef = useRef<string | number | null>(docKey)
+  const jumpFlashTimerRef = useRef<number | null>(null)
   const autoHeightRef = useRef(autoHeight)
   const placeholderRef = useRef(placeholder)
   autoHeightRef.current = autoHeight
@@ -811,7 +1041,9 @@ export const TranslationCodeEditor = forwardRef<
         drawSelection(),
         history(),
         highlightSelectionMatches({ minSelectionLength: 1, maxMatches: 300 }),
+        imageMarkdownField,
         searchHighlightField,
+        jumpFlashField,
         diffLineField,
         paragraphNumberMapField,
         paragraphAttrField,
@@ -869,6 +1101,9 @@ export const TranslationCodeEditor = forwardRef<
     scroller.addEventListener('scroll', handleScroll, { passive: true })
 
     return () => {
+      if (jumpFlashTimerRef.current !== null) {
+        window.clearTimeout(jumpFlashTimerRef.current)
+      }
       scroller.removeEventListener('scroll', handleScroll)
       view.destroy()
       viewRef.current = null
@@ -1087,6 +1322,56 @@ export const TranslationCodeEditor = forwardRef<
           }
           view.requestMeasure()
         },
+        flashRange: (from: number, to: number, durationMs = 2200) => {
+          const view = viewRef.current
+          if (!view) return
+          if (jumpFlashTimerRef.current !== null) {
+            window.clearTimeout(jumpFlashTimerRef.current)
+            jumpFlashTimerRef.current = null
+          }
+          view.dispatch({
+            effects: setJumpFlashEffect.of({ from, to }),
+          })
+          jumpFlashTimerRef.current = window.setTimeout(() => {
+            jumpFlashTimerRef.current = null
+            viewRef.current?.dispatch({
+              effects: setJumpFlashEffect.of(null),
+            })
+          }, durationMs)
+        },
+        insertAtCursor: (text: string, opts?: { asBlockLine?: boolean }) => {
+          const view = viewRef.current
+          if (!view || !text) return
+          const doc = view.state.doc
+          const pos = view.state.selection.main.to
+          let insertText = text
+          if (opts?.asBlockLine) {
+            const line = doc.lineAt(pos)
+            const before = doc.sliceString(line.from, pos)
+            const after = doc.sliceString(pos, line.to)
+            const prefix = before.trim().length > 0 ? '\n\n' : pos > 0 && doc.sliceString(Math.max(0, pos - 1), pos) !== '\n' ? '\n' : ''
+            const suffix = after.trim().length > 0 ? '\n\n' : ''
+            insertText = `${prefix}${text}${suffix}`
+          }
+          const nextPos = pos + insertText.length
+          view.dispatch({
+            changes: { from: pos, to: pos, insert: insertText },
+            selection: { anchor: nextPos },
+          })
+          view.contentDOM.focus({ preventScroll: true })
+          view.requestMeasure()
+        },
+        isDocSynced: (
+          expectedDocKey: string | number | null,
+          expectedLen: number,
+        ) => {
+          const view = viewRef.current
+          if (!view) return false
+          return (
+            lastDocKeyRef.current === expectedDocKey &&
+            view.state.doc.length === expectedLen
+          )
+        },
         wrapSelection: (marker: '**' | '*') => {
           const view = viewRef.current
           if (!view) return
@@ -1241,31 +1526,36 @@ export const TranslationCodeEditor = forwardRef<
             return true
           }
 
-          // Off-screen fallback via CM6 lineBlockAt + 1-frame coordsAtPos refinement
+          // Off-screen fallback via CM6 lineBlockAt + multi-frame coordsAtPos convergence
           const block = view.lineBlockAt(clampedFrom)
           const contentRect = view.contentDOM.getBoundingClientRect()
           const approxTop =
             block.top + (contentRect.top - cRect.top) + scroller.scrollTop
           scroller.scrollTop = Math.max(0, Math.round(approxTop - desiredOffset))
           view.requestMeasure()
-          window.requestAnimationFrame(() => {
-            if (!viewRef.current) return
-            const c2 = viewRef.current.coordsAtPos(clampedFrom)
+
+          let attempts = 0
+          const refine = () => {
+            attempts += 1
+            const v = viewRef.current
+            if (!v) return
+            const c2 = v.coordsAtPos(clampedFrom)
             if (c2) {
               const r2 = scroller.getBoundingClientRect()
               const abs2 = c2.top - r2.top + scroller.scrollTop
-              const safeMin = r2.top + minTopClearancePx
-              const safeMax = r2.bottom - 48
-              if (c2.top < safeMin || c2.top > safeMax) {
-                scroller.scrollTop = Math.max(
-                  0,
-                  Math.round(abs2 - desiredOffset),
-                )
+              const targetTop = Math.max(0, Math.round(abs2 - desiredOffset))
+              if (Math.abs(scroller.scrollTop - targetTop) > 8) {
+                scroller.scrollTop = targetTop
+                v.requestMeasure()
               }
-              viewRef.current.requestMeasure()
+              return
             }
-          })
-          // Keep clampedTo referenced to preserve signature symmetry
+            v.requestMeasure()
+            if (attempts < 4) {
+              window.requestAnimationFrame(refine)
+            }
+          }
+          window.requestAnimationFrame(refine)
           void clampedTo
           return true
         },

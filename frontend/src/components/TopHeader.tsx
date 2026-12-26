@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  ArrowLeft,
   Check,
   HelpCircle,
   Loader2,
@@ -26,6 +27,7 @@ interface TopHeaderProps {
   hasActiveVolume: boolean
   globalSaveState: GlobalSaveState
   continuityProgress?: { summarized: number; total: number } | null
+  returnToProofread?: { searchTerm?: string; onReturn: () => void } | null
   globalSearchOpen: boolean
   onToggleGlobalSearch: () => void
   aiLogOpen: boolean
@@ -50,6 +52,7 @@ export function TopHeader({
   hasActiveVolume,
   globalSaveState,
   continuityProgress = null,
+  returnToProofread = null,
   globalSearchOpen,
   onToggleGlobalSearch,
   aiLogOpen,
@@ -178,6 +181,28 @@ export function TopHeader({
           >
             Đã phân tích: {continuityProgress.summarized}/{continuityProgress.total}
           </span>
+        )}
+
+        {activeSection === 'glossary' && returnToProofread && (
+          <button
+            type="button"
+            data-topheader-return-proofread="1"
+            onClick={returnToProofread.onReturn}
+            title={
+              returnToProofread.searchTerm
+                ? `Đang tra nhanh “${returnToProofread.searchTerm}” — Bấm để quay lại Hiệu đính`
+                : 'Quay lại Hiệu đính'
+            }
+            className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span>Quay lại Hiệu đính</span>
+            {returnToProofread.searchTerm && (
+              <span className="hidden lg:inline max-w-[110px] truncate opacity-90 font-normal">
+                · “{returnToProofread.searchTerm}”
+              </span>
+            )}
+          </button>
         )}
 
         {/* Tìm trong truyện — always accessible (compact icon on mobile, full pill on xl) */}

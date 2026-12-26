@@ -77,6 +77,10 @@ def detect_image_ext(data: bytes) -> str | None:
         return ".webp"
     if data.startswith(b"BM"):
         return ".bmp"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and any(
+        brand in data[8:24] for brand in (b"avif", b"avis")
+    ):
+        return ".avif"
     return None
 
 
@@ -84,7 +88,7 @@ def _sanitize_media_filename(raw_name: str, fallback_ext: str, content_bytes: by
     base = Path(raw_name).name
     stem = _SAFE_MEDIA_NAME_RE.sub("_", Path(base).stem).strip("._") or "img"
     ext = Path(base).suffix.lower()
-    if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp"}:
+    if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}:
         ext = fallback_ext
     short_hash = hashlib.sha256(content_bytes).hexdigest()[:8]
     return f"{stem[:40]}_{short_hash}{ext}"
@@ -614,13 +618,57 @@ def _find_epub_cover_image(book: epub.EpubBook) -> tuple[str, bytes] | None:
     return None
 
 
+_MD_IMAGE_TAG_STRIP_RE = re.compile(
+    r"!\[[^\]]*\]\((?:images/[^/\s)]+|/api/media/vol_\d+/[^/\s)]+|https?://[^\s)]+)\)"
+)
+_FRONT_MATTER_TITLE_RE = re.compile(
+    r"^(?:表紙|カバー|扉|中扉|本扉|目次|口絵|カラー(?:口絵|イラスト)?|イラスト|前書き|はじめに|"
+    r"cover|title\s*page|table\s*of\s*contents|contents|toc|front\s*matter|illustrations?|color\s*illustrations?|"
+    r"copyright|colophon|奥付|クレジット|本書の|電子書籍|ご注意|注意事項|bìa(?:\s*sách)?|mục\s*lục|minh\s*họa)$",
+    re.IGNORECASE,
+)
+_ILLUSTRATION_ONLY_TOC_RE = re.compile(
+    r"(?:挿絵|口絵|イラスト|カラー|表紙|カバー|扉絵|illustration|art|cover)",
+    re.IGNORECASE,
+)
+_COLOPHON_TITLE_RE = re.compile(
+    r"^(?:奥付|colophon|copyright|クレジット|電子書籍|ご注意|bản\s*quyền)$",
+    re.IGNORECASE,
+)
+
+
+def _pure_text_length(text: str) -> int:
+    return len(_MD_IMAGE_TAG_STRIP_RE.sub("", text or "").strip())
+
+
+def _merge_spine_docs(docs: list[dict[str, Any]], forced_title: str | None = None) -> tuple[str, str, str]:
+    title = forced_title or ""
+    if not title:
+        for d in docs:
+            if d["toc_title"]:
+                title = d["toc_title"]
+                break
+    if not title:
+        for d in docs:
+            if d["fallback_title"]:
+                title = d["fallback_title"]
+                break
+    merged_text = _MULTI_BLANK_LINES_RE.sub(
+        "\n\n",
+        "\n\n".join(d["clean_text"].strip() for d in docs if d["clean_text"].strip()),
+    ).strip()
+    merged_html = "\n".join(d["reader_html"].strip() for d in docs if d["reader_html"].strip()).strip()
+    return title or "Phần mở đầu", merged_text, merged_html
+
+
 def parse_epub_bytes(
     file_bytes: bytes,
     *,
     keep_furigana: bool = True,
     volume_id: int | None = None,
+    group_by_toc: bool = True,
 ) -> list[tuple[str, str, str]]:
-    """Read an EPUB strictly in spine order, extracting illustrations (relative images/ paths) and clean reader HTML."""
+    """Read an EPUB strictly in spine order, grouping by TOC/nav boundaries so image/notice pages stay inside their chapter."""
     # ebooklib.epub.read_epub requires a filesystem path
     with tempfile.NamedTemporaryFile(suffix=".epub", delete=False) as tmp:
         tmp.write(file_bytes)
@@ -665,7 +713,7 @@ def parse_epub_bytes(
         return saved_cache[digest]
 
     toc_titles = _build_toc_title_map(book)
-    sections: list[tuple[str, str, str]] = []
+    spine_docs: list[dict[str, Any]] = []
 
     for spine_entry in book.spine:
         idref = spine_entry[0] if isinstance(spine_entry, tuple) else str(spine_entry)
@@ -718,6 +766,7 @@ def parse_epub_bytes(
             or toc_titles.get(item_name.lower())
             or toc_titles.get(Path(item_name).name)
             or toc_titles.get(Path(item_name).name.lower())
+            or ""
         )
         first_line_heading = ""
         for ln in clean_text.splitlines():
@@ -727,8 +776,21 @@ def parse_epub_bytes(
             if len(cand) <= 80 and _TEXT_CHAPTER_HEADING_RE.match(cand):
                 first_line_heading = cand
             break
-        title = toc_title or html_title or first_line_heading or f"Chương {len(sections) + 1}"
-        sections.append((title, clean_text, reader_html))
+
+        pure_len = _pure_text_length(clean_text)
+        has_img = bool(_MD_IMAGE_TAG_STRIP_RE.search(clean_text))
+        spine_docs.append(
+            {
+                "item_name": item_name,
+                "toc_title": toc_title,
+                "fallback_title": html_title or first_line_heading or "",
+                "clean_text": clean_text,
+                "reader_html": reader_html,
+                "pure_len": pure_len,
+                "has_img": has_img,
+                "is_toc_anchor": bool(toc_title),
+            }
+        )
 
     # Extract explicit book cover image if present and not already emitted in spine documents
     if volume_id is not None:
@@ -745,9 +807,132 @@ def parse_epub_bytes(
                     rel_src = f"images/{cover_fname}"
                     cover_md = f"![image:{cover_fname}]({rel_src})"
                     cover_html = f'<figure class="epub-figure"><img src="{rel_src}" alt="Bìa sách" /></figure>'
-                    sections.insert(0, ("Bìa sách", cover_md, cover_html))
+                    spine_docs.insert(
+                        0,
+                        {
+                            "item_name": "__cover__",
+                            "toc_title": "Bìa sách",
+                            "fallback_title": "Bìa sách",
+                            "clean_text": cover_md,
+                            "reader_html": cover_html,
+                            "pure_len": 0,
+                            "has_img": True,
+                            "is_toc_anchor": False,
+                        },
+                    )
 
-    return sections
+    if not spine_docs:
+        return []
+
+    if not group_by_toc:
+        return [
+            (
+                d["toc_title"] or d["fallback_title"] or f"Chương {idx}",
+                d["clean_text"],
+                d["reader_html"],
+            )
+            for idx, d in enumerate(spine_docs, start=1)
+        ]
+
+    # Identify real story chapter TOC anchors (excluding front-matter cover/TOC/colophon entries)
+    story_toc_indices: list[int] = []
+    for idx, d in enumerate(spine_docs):
+        if not d["is_toc_anchor"]:
+            continue
+        t = d["toc_title"].strip()
+        if _FRONT_MATTER_TITLE_RE.match(t):
+            continue
+        if d["pure_len"] < 40 and _ILLUSTRATION_ONLY_TOC_RE.search(t) and not _TEXT_CHAPTER_HEADING_RE.match(t):
+            continue
+        story_toc_indices.append(idx)
+
+    grouped_sections: list[tuple[str, str, str]] = []
+
+    if len(story_toc_indices) >= 1:
+        first_story_idx = story_toc_indices[0]
+        # 1. Merge ALL front-matter (cover, color plates, TOC, publisher notices) before first story chapter into 1 opening section
+        if first_story_idx > 0:
+            front_docs = spine_docs[:first_story_idx]
+            if len(front_docs) == 1 and front_docs[0]["item_name"] == "__cover__":
+                front_title = "Bìa sách"
+            else:
+                front_title = "Bìa & Mục lục"
+                for fd in front_docs:
+                    if fd["toc_title"] and fd["item_name"] != "__cover__":
+                        front_title = fd["toc_title"]
+                        break
+            grouped_sections.append(_merge_spine_docs(front_docs, forced_title=front_title))
+
+        # 2. Group body documents strictly by story TOC boundaries
+        story_anchor_set = set(story_toc_indices)
+        cur_docs: list[dict[str, Any]] = []
+        cur_title = ""
+
+        for idx in range(first_story_idx, len(spine_docs)):
+            d = spine_docs[idx]
+            is_new_chapter = idx in story_anchor_set
+            # Keep trailing colophon / copyright separate ONLY if explicitly anchored with significant text,
+            # otherwise merge pure image / short non-TOC inserts directly into the active chapter.
+            if is_new_chapter:
+                if cur_docs:
+                    grouped_sections.append(_merge_spine_docs(cur_docs, forced_title=cur_title))
+                cur_docs = [d]
+                cur_title = d["toc_title"] or d["fallback_title"] or f"Chương {len(grouped_sections) + 1}"
+            else:
+                # If an explicit colophon TOC anchor appears at the very end with text >= 80 chars, keep or merge cleanly
+                if (
+                    d["is_toc_anchor"]
+                    and _COLOPHON_TITLE_RE.match(d["toc_title"].strip())
+                    and d["pure_len"] >= 80
+                    and cur_docs
+                ):
+                    grouped_sections.append(_merge_spine_docs(cur_docs, forced_title=cur_title))
+                    cur_docs = [d]
+                    cur_title = d["toc_title"]
+                else:
+                    cur_docs.append(d)
+
+        if cur_docs:
+            grouped_sections.append(_merge_spine_docs(cur_docs, forced_title=cur_title))
+        return grouped_sections
+
+    # Fallback when EPUB lacks usable TOC anchors: merge leading image/short pages into 1 opening block
+    # and attach mid-book image-only / tiny (< 80 pure chars) pages to their containing chapter
+    first_substantive = 0
+    while first_substantive < len(spine_docs) and spine_docs[first_substantive]["pure_len"] < 120:
+        first_substantive += 1
+
+    if first_substantive == len(spine_docs):
+        # Entire EPUB is image-only / short pages -> keep as 1 merged section
+        return [_merge_spine_docs(spine_docs, forced_title="Bìa & Minh họa")]
+
+    if first_substantive > 0:
+        front_docs = spine_docs[:first_substantive]
+        fallback_front_title = (
+            "Bìa sách"
+            if len(front_docs) == 1 and front_docs[0]["item_name"] == "__cover__"
+            else "Bìa & Mở đầu"
+        )
+        grouped_sections.append(
+            _merge_spine_docs(front_docs, forced_title=fallback_front_title)
+        )
+
+    cur_docs = []
+    cur_title = ""
+    for idx in range(first_substantive, len(spine_docs)):
+        d = spine_docs[idx]
+        if cur_docs and d["pure_len"] < 80:
+            cur_docs.append(d)
+        else:
+            if cur_docs:
+                grouped_sections.append(_merge_spine_docs(cur_docs, forced_title=cur_title))
+            cur_docs = [d]
+            cur_title = d["toc_title"] or d["fallback_title"] or f"Chương {len(grouped_sections) + 1}"
+
+    if cur_docs:
+        grouped_sections.append(_merge_spine_docs(cur_docs, forced_title=cur_title))
+
+    return grouped_sections
 
 
 def decode_text_bytes(file_bytes: bytes) -> str:
@@ -1048,7 +1233,7 @@ def parse_uploaded_book(
     # Preserve original chapter structure (+ optional paragraph-boundary split for long chapters)
     final_sections: list[tuple[str, str, str]] = []
     for title, raw_text, src_html in sections_with_html:
-        if auto_split_long and long_chapter_threshold > 0 and len(raw_text) > long_chapter_threshold:
+        if auto_split_long and long_chapter_threshold > 0 and _pure_text_length(raw_text) > long_chapter_threshold:
             final_sections.extend(
                 _split_long_chapter_on_paragraphs(
                     title, raw_text, src_html, threshold=long_chapter_threshold
@@ -1152,6 +1337,14 @@ def import_book_to_volume(
             (volume_id,),
         )
 
+    # Index extracted media files into `volume_images` in exact top-to-bottom chapter order
+    try:
+        from app.services.media_service import sync_volume_images
+
+        sync_volume_images(volume_id, db_path=db_path)
+    except Exception:
+        pass
+
     return {
         "volume_id": volume_id,
         "filename": filename,
@@ -1174,6 +1367,7 @@ def list_volume_chapters(
         rows: list[sqlite3.Row] = conn.execute(
             """
             SELECT id, volume_id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,
@@ -1269,6 +1463,7 @@ def create_manual_chapter(
         row = conn.execute(
             """
             SELECT id, volume_id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,
@@ -1290,15 +1485,19 @@ def update_chapter_metadata(
     chapter_id: int,
     *,
     title: str | None = None,
+    translated_title: str | None = None,
     raw_text: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Rename a chapter or edit its raw text."""
+    """Rename a chapter, edit its translated_title, or edit its raw text."""
     updates: list[str] = []
     params: list[Any] = []
     if title is not None:
         updates.append("title = ?")
         params.append(title.strip())
+    if translated_title is not None:
+        updates.append("translated_title = ?")
+        params.append(translated_title.strip()[:255])
     if raw_text is not None:
         cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cleaned:
@@ -1321,6 +1520,7 @@ def update_chapter_metadata(
         row = conn.execute(
             """
             SELECT id, volume_id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,

@@ -323,7 +323,7 @@ QUY TẮC TRÍCH XUẤT BẮT BUỘC:
    - `listener`: tên người nghe (khớp với tên trong `characters_actual`)
    - `self_pronoun_raw`: đại từ tự xưng trong bản gốc (VD: 俺, 私, 僕, わし, 我, 나, 저...)
    - `address_raw`: cách gọi đối phương trong bản gốc (VD: お前, 貴様, ルディ, 師匠, 선배, 당신...)
-   - `suggested_pair_vi`: gợi ý cặp xưng hô **100% tiếng Việt** dạng "Tự xưng-Gọi đối phương" (VD: "Tôi-Ngài", "Ta-Ngươi", "Em-Anh", "Tôi-Ông chủ"). CẤM để sót tiếng Hàn/Nhật/Trung như "나-당신" hay "저-마구간지기님".
+   - `suggested_pair_vi`: gợi ý cặp xưng hô **100% tiếng Việt** theo ĐÚNG CHIỀU `speaker → listener` dạng `Tự xưng của speaker - Cách speaker gọi listener` (VD: nếu em trai `나` gọi anh trai `형`, cặp đúng của chiều `Em → Anh` BẮT BUỘC là `"Em-Anh"`, TUYỆT ĐỐI KHÔNG đảo ngược thành `"Anh-Em"`; tương tự `"Tôi-Ngài"`, `"Ta-Ngươi"`, `"Tôi-Ông chủ"`). CẤM để sót tiếng Hàn/Nhật/Trung như "나-당신" hay "저-마구간지기님".
    - `emotion_note`: sắc thái quan hệ/cảm xúc ngắn gọn bằng **100% tiếng Việt**. CẤM viết tiếng Hàn/Nhật/Trung.
    - `evidence_quote`: trích nguyên văn 1 câu thoại ngắn tiêu biểu từ văn bản gốc
    - `rtas_score`: điểm gắn kết & thái độ thực tế từ 1.0 đến 5.0 theo thang quy chuẩn (KHÔNG để mặc định 3.5 hàng loạt).
@@ -341,7 +341,8 @@ Dựa trên tóm tắt sự kiện các chương, ghi chú tính cách nhân v�
   + `archetype`: phân hóa rõ theo quy chuẩn, KHÔNG gán NORMAL đồng loạt.
   + `default_pair`: **BẮT BUỘC 100% tiếng Việt** phản ánh cách xưng hô mặc định đặc trưng nhất của nhân vật (VD: "Tôi-Anh", "Tôi-Ngài", "Ta-Ngươi", "Lão-Cậu", "Em-Anh", "Tôi-Cô", "Cháu-Bác"), KHÔNG để trống và KHÔNG lặp "Tôi-Cậu" cho tất cả.
   + `rtas_baseline`: điểm nền thực tế 1.0–5.0 dựa trên tính cách và các cặp quan hệ thực tế của nhân vật (phân hóa rõ, KHÔNG để 3.5 hàng loạt).
-- `relationship_scores`: điểm gắn kết thực tế (`source`, `target`, `rtas_score`, `notes`) cho các cặp tương tác trong tập (phân hóa thực tế 1.0–5.0, `notes` **100% tiếng Việt**).
+- `relationship_scores`: điểm gắn kết thực tế (`source`, `target`, `rtas_score`, `notes`, và `pair_pronoun` nếu thực sự đổi cách xưng hô) cho các cặp tương tác trong tập (phân hóa thực tế 1.0–5.0, `notes` **100% tiếng Việt**).
+  + **BẮT BUỘC KIỂM TRA CHIỀU `source → target` TRƯỚC KHI ĐỀ XUẤT `pair_pronoun`:** Vế trước dấu `-` PHẢI là cách `source` (người nói) TỰ XƯNG, vế sau dấu `-` PHẢI là cách `source` GỌI `target` (người nghe). Ví dụ với tiếng Hàn `나 -> 형` (em nói chuyện với anh trai), chiều `Em → Anh` BẮT BUỘC là `"Em-Anh"`, TUYỆT ĐỐI KHÔNG đảo ngược thành `"Anh-Em"`. Nếu không có bằng chứng đổi cách xưng hô rõ rệt, giữ đúng cặp hiện hành hoặc để trống `pair_pronoun`.
 
 QUY TẮC NGÔN NGỮ TUYỆT ĐỐI: Mọi trường mô tả (`volume_summary`, `rtas_drift`, `sub_arc_states`, `default_pair`, `notes`) PHẢI viết **100% bằng tiếng Việt**, TUYỆT ĐỐI KHÔNG chứa chữ Hàn/Nhật/Trung.
 TUYỆT ĐỐI KHÔNG xuất XML và KHÔNG liệt kê Glossary."""
@@ -358,6 +359,58 @@ Nhiệm vụ:
 
 def _norm_key(value: str) -> str:
     return unicodedata.normalize("NFKC", value or "").strip().lower()
+
+
+_SENIOR_ADDRESS_RE = re.compile(
+    r"(?:형(?:님)?|오빠|누나|누님|언니|선배(?:님)?|お兄(?:ちゃん|さん)|兄(?:さん|上|貴)|お姉(?:ちゃん|さん)|姉(?:さん|上)|先輩|师兄|师姐|師兄|師姐|师父|師父|스승님|사부|師匠|先生|선생님)",
+    re.IGNORECASE,
+)
+_JUNIOR_SELF_RE = re.compile(
+    r"(?:^|[\s/])(?:나|저|내|제|僕|俺|私|あたし|わたくし|我|弟|弟子|小弟|小妹)(?:$|[\s/])"
+)
+_RAW_HINT_RE = re.compile(r"\[Raw:\s*([^\]]+?)\s*->\s*([^\]]+?)\]")
+_SENIOR_VI_HEADS: frozenset[str] = frozenset(
+    {"anh", "chị", "tiền bối", "sư huynh", "sư tỷ", "sư phụ", "thầy", "cô giáo", "ngài"}
+)
+_JUNIOR_VI_TAILS: frozenset[str] = frozenset(
+    {"em", "hậu bối", "sư đệ", "sư muội", "đệ tử", "đồ đệ", "cháu", "con"}
+)
+
+
+def sanitize_pronoun_direction(
+    pair_vi: str,
+    *,
+    raw_self: str = "",
+    raw_address: str = "",
+    note_or_reason: str = "",
+) -> str:
+    """Deterministic direction guard: ensures `speaker → listener` pair isn't inverted
+    when raw dialogue evidence proves speaker calls listener by a senior honorific (e.g. `나 -> 형` -> `Em-Anh`, never `Anh-Em`)."""
+    cleaned = (pair_vi or "").strip()
+    if not cleaned or "-" not in cleaned:
+        return cleaned
+    parts = [p.strip() for p in cleaned.split("-", 1)]
+    if len(parts) != 2 or not parts[0] or not parts[1]:
+        return cleaned
+    left, right = parts[0], parts[1]
+
+    eff_self = (raw_self or "").strip()
+    eff_addr = (raw_address or "").strip()
+    if (not eff_self or not eff_addr) and note_or_reason:
+        m = _RAW_HINT_RE.search(note_or_reason)
+        if m:
+            eff_self = eff_self or m.group(1).strip()
+            eff_addr = eff_addr or m.group(2).strip()
+
+    if eff_addr and _SENIOR_ADDRESS_RE.search(eff_addr):
+        # Speaker addresses listener as older sibling / senior / master -> speaker CANNOT self-refer as senior while calling listener junior!
+        left_low = left.lower()
+        right_low = right.lower()
+        if left_low in _SENIOR_VI_HEADS and right_low in _JUNIOR_VI_TAILS:
+            # Flip back to true speaker -> listener direction (preserving Title Case)
+            if not eff_self or _JUNIOR_SELF_RE.search(eff_self) or eff_self == "?":
+                return f"{right}-{left}"
+    return cleaned
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
@@ -1112,7 +1165,12 @@ def run_reduce_and_merge(
                 existing_valid_vol = int(existing_rel["valid_from_vol"] or 1)
                 cur_pair = str(existing_rel["pair_pronoun"] or "").strip()
                 cur_rtas = float(existing_rel["rtas_score"] or 3.5)
-                sug_pair = (inter.suggested_pair_vi or "").strip()
+                sug_pair = sanitize_pronoun_direction(
+                    (inter.suggested_pair_vi or "").strip(),
+                    raw_self=inter.self_pronoun_raw or "",
+                    raw_address=inter.address_raw or "",
+                    note_or_reason=note_combined,
+                )
                 valid_sug_pair = (
                     sug_pair if (sug_pair and not _contains_non_vietnamese_script(sug_pair)) else ""
                 )
@@ -1184,6 +1242,12 @@ def run_reduce_and_merge(
                     int((chars_by_id.get(src_id) or {}).get("first_seen_vol") or 1),
                     int((chars_by_id.get(tgt_id) or {}).get("first_seen_vol") or 1),
                 )
+                sanitized_new_pair = sanitize_pronoun_direction(
+                    (inter.suggested_pair_vi or "").strip(),
+                    raw_self=inter.self_pronoun_raw or "",
+                    raw_address=inter.address_raw or "",
+                    note_or_reason=note_combined,
+                )
                 conn.execute(
                     """
                     INSERT INTO relationships (
@@ -1198,7 +1262,7 @@ def run_reduce_and_merge(
                         src_id,
                         tgt_id,
                         eff_valid_vol,
-                        inter.suggested_pair_vi,
+                        sanitized_new_pair,
                         inter_rtas,
                         note_combined,
                         inter.evidence_quote,
@@ -1496,7 +1560,19 @@ def run_reduce_and_merge(
                 existing_valid_vol = int(rel_row["valid_from_vol"] or 1)
 
                 if is_locked_rel or volume_number > existing_valid_vol:
-                    rs_pair = (rs.pair_pronoun or "").strip()
+                    existing_notes_hint = " ".join(
+                        p
+                        for p in (
+                            str(rel_row["notes"] or ""),
+                            str(rel_row["proposed_reason"] or ""),
+                            new_note,
+                        )
+                        if p
+                    )
+                    rs_pair = sanitize_pronoun_direction(
+                        (rs.pair_pronoun or "").strip(),
+                        note_or_reason=existing_notes_hint,
+                    )
                     valid_rs_pair = (
                         rs_pair if (rs_pair and not _contains_non_vietnamese_script(rs_pair)) else ""
                     )

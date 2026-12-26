@@ -581,7 +581,7 @@ async def import_glossary_file(
     series_id: int,
     file: UploadFile = File(...),
     default_status: Literal["keep", "new", "translated", "approved", "ignored"] = Form(default="approved"),
-    duplicate_mode: GlossaryDuplicateMode = Form(default="upsert"),
+    duplicate_mode: GlossaryDuplicateMode = Form(default="update_unapproved"),
     default_first_seen_vol: int = Form(default=0),
     force_default_status: bool = Form(default=True),
     preserve_file_status: bool = Form(default=False),

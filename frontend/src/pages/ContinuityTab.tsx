@@ -2073,7 +2073,7 @@ export function ContinuityTab({
                   aria-label="Tìm kiếm cặp xưng hô"
                   value={reviewSearch}
                   onChange={(e) => setReviewSearch(e.target.value)}
-                  placeholder="Tìm nhân vật, xưng hô, ghi chú..."
+                  placeholder="Tìm nhân vật, xưng hô..."
                   className="w-full pl-8 pr-8 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
                 />
                 {reviewSearch && (
@@ -2250,7 +2250,7 @@ export function ContinuityTab({
                         type="text"
                         data-rel-narrative-input={rel.id}
                         value={currentNarrative}
-                        placeholder="Dẫn truyện: hắn / y / cô ấy..."
+                        placeholder="Dẫn truyện (hắn / y)..."
                         onChange={(e) =>
                           setNarrativeDrafts((prev) => ({
                             ...prev,
@@ -2268,7 +2268,7 @@ export function ContinuityTab({
                         type="text"
                         data-rel-condition-input={rel.id}
                         value={currentCondition}
-                        placeholder="Điều kiện: khi riêng tư / trước đông người..."
+                        placeholder="Điều kiện chuyển..."
                         onChange={(e) =>
                           setConditionDrafts((prev) => ({
                             ...prev,
@@ -2355,126 +2355,121 @@ export function ContinuityTab({
                     : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
                 }
               >
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead className="sticky top-0 z-10 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
-                    <tr>
-                      <th className="w-9 px-2 py-2.5 text-center font-semibold">
-                        #
-                      </th>
-                      <th className="px-2 py-2.5 font-semibold min-w-[140px]">
-                        Người nói → Người nghe
-                      </th>
-                      <th className="px-2 py-2.5 font-semibold min-w-[125px] w-36 whitespace-nowrap">
-                        Xưng hô
-                      </th>
-                      <th className="px-1.5 py-2.5 font-semibold text-center w-16 whitespace-nowrap">
-                        Điểm
-                      </th>
-                      <th className="px-2 py-2.5 font-semibold min-w-[145px]">
-                        Ghi chú & Trích thoại
-                      </th>
-                      <th className="w-24 px-2 py-2.5 text-right font-semibold whitespace-nowrap">
-                        Thao tác
-                      </th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-zinc-800/80">
-                    {filteredRelationships.map((rel, idx) => {
-                      const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
-                      const currentNarrative =
-                        narrativeDrafts[rel.id] ?? rel.narrative_pronoun ?? ''
-                      const currentCondition =
-                        conditionDrafts[rel.id] ?? rel.condition_note ?? ''
-                      const currentNotes = noteDrafts[rel.id] ?? rel.notes
-                      const currentRtasStr =
-                        rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
-                      const numericRtas = Number(currentRtasStr)
-                      const scoreVal = Number.isFinite(numericRtas)
-                        ? numericRtas
-                        : rel.rtas_score
-                      const scoreColorCls =
-                        scoreVal <= 1.5
-                          ? 'text-rose-700 bg-rose-50 border-rose-200 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-500/30'
-                          : scoreVal <= 2.5
-                            ? 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-500/30'
-                            : scoreVal < 3.5
-                              ? 'text-slate-700 bg-slate-50 border-slate-200 dark:text-zinc-300 dark:bg-zinc-800 dark:border-zinc-700'
-                              : scoreVal <= 4.2
-                                ? 'text-sky-700 bg-sky-50 border-sky-200 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-500/30'
-                                : 'text-emerald-700 bg-emerald-50 border-emerald-200 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-500/30'
-                      const isQuoteExpanded = expandedQuoteId === rel.id
-                      const rowSaveState = relSaveStatus[rel.id]
+                <div
+                  data-continuity-review-rows="1"
+                  className="min-w-[820px] divide-y divide-slate-100 dark:divide-zinc-800/80 text-xs"
+                >
+                  <div className="sticky top-0 z-10 flex items-center gap-2 px-2.5 py-2 bg-slate-100 dark:bg-zinc-950 text-slate-600 dark:text-zinc-400 uppercase text-[11px] font-semibold border-b border-slate-200 dark:border-zinc-800">
+                    <div className="w-8 shrink-0 text-center">#</div>
+                    <div className="w-60 shrink-0">Người nói → Người nghe</div>
+                    <div className="w-36 shrink-0">Xưng hô</div>
+                    <div className="w-14 shrink-0 text-center">Điểm</div>
+                    <div className="flex-1 min-w-[200px]">Ghi chú</div>
+                    <div className="w-[88px] shrink-0 text-right">Thao tác</div>
+                  </div>
+                  {filteredRelationships.map((rel, idx) => {
+                    const currentPair = pairDrafts[rel.id] ?? rel.pair_pronoun
+                    const currentNarrative =
+                      narrativeDrafts[rel.id] ?? rel.narrative_pronoun ?? ''
+                    const currentCondition =
+                      conditionDrafts[rel.id] ?? rel.condition_note ?? ''
+                    const currentNotes = noteDrafts[rel.id] ?? rel.notes
+                    const currentRtasStr =
+                      rtasDrafts[rel.id] ?? rel.rtas_score.toFixed(1)
+                    const numericRtas = Number(currentRtasStr)
+                    const scoreVal = Number.isFinite(numericRtas)
+                      ? numericRtas
+                      : rel.rtas_score
+                    const scoreColorCls =
+                      scoreVal <= 1.5
+                        ? 'text-rose-700 bg-rose-50 border-rose-200 dark:text-rose-300 dark:bg-rose-500/15 dark:border-rose-500/30'
+                        : scoreVal <= 2.5
+                          ? 'text-amber-700 bg-amber-50 border-amber-200 dark:text-amber-300 dark:bg-amber-500/15 dark:border-amber-500/30'
+                          : scoreVal < 3.5
+                            ? 'text-slate-700 bg-slate-50 border-slate-200 dark:text-zinc-300 dark:bg-zinc-800 dark:border-zinc-700'
+                            : scoreVal <= 4.2
+                              ? 'text-sky-700 bg-sky-50 border-sky-200 dark:text-sky-300 dark:bg-sky-500/15 dark:border-sky-500/30'
+                              : 'text-emerald-700 bg-emerald-50 border-emerald-200 dark:text-emerald-300 dark:bg-emerald-500/15 dark:border-emerald-500/30'
+                    const isQuoteExpanded = expandedQuoteId === rel.id
+                    const rowSaveState = relSaveStatus[rel.id]
 
-                      return (
-                        <tr
-                          key={rel.id}
-                          className={`align-top transition-colors ${
-                            rel.is_missing_reverse && rel.needs_review
-                              ? 'bg-rose-50/45 dark:bg-rose-500/5 hover:bg-rose-50/75 dark:hover:bg-rose-500/10'
-                              : rel.needs_review
-                                ? 'bg-amber-50/35 dark:bg-amber-500/5 hover:bg-amber-50/65 dark:hover:bg-amber-500/10'
-                                : 'hover:bg-slate-50/75 dark:hover:bg-zinc-800/40'
-                          }`}
-                        >
-                          <td className="px-2.5 py-2.5 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
+                    return (
+                      <div
+                        key={rel.id}
+                        data-continuity-review-row={rel.id}
+                        className={`px-2.5 py-2 space-y-1.5 transition-colors ${
+                          rel.is_missing_reverse && rel.needs_review
+                            ? 'bg-rose-50/45 dark:bg-rose-500/5 hover:bg-rose-50/75 dark:hover:bg-rose-500/10'
+                            : rel.needs_review
+                              ? 'bg-amber-50/35 dark:bg-amber-500/5 hover:bg-amber-50/65 dark:hover:bg-amber-500/10'
+                              : 'hover:bg-slate-50/75 dark:hover:bg-zinc-800/40'
+                        }`}
+                      >
+                        {/* Row 1: Core relationship fields */}
+                        <div className="flex items-center gap-2">
+                          <div className="w-8 shrink-0 text-center font-mono text-[11px] font-semibold text-slate-400 dark:text-zinc-500">
                             #{idx + 1}
-                          </td>
+                          </div>
 
-                          <td className="px-3 py-2">
-                            <div className="flex flex-wrap items-center gap-1 font-semibold text-slate-900 dark:text-zinc-100">
-                              <span className="truncate max-w-[115px]" title={rel.source_name}>
+                          <div className="w-60 shrink-0 min-w-0">
+                            <div className="flex items-center gap-1 font-semibold text-slate-900 dark:text-zinc-100">
+                              <span
+                                className="truncate max-w-[104px]"
+                                title={rel.source_name}
+                              >
                                 {rel.source_name}
                               </span>
-                              <ArrowRight className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
-                              <span className="truncate max-w-[115px]" title={rel.target_name}>
+                              <ArrowRight className="w-3 h-3 text-indigo-500 shrink-0" />
+                              <span
+                                className="truncate max-w-[104px]"
+                                title={rel.target_name}
+                              >
                                 {rel.target_name}
                               </span>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1">
+                              <span className="px-1 py-0 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] font-medium text-slate-500 dark:text-zinc-400">
+                                T{rel.valid_from_vol || 1}
+                              </span>
                               {rel.proposed_vol != null && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
+                                <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-[10px] font-semibold bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300">
                                   <Sparkles className="w-2.5 h-2.5" />
-                                  Biến động Tập {rel.proposed_vol}
+                                  Đề xuất T{rel.proposed_vol}
                                 </span>
                               )}
                               {rel.is_missing_reverse && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
+                                <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-[10px] font-semibold bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300">
                                   <AlertTriangle className="w-2.5 h-2.5" />
-                                  Thiếu chiều ngược
+                                  Thiếu ngược
                                 </span>
                               )}
                               {rel.is_locked && (
-                                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
+                                <span className="inline-flex items-center gap-0.5 px-1 py-0 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300">
                                   <Lock className="w-2.5 h-2.5" />
-                                  Đã khóa
+                                  Khóa
                                 </span>
                               )}
                               {rel.needs_review &&
                                 !rel.is_missing_reverse &&
                                 rel.proposed_vol == null && (
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
+                                  <span className="px-1 py-0 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                                     Chờ duyệt
                                   </span>
                                 )}
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-zinc-800 text-[10px] font-medium text-slate-500 dark:text-zinc-400">
-                                Từ Tập {rel.valid_from_vol || 1}
-                              </span>
                               {rowSaveState === 'saving' && (
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-indigo-600 dark:text-indigo-400">
                                   <Loader2 className="w-2.5 h-2.5 animate-spin" />
-                                  Đang lưu...
                                 </span>
                               )}
                               {rowSaveState === 'saved' && (
                                 <span className="inline-flex items-center gap-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
                                   <Check className="w-2.5 h-2.5" />
-                                  Đã lưu
                                 </span>
                               )}
                             </div>
-                          </td>
+                          </div>
 
-                          <td className="px-2.5 py-2 space-y-1">
+                          <div className="w-36 shrink-0">
                             <PronounCombobox
                               value={currentPair}
                               placeholder="Chọn hoặc gõ..."
@@ -2490,34 +2485,11 @@ export function ContinuityTab({
                                   pair_pronoun: val,
                                 })
                               }
-                              inputClassName="px-2.5 py-1.5 text-xs font-semibold"
+                              inputClassName="px-2 py-1 text-xs font-semibold"
                             />
-                            <input
-                              type="text"
-                              data-rel-narrative-input={rel.id}
-                              aria-label={`Xưng hô dẫn truyện ${rel.source_name} tới ${rel.target_name}`}
-                              value={currentNarrative}
-                              onChange={(e) =>
-                                setNarrativeDrafts((prev) => ({
-                                  ...prev,
-                                  [rel.id]: e.target.value,
-                                }))
-                              }
-                              onBlur={(e) =>
-                                void handleAutoSaveRel(rel, {
-                                  narrative_pronoun: e.target.value,
-                                })
-                              }
-                              onKeyDown={(e) => {
-                                if (e.key === 'Enter') e.currentTarget.blur()
-                              }}
-                              placeholder="Dẫn truyện: hắn / y..."
-                              title="Cách gọi nhân vật này trong lời dẫn truyện"
-                              className="w-full px-2 py-0.5 text-[11px] rounded-md border border-slate-200/70 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 text-slate-700 dark:text-zinc-300 placeholder:text-slate-400 focus:border-indigo-400 focus:outline-none"
-                            />
-                          </td>
+                          </div>
 
-                          <td className="px-2 py-2 text-center">
+                          <div className="w-14 shrink-0 text-center">
                             <input
                               type="number"
                               step={0.1}
@@ -2539,209 +2511,236 @@ export function ContinuityTab({
                                   e.currentTarget.blur()
                                 }
                               }}
-                              className={`w-16 px-1.5 py-1 text-center font-mono font-bold text-xs rounded-lg border ${scoreColorCls}`}
+                              className={`w-14 px-1 py-1 text-center font-mono font-bold text-xs rounded-lg border ${scoreColorCls}`}
                             />
-                          </td>
+                          </div>
 
-                          <td className="px-2.5 py-2 space-y-1">
-                            <div className="grid grid-cols-1 xl:grid-cols-2 gap-1">
-                              <input
-                                type="text"
-                                data-rel-condition-input={rel.id}
-                                aria-label={`Điều kiện chuyển xưng hô ${rel.source_name} tới ${rel.target_name}`}
-                                value={currentCondition}
-                                onChange={(e) =>
-                                  setConditionDrafts((prev) => ({
-                                    ...prev,
-                                    [rel.id]: e.target.value,
-                                  }))
+                          <div className="flex-1 min-w-[200px]">
+                            <input
+                              type="text"
+                              data-rel-notes-input={rel.id}
+                              aria-label={`Ghi chú ${rel.source_name} tới ${rel.target_name}`}
+                              value={currentNotes}
+                              onChange={(e) =>
+                                setNoteDrafts((prev) => ({
+                                  ...prev,
+                                  [rel.id]: e.target.value,
+                                }))
+                              }
+                              onBlur={() =>
+                                void handleAutoSaveRel(rel, {
+                                  notes: currentNotes,
+                                })
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.currentTarget.blur()
                                 }
-                                onBlur={(e) =>
-                                  void handleAutoSaveRel(rel, {
-                                    condition_note: e.target.value,
-                                  })
+                              }}
+                              placeholder="Ghi chú quan hệ..."
+                              className="w-full px-2 py-1 text-xs rounded-lg border border-slate-200/80 dark:border-zinc-800 hover:border-slate-300 dark:hover:border-zinc-700 focus:border-indigo-400 bg-white/70 dark:bg-zinc-950/60 focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                            />
+                          </div>
+
+                          <div className="w-[88px] shrink-0 flex items-center justify-end gap-1">
+                            <button
+                              type="button"
+                              title="Duyệt cặp xưng hô"
+                              aria-label={`Duyệt ${rel.source_name} tới ${rel.target_name}`}
+                              onClick={() => void handleApproveRel(rel, false)}
+                              className="!min-h-0 p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title={
+                                rel.is_locked
+                                  ? 'Mở khóa cặp xưng hô'
+                                  : 'Duyệt & Khóa cố định cho các tập sau'
+                              }
+                              aria-label={
+                                rel.is_locked
+                                  ? `Mở khóa ${rel.source_name} tới ${rel.target_name}`
+                                  : `Khóa ${rel.source_name} tới ${rel.target_name}`
+                              }
+                              onClick={() =>
+                                rel.is_locked
+                                  ? void handleToggleLock(rel)
+                                  : void handleApproveRel(rel, true)
+                              }
+                              className={`!min-h-0 p-1.5 rounded-lg border transition-colors cursor-pointer ${
+                                rel.is_locked
+                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                  : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
+                              }`}
+                            >
+                              {rel.is_locked ? (
+                                <Unlock className="w-3.5 h-3.5" />
+                              ) : (
+                                <Lock className="w-3.5 h-3.5" />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="Xóa cặp quan hệ"
+                              aria-label={`Xóa ${rel.source_name} tới ${rel.target_name}`}
+                              onClick={() => void handleDeleteRel(rel)}
+                              className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Row 2: Compact sub-row for narrative pronoun, condition, and quote */}
+                        <div className="pl-10 flex items-center gap-2">
+                          <input
+                            type="text"
+                            data-rel-narrative-input={rel.id}
+                            aria-label={`Xưng hô dẫn truyện ${rel.source_name} tới ${rel.target_name}`}
+                            value={currentNarrative}
+                            onChange={(e) =>
+                              setNarrativeDrafts((prev) => ({
+                                ...prev,
+                                [rel.id]: e.target.value,
+                              }))
+                            }
+                            onBlur={(e) =>
+                              void handleAutoSaveRel(rel, {
+                                narrative_pronoun: e.target.value,
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') e.currentTarget.blur()
+                            }}
+                            placeholder="Dẫn truyện..."
+                            title="Cách gọi nhân vật này trong lời dẫn truyện"
+                            className="w-44 shrink-0 px-2 py-0.5 text-[11px] rounded-md border border-slate-200/70 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 text-slate-700 dark:text-zinc-300 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                          />
+                          <input
+                            type="text"
+                            data-rel-condition-input={rel.id}
+                            aria-label={`Điều kiện chuyển xưng hô ${rel.source_name} tới ${rel.target_name}`}
+                            value={currentCondition}
+                            onChange={(e) =>
+                              setConditionDrafts((prev) => ({
+                                ...prev,
+                                [rel.id]: e.target.value,
+                              }))
+                            }
+                            onBlur={(e) =>
+                              void handleAutoSaveRel(rel, {
+                                condition_note: e.target.value,
+                              })
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') e.currentTarget.blur()
+                            }}
+                            placeholder="Điều kiện..."
+                            title="Điều kiện chuyển xưng hô (riêng tư / đông người)"
+                            className="w-56 shrink-0 px-2 py-0.5 text-[11px] rounded-md border border-slate-200/70 dark:border-zinc-800 bg-slate-50/80 dark:bg-zinc-950/60 text-slate-700 dark:text-zinc-300 placeholder:text-slate-400 focus:border-indigo-400 focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
+                          />
+                          {rel.evidence_quote ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedQuoteId((curr) =>
+                                  curr === rel.id ? null : rel.id,
+                                )
+                              }
+                              title={rel.evidence_quote}
+                              className="flex-1 min-w-0 text-left px-2 py-0.5 rounded-md bg-slate-100/80 dark:bg-zinc-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-[11px] text-slate-600 dark:text-zinc-300 italic cursor-pointer transition-colors"
+                            >
+                              <span
+                                className={
+                                  isQuoteExpanded
+                                    ? 'whitespace-pre-wrap break-words block'
+                                    : 'block truncate'
                                 }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') e.currentTarget.blur()
-                                }}
-                                placeholder="Điều kiện: khi riêng tư / đông người..."
-                                className="w-full px-2 py-1 text-[11px] rounded-lg border border-slate-200/70 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 focus:border-indigo-400 focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
-                              />
-                              <input
-                                type="text"
-                                aria-label={`Ghi chú ${rel.source_name} tới ${rel.target_name}`}
-                                value={currentNotes}
-                                onChange={(e) =>
-                                  setNoteDrafts((prev) => ({
-                                    ...prev,
-                                    [rel.id]: e.target.value,
-                                  }))
-                                }
-                                onBlur={() =>
-                                  void handleAutoSaveRel(rel, {
-                                    notes: currentNotes,
-                                  })
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter') {
-                                    e.currentTarget.blur()
-                                  }
-                                }}
-                                placeholder="Ghi chú quan hệ / sắc thái..."
-                                className="w-full px-2 py-1 text-xs rounded-lg border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-400 bg-transparent focus:bg-white dark:focus:bg-zinc-950 focus:outline-none"
-                              />
+                              >
+                                “{rel.evidence_quote}”
+                              </span>
+                            </button>
+                          ) : (
+                            <span className="flex-1 min-w-0 text-[11px] text-slate-400 dark:text-zinc-600 italic truncate">
+                              Chưa có trích thoại gốc
+                            </span>
+                          )}
+                        </div>
+
+                        {/* Optional single-line proposal strip */}
+                        {rel.proposed_vol != null && (
+                          <div className="ml-10 flex items-center gap-2 px-2 py-1 rounded-lg border border-violet-200 dark:border-violet-500/35 bg-violet-50/75 dark:bg-violet-500/10 text-[11px]">
+                            <div
+                              className="flex-1 min-w-0 flex items-center gap-1.5 truncate"
+                              title={
+                                rel.proposed_reason
+                                  ? `Tập ${rel.proposed_vol}: ${rel.pair_pronoun || '—'} → ${rel.proposed_pair || rel.pair_pronoun || '—'} · ${rel.proposed_reason}`
+                                  : undefined
+                              }
+                            >
+                              <span className="font-semibold text-violet-700 dark:text-violet-300 shrink-0">
+                                Tập {rel.proposed_vol}:
+                              </span>
+                              <span className="font-mono text-slate-600 dark:text-zinc-300 shrink-0">
+                                {rel.pair_pronoun || '—'}
+                              </span>
+                              <ArrowRight className="w-3 h-3 text-violet-500 shrink-0" />
+                              <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300 shrink-0">
+                                {rel.proposed_pair || rel.pair_pronoun || '—'} (
+                                {(
+                                  rel.proposed_rtas ?? rel.rtas_score
+                                ).toFixed(1)}
+                                )
+                              </span>
+                              {rel.proposed_reason && (
+                                <span className="text-slate-600 dark:text-zinc-300 truncate">
+                                  · {rel.proposed_reason}
+                                </span>
+                              )}
                             </div>
-                            {rel.evidence_quote && (
+                            <div className="flex items-center gap-1 shrink-0">
                               <button
                                 type="button"
+                                disabled={resolvingProposalId === rel.id}
                                 onClick={() =>
-                                  setExpandedQuoteId((curr) =>
-                                    curr === rel.id ? null : rel.id,
+                                  void handleResolveProposal(
+                                    rel,
+                                    'apply_from_vol',
                                   )
                                 }
-                                title={rel.evidence_quote}
-                                className="w-full text-left px-2 py-1 rounded-md bg-slate-100/80 dark:bg-zinc-800/70 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 text-[11px] text-slate-600 dark:text-zinc-300 italic cursor-pointer transition-colors"
+                                className="!min-h-0 px-2 py-0.5 rounded-md text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer whitespace-nowrap"
                               >
-                                <span
-                                  className={
-                                    isQuoteExpanded
-                                      ? 'whitespace-pre-wrap break-words block'
-                                      : 'block truncate max-w-[360px]'
-                                  }
-                                >
-                                  “{rel.evidence_quote}”
-                                </span>
-                              </button>
-                            )}
-                            {rel.proposed_vol != null && (
-                              <div className="mt-1.5 p-2 rounded-xl border border-violet-200 dark:border-violet-500/35 bg-violet-50/75 dark:bg-violet-500/10 space-y-1.5">
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                                  <span className="font-semibold text-violet-700 dark:text-violet-300">
-                                    Cũ (Từ Tập {rel.valid_from_vol || 1}):
-                                  </span>
-                                  <span className="font-mono font-semibold text-slate-700 dark:text-zinc-200">
-                                    {rel.pair_pronoun || '—'} (
-                                    {rel.rtas_score.toFixed(1)})
-                                  </span>
-                                  <ArrowRight className="w-3 h-3 text-violet-500 shrink-0" />
-                                  <span className="font-semibold text-violet-800 dark:text-violet-200">
-                                    Đề xuất Tập {rel.proposed_vol}:
-                                  </span>
-                                  <span className="font-mono font-bold text-indigo-700 dark:text-indigo-300">
-                                    {rel.proposed_pair || rel.pair_pronoun || '—'}{' '}
-                                    (
-                                    {(
-                                      rel.proposed_rtas ?? rel.rtas_score
-                                    ).toFixed(1)}
-                                    )
-                                  </span>
-                                </div>
-                                {rel.proposed_reason && (
-                                  <p className="text-[11px] text-slate-600 dark:text-zinc-300 leading-snug">
-                                    {rel.proposed_reason}
-                                  </p>
-                                )}
-                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                  <button
-                                    type="button"
-                                    disabled={resolvingProposalId === rel.id}
-                                    onClick={() =>
-                                      void handleResolveProposal(
-                                        rel,
-                                        'apply_from_vol',
-                                      )
-                                    }
-                                    className="!min-h-0 px-2 py-1 rounded-lg text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white disabled:opacity-50 cursor-pointer"
-                                  >
-                                    Áp dụng từ Tập {rel.proposed_vol}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={resolvingProposalId === rel.id}
-                                    onClick={() =>
-                                      void handleResolveProposal(
-                                        rel,
-                                        'update_all',
-                                      )
-                                    }
-                                    className="!min-h-0 px-2 py-1 rounded-lg text-[11px] font-medium border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer"
-                                  >
-                                    Cập nhật quá khứ
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={resolvingProposalId === rel.id}
-                                    onClick={() =>
-                                      void handleResolveProposal(
-                                        rel,
-                                        'keep_old',
-                                      )
-                                    }
-                                    className="!min-h-0 px-2 py-1 rounded-lg text-[11px] font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer"
-                                  >
-                                    Giữ cũ
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </td>
-
-                          <td className="px-2.5 py-2">
-                            <div className="flex items-center justify-end gap-1">
-                              <button
-                                type="button"
-                                title="Duyệt cặp xưng hô"
-                                aria-label={`Duyệt ${rel.source_name} tới ${rel.target_name}`}
-                                onClick={() => void handleApproveRel(rel, false)}
-                                className="p-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
+                                Áp dụng T{rel.proposed_vol}
                               </button>
                               <button
                                 type="button"
-                                title={
-                                  rel.is_locked
-                                    ? 'Mở khóa cặp xưng hô'
-                                    : 'Duyệt & Khóa cố định cho các tập sau'
-                                }
-                                aria-label={
-                                  rel.is_locked
-                                    ? `Mở khóa ${rel.source_name} tới ${rel.target_name}`
-                                    : `Khóa ${rel.source_name} tới ${rel.target_name}`
-                                }
+                                disabled={resolvingProposalId === rel.id}
                                 onClick={() =>
-                                  rel.is_locked
-                                    ? void handleToggleLock(rel)
-                                    : void handleApproveRel(rel, true)
+                                  void handleResolveProposal(rel, 'update_all')
                                 }
-                                className={`p-1.5 rounded-lg border transition-colors cursor-pointer ${
-                                  rel.is_locked
-                                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-300'
-                                    : 'border-emerald-600 bg-emerald-600 hover:bg-emerald-700 text-white'
-                                }`}
+                                className="!min-h-0 px-2 py-0.5 rounded-md text-[11px] font-medium border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                               >
-                                {rel.is_locked ? (
-                                  <Unlock className="w-3.5 h-3.5" />
-                                ) : (
-                                  <Lock className="w-3.5 h-3.5" />
-                                )}
+                                Cập nhật cũ
                               </button>
                               <button
                                 type="button"
-                                title="Xóa cặp quan hệ"
-                                aria-label={`Xóa ${rel.source_name} tới ${rel.target_name}`}
-                                onClick={() => void handleDeleteRel(rel)}
-                                className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                                disabled={resolvingProposalId === rel.id}
+                                onClick={() =>
+                                  void handleResolveProposal(rel, 'keep_old')
+                                }
+                                className="!min-h-0 px-2 py-0.5 rounded-md text-[11px] font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800 disabled:opacity-50 cursor-pointer whitespace-nowrap"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                Giữ cũ
                               </button>
                             </div>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                </div>
               </div>
             </div>
           )}

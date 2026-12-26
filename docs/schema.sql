@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS chapters (
     volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
     chapter_index INTEGER NOT NULL,
     title TEXT DEFAULT '',
+    translated_title TEXT NOT NULL DEFAULT '',
     raw_text TEXT NOT NULL,
     source_html TEXT DEFAULT '',            -- Bản HTML đã làm sạch từ EPUB cho chế độ Bản đọc
     masked_raw_text TEXT,                   -- Bản đã che từ nhạy cảm (nếu từng bị chặn)
@@ -206,7 +207,26 @@ CREATE TABLE IF NOT EXISTS nlp_dict_versions (
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
--- 13. Composite Indexes tối ưu truy vấn lọc/sắp xếp nặng (Đợt P & Đợt V)
+-- 13. Kho ảnh theo Tập (Đợt W)
+CREATE TABLE IF NOT EXISTS volume_images (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+    chapter_id INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+    side TEXT NOT NULL DEFAULT 'raw' CHECK (side IN ('raw', 'translated')),
+    filename TEXT NOT NULL,
+    original_name TEXT NOT NULL DEFAULT '',
+    display_order INTEGER NOT NULL DEFAULT 0,
+    width INTEGER NOT NULL DEFAULT 0,
+    height INTEGER NOT NULL DEFAULT 0,
+    orientation TEXT NOT NULL DEFAULT 'portrait' CHECK (orientation IN ('portrait', 'landscape', 'square')),
+    mime_type TEXT NOT NULL DEFAULT 'image/jpeg',
+    file_size INTEGER NOT NULL DEFAULT 0,
+    caption TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(volume_id, filename)
+);
+
+-- 14. Composite Indexes tối ưu truy vấn lọc/sắp xếp nặng (Đợt P, Đợt V & Đợt W)
 -- Lưu ý: idx_relationships_series_valid_vol được tạo trong init_db() sau bước migration valid_from_vol để tương thích DB cũ.
 CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status
     ON glossary_terms(series_id, status);
@@ -218,3 +238,5 @@ CREATE INDEX IF NOT EXISTS idx_replace_history_vol_id
     ON replace_history(volume_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_nlp_dict_versions_scope
     ON nlp_dict_versions(scope_key, lang, id DESC);
+CREATE INDEX IF NOT EXISTS idx_volume_images_vol_order
+    ON volume_images(volume_id, display_order ASC, id ASC);

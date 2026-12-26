@@ -1162,17 +1162,26 @@ export async function saveChapterTranslation(
   chapterId: number,
   translatedText: string,
   expectedUpdatedAt?: string | null,
+  translatedTitle?: string | null,
 ): Promise<{
   chapter_id: number
   status: string
   char_ratio: number
   translated_chars: number
+  translated_title?: string
   updated_at: string
 }> {
-  const { data } = await http.patch(`/api/chapters/${chapterId}/translation`, {
+  const payload: Record<string, unknown> = {
     translated_text: translatedText,
     expected_updated_at: expectedUpdatedAt ?? null,
-  })
+  }
+  if (translatedTitle !== undefined) {
+    payload.translated_title = translatedTitle
+  }
+  const { data } = await http.patch(
+    `/api/chapters/${chapterId}/translation`,
+    payload,
+  )
   return data
 }
 
@@ -1258,9 +1267,11 @@ export async function undoReplaceHistory(
 export async function previewDocxTranslationImport(
   volumeId: number,
   file: File,
+  options?: { keepPreamble?: boolean },
 ): Promise<import('../types').DocxTranslationPreviewResponse> {
   const form = new FormData()
   form.append('file', file)
+  form.append('keep_preamble', String(Boolean(options?.keepPreamble)))
   const { data } = await http.post<import('../types').DocxTranslationPreviewResponse>(
     `/api/volumes/${volumeId}/import-translations/preview`,
     form,
@@ -1271,11 +1282,19 @@ export async function previewDocxTranslationImport(
 
 export async function commitDocxTranslationImport(
   volumeId: number,
-  items: Array<{ chapter_id: number; translated_text: string }>,
+  items: Array<{
+    chapter_id: number
+    translated_text: string
+    translated_title?: string
+  }>,
+  options?: { prependTitleToBody?: boolean },
 ): Promise<import('../types').DocxTranslationCommitResponse> {
   const { data } = await http.post<import('../types').DocxTranslationCommitResponse>(
     `/api/volumes/${volumeId}/import-translations/commit`,
-    { items },
+    {
+      items,
+      prepend_title_to_body: Boolean(options?.prependTitleToBody),
+    },
   )
   return data
 }
@@ -1714,4 +1733,81 @@ export async function logoutLanSessionApi(): Promise<void> {
 
 export function getGlobalEventsUrl(): string {
   return `${baseURL}/api/events/stream`
+}
+
+// ---------- Batch W: Volume Image Shelf ----------
+
+export async function fetchVolumeImages(
+  volumeId: number,
+  params?: {
+    side?: 'all' | 'raw' | 'translated'
+    q?: string
+    chapter_id?: number | null
+    unused_only?: boolean
+    signal?: AbortSignal
+  },
+): Promise<import('../types').VolumeImageListResponse> {
+  const query: Record<string, string | number | boolean> = {}
+  if (params?.side && params.side !== 'all') query.side = params.side
+  if (params?.q?.trim()) query.q = params.q.trim()
+  if (params?.chapter_id) query.chapter_id = params.chapter_id
+  if (params?.unused_only) query.unused_only = true
+  const { data } = await http.get<import('../types').VolumeImageListResponse>(
+    `/api/volumes/${volumeId}/images`,
+    { params: query, signal: params?.signal },
+  )
+  return data
+}
+
+export async function uploadVolumeImagesApi(
+  volumeId: number,
+  files: File[],
+  options?: {
+    side?: import('../types').ImageSide
+    chapter_id?: number | null
+    caption?: string
+  },
+): Promise<import('../types').VolumeImageItem[]> {
+  const form = new FormData()
+  for (const f of files) {
+    form.append('files', f)
+  }
+  form.append('side', options?.side ?? 'translated')
+  if (options?.chapter_id) {
+    form.append('chapter_id', String(options.chapter_id))
+  }
+  if (options?.caption) {
+    form.append('caption', options.caption)
+  }
+  const { data } = await http.post<import('../types').VolumeImageItem[]>(
+    `/api/volumes/${volumeId}/images`,
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+  return data
+}
+
+export async function updateVolumeImageApi(
+  imageId: number,
+  payload: {
+    caption?: string
+    side?: import('../types').ImageSide
+    chapter_id?: number | null
+  },
+): Promise<import('../types').VolumeImageItem> {
+  const { data } = await http.patch<import('../types').VolumeImageItem>(
+    `/api/images/${imageId}`,
+    payload,
+  )
+  return data
+}
+
+export async function deleteVolumeImageApi(
+  imageId: number,
+  force = false,
+): Promise<import('../types').VolumeImageDeleteResponse> {
+  const { data } = await http.delete<
+    import('../types').VolumeImageDeleteResponse
+  >(`/api/images/${imageId}`, { params: force ? { force: true } : undefined })
+  return data
 }

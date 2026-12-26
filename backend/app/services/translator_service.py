@@ -1007,6 +1007,7 @@ def import_web_translation(
                 """
                 UPDATE chapters
                 SET title = ?,
+                    translated_title = ?,
                     translated_text = ?,
                     char_ratio = ?,
                     status = 'completed',
@@ -1015,13 +1016,14 @@ def import_web_translation(
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (extracted_title, restored_text, ratio, chapter_id),
+                (extracted_title, extracted_title, restored_text, ratio, chapter_id),
             )
         else:
             conn.execute(
                 """
                 UPDATE chapters
                 SET translated_text = ?,
+                    translated_title = CASE WHEN ? != '' THEN ? ELSE translated_title END,
                     char_ratio = ?,
                     status = 'completed',
                     used_slot = 'web_manual',
@@ -1029,7 +1031,7 @@ def import_web_translation(
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (restored_text, ratio, chapter_id),
+                (restored_text, extracted_title, extracted_title, ratio, chapter_id),
             )
 
     event_bus.publish(
@@ -1743,6 +1745,7 @@ class TranslationJobManager:
             rows = conn.execute(
                 """
                 SELECT id, volume_id, chapter_index, title,
+                       COALESCE(translated_title, '') AS translated_title,
                        LENGTH(raw_text) AS raw_chars,
                        LENGTH(translated_text) AS translated_chars,
                        CASE WHEN masked_raw_text IS NOT NULL AND TRIM(masked_raw_text) != '' THEN 1 ELSE 0 END AS has_mask,

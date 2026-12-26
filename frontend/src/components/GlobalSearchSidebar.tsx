@@ -157,7 +157,6 @@ export function GlobalSearchSidebar({
   const [replaceHistory, setReplaceHistory] = useState<ReplaceHistoryItem[]>([])
   const [historyOpen, setHistoryOpen] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null)
   const [result, setResult] = useState<VolumeSearchResponse | null>(null)
   const [collapsedChapters, setCollapsedChapters] = useState<
     Record<number, boolean>
@@ -203,7 +202,6 @@ export function GlobalSearchSidebar({
       ...prev,
       [targetScope]: { ...prev[targetScope], query: cleaned },
     }))
-    setFeedbackMsg(null)
   }, [open, incomingSeed, scope])
 
   useEffect(() => {
@@ -358,9 +356,6 @@ export function GlobalSearchSidebar({
     setErrorMsg(null)
     try {
       const res = await undoReplaceHistory(volume.id, hist.id)
-      setFeedbackMsg(
-        `Đã hoàn tác thay thế “${hist.find_text}” → “${hist.replace_text}” (${res.restored_chapters} chương).`,
-      )
       await refreshReplaceHistory(volume.id)
       onDidUndoReplace?.({ restoredChapters: res.restored_chapters })
       if (query) {
@@ -387,7 +382,6 @@ export function GlobalSearchSidebar({
     }
     setReplacing(true)
     setErrorMsg(null)
-    setFeedbackMsg(null)
     try {
       const res = await findReplaceVolume(volume.id, {
         find_text: query,
@@ -399,9 +393,6 @@ export function GlobalSearchSidebar({
         preserve_case: preserveCase,
         dry_run: false,
       })
-      setFeedbackMsg(
-        `Đã thay ${res.total_matches} vị trí trên ${res.chapters_affected} chương.`,
-      )
       onDidReplace?.({
         totalMatches: res.total_matches,
         chaptersAffected: res.chapters_affected,
@@ -563,9 +554,8 @@ export function GlobalSearchSidebar({
                     value={query}
                     onChange={(e) => {
                       setQuery(e.target.value)
-                      setFeedbackMsg(null)
                     }}
-                    placeholder={`Tìm trong ${scopeLabel.toLowerCase()}...`}
+                    placeholder="Nhập từ khóa để tìm..."
                     className="flex-1 min-w-0 bg-transparent text-xs text-slate-900 dark:text-zinc-100 focus:outline-none"
                   />
                   <div className="flex items-center gap-0.5 ml-1 shrink-0">
@@ -663,106 +653,116 @@ export function GlobalSearchSidebar({
               </div>
             </div>
 
-            {/* Live summary / feedback */}
+            {/* Live summary + compact Undo & History icons right-aligned on the same row */}
             <div className="flex items-center justify-between gap-2 text-[11px] px-1">
-              {loading ? (
-                <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Đang tìm...
-                </span>
-              ) : errorMsg ? (
-                <span className="text-rose-600 dark:text-rose-400 truncate" title={errorMsg}>
-                  {errorMsg}
-                </span>
-              ) : result ? (
-                <span className="text-slate-500 dark:text-zinc-400">
-                  <strong className="text-slate-800 dark:text-zinc-100">
-                    {result.total_matches.toLocaleString('vi-VN')}
-                  </strong>{' '}
-                  kết quả ·{' '}
-                  <strong className="text-slate-800 dark:text-zinc-100">
-                    {result.chapters_matched}
-                  </strong>{' '}
-                  chương
-                </span>
-              ) : (
-                <span className="text-slate-400">Gõ từ khóa để tìm tức thì</span>
-              )}
+              <div className="min-w-0 truncate">
+                {loading ? (
+                  <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Đang tìm...
+                  </span>
+                ) : errorMsg ? (
+                  <span
+                    className="text-rose-600 dark:text-rose-400 truncate"
+                    title={errorMsg}
+                  >
+                    {errorMsg}
+                  </span>
+                ) : (
+                  <span className="text-slate-500 dark:text-zinc-400">
+                    <strong className="text-slate-800 dark:text-zinc-100">
+                      {(result?.total_matches ?? 0).toLocaleString('vi-VN')}
+                    </strong>{' '}
+                    kết quả ·{' '}
+                    <strong className="text-slate-800 dark:text-zinc-100">
+                      {result?.chapters_matched ?? 0}
+                    </strong>{' '}
+                    chương
+                  </span>
+                )}
+              </div>
 
-              {showReplacePreview && result && result.total_matches > 0 && (
-                <span className="text-[10px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
-                  Đang xem trước
-                </span>
-              )}
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  data-global-search-undo-btn="1"
+                  disabled={
+                    replaceHistory.length === 0 || undoingHistoryId !== null
+                  }
+                  onClick={() => {
+                    if (replaceHistory[0]) {
+                      void handleUndoReplaceItem(replaceHistory[0])
+                    }
+                  }}
+                  title={
+                    replaceHistory[0]
+                      ? `Hoàn tác thay thế gần nhất: “${replaceHistory[0].find_text}” → “${replaceHistory[0].replace_text || '(xóa)'}”`
+                      : 'Chưa có lượt thay thế nào để hoàn tác'
+                  }
+                  aria-label="Hoàn tác thay thế gần nhất"
+                  className="!min-h-0 p-1 rounded-md text-amber-700 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/20 disabled:opacity-30 cursor-pointer transition-colors"
+                >
+                  {undoingHistoryId === replaceHistory[0]?.id ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-global-search-history-btn="1"
+                  disabled={replaceHistory.length === 0}
+                  onClick={() => setHistoryOpen((o) => !o)}
+                  title={
+                    replaceHistory.length > 0
+                      ? `Lịch sử hoàn tác (${replaceHistory.length} lượt gần nhất)`
+                      : 'Chưa có lịch sử hoàn tác'
+                  }
+                  aria-label="Lịch sử hoàn tác"
+                  aria-expanded={historyOpen}
+                  className={`!min-h-0 inline-flex items-center gap-0.5 px-1 py-1 rounded-md text-[10px] font-mono font-semibold disabled:opacity-30 cursor-pointer transition-colors ${
+                    historyOpen
+                      ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300'
+                      : 'text-slate-500 dark:text-zinc-400 hover:bg-slate-200/70 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <History className="w-3.5 h-3.5" />
+                  {replaceHistory.length > 0 && (
+                    <span>{replaceHistory.length}</span>
+                  )}
+                </button>
+              </div>
             </div>
 
-            {feedbackMsg && (
-              <div className="px-2 py-1 rounded-lg bg-emerald-50 dark:bg-emerald-500/15 border border-emerald-200 dark:border-emerald-500/30 text-[11px] font-medium text-emerald-700 dark:text-emerald-300">
-                {feedbackMsg}
-              </div>
-            )}
-
-            {/* Replace Undo bar (last 10 per volume persisted in SQLite) */}
-            {replaceHistory.length > 0 && (
-              <div className="pt-1 border-t border-slate-200/70 dark:border-zinc-800/80 space-y-1">
-                <div className="flex items-center justify-between gap-1.5">
-                  <button
-                    type="button"
-                    data-global-search-undo-btn="1"
-                    disabled={undoingHistoryId !== null}
-                    onClick={() => void handleUndoReplaceItem(replaceHistory[0])}
-                    title={`Hoàn tác lần thay thế gần nhất: “${replaceHistory[0].find_text}” → “${replaceHistory[0].replace_text}”`}
-                    className="!min-h-0 inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-amber-300 dark:border-amber-500/40 bg-amber-50/80 dark:bg-amber-500/10 hover:bg-amber-100 dark:hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-[11px] font-semibold cursor-pointer disabled:opacity-45 truncate"
+            {historyOpen && replaceHistory.length > 0 && (
+              <div className="max-h-36 overflow-y-auto space-y-1 pt-1 border-t border-slate-200/70 dark:border-zinc-800/80">
+                {replaceHistory.map((h) => (
+                  <div
+                    key={h.id}
+                    className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 text-[10px]"
                   >
-                    {undoingHistoryId === replaceHistory[0].id ? (
-                      <Loader2 className="w-3 h-3 animate-spin shrink-0" />
-                    ) : (
-                      <RotateCcw className="w-3 h-3 shrink-0" />
-                    )}
-                    <span className="truncate">Hoàn tác thay thế</span>
-                  </button>
-                  {replaceHistory.length > 1 && (
+                    <div className="min-w-0 truncate text-slate-600 dark:text-zinc-300">
+                      <span className="line-through text-rose-600 dark:text-rose-400">
+                        {h.find_text}
+                      </span>{' '}
+                      →{' '}
+                      <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        {h.replace_text || '(xóa)'}
+                      </span>{' '}
+                      <span className="text-slate-400">
+                        ({h.total_matches} · {h.chapters_affected} ch.)
+                      </span>
+                    </div>
                     <button
                       type="button"
-                      onClick={() => setHistoryOpen((o) => !o)}
-                      className="!min-h-0 inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[10px] font-medium text-slate-500 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                      disabled={undoingHistoryId !== null}
+                      onClick={() => void handleUndoReplaceItem(h)}
+                      className="!min-h-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-semibold hover:bg-amber-200 cursor-pointer shrink-0"
                     >
-                      <History className="w-3 h-3" />
-                      {replaceHistory.length}
+                      Hoàn tác
                     </button>
-                  )}
-                </div>
-                {historyOpen && (
-                  <div className="max-h-36 overflow-y-auto space-y-1 pt-0.5">
-                    {replaceHistory.map((h) => (
-                      <div
-                        key={h.id}
-                        className="flex items-center justify-between gap-1.5 px-2 py-1 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200/80 dark:border-zinc-800 text-[10px]"
-                      >
-                        <div className="min-w-0 truncate text-slate-600 dark:text-zinc-300">
-                          <span className="line-through text-rose-600 dark:text-rose-400">
-                            {h.find_text}
-                          </span>{' '}
-                          →{' '}
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            {h.replace_text || '(xóa)'}
-                          </span>{' '}
-                          <span className="text-slate-400">
-                            ({h.total_matches} · {h.chapters_affected} ch.)
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={undoingHistoryId !== null}
-                          onClick={() => void handleUndoReplaceItem(h)}
-                          className="!min-h-0 px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 font-semibold hover:bg-amber-200 cursor-pointer shrink-0"
-                        >
-                          Hoàn tác
-                        </button>
-                      </div>
-                    ))}
                   </div>
-                )}
+                ))}
               </div>
             )}
           </div>
@@ -771,12 +771,8 @@ export function GlobalSearchSidebar({
           {/* Results tree */}
           <div className="flex-1 min-h-0 overflow-y-auto divide-y divide-slate-100 dark:divide-zinc-800/80">
             {!query ? (
-              <div className="p-5 text-center text-xs text-slate-400 space-y-1.5">
-                <p>Nhập từ khóa vào ô trên để tìm nhanh trong toàn bộ tập.</p>
-                <p className="text-[11px]">
-                  Gõ thêm vào ô <strong>Thay thế bằng</strong> để xem trước trực
-                  tiếp dạng gạch ngang → chữ mới ngay bên dưới.
-                </p>
+              <div className="p-5 text-center text-xs text-slate-400">
+                Nhập từ khóa để tìm trong tập hiện tại.
               </div>
             ) : result && result.chapters.length === 0 ? (
               <div className="p-6 text-center text-xs text-slate-400">

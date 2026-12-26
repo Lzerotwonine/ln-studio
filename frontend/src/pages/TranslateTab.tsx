@@ -2384,7 +2384,7 @@ export function TranslateTab({
                       500,
                     )
                   }
-                  placeholder="Dán 1 đoạn tiếng Việt bạn đã biên tập ưng ý nhất để làm chuẩn giọng văn..."
+                  placeholder="Dán đoạn mẫu thể hiện văn phong mong muốn..."
                   className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
                 />
               </div>
@@ -3291,7 +3291,7 @@ export function TranslateTab({
                     type="text"
                     value={suggestGenreHint}
                     onChange={(e) => setSuggestGenreHint(e.target.value)}
-                    placeholder="VD: Dark fantasy u ám, hài hước đời thường, chiến thuật game..."
+                    placeholder="VD: Giả tưởng u ám, hài hước đời thường..."
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
@@ -3303,7 +3303,7 @@ export function TranslateTab({
                     type="text"
                     value={suggestSampleText}
                     onChange={(e) => setSuggestSampleText(e.target.value)}
-                    placeholder="Để trống để hệ thống tự chọn 1–2 chương mẫu tốt nhất..."
+                    placeholder="Để trống để tự chọn chương mẫu..."
                     className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>

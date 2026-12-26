@@ -337,7 +337,7 @@ export function ChapterManagerPanel({
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-500/25 cursor-pointer"
             >
               <FileUp className="w-3.5 h-3.5" />
-              Nhập bản dịch (.docx)
+              Nhập bản dịch
             </button>
           )}
 
@@ -599,7 +599,7 @@ export function ChapterManagerPanel({
                   required
                   value={pasteRaw}
                   onChange={(e) => setPasteRaw(e.target.value)}
-                  placeholder="Dán nội dung chương tiếng Nhật / Trung / Hàn vào đây..."
+                  placeholder="Dán nội dung chương gốc vào đây..."
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-serif text-sm"
                 />
               </div>

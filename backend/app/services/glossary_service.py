@@ -1944,7 +1944,7 @@ def import_glossary_tabular(
     file_bytes: bytes,
     *,
     default_status: str = "approved",
-    duplicate_mode: str = "upsert",
+    duplicate_mode: str = "update_unapproved",
     default_first_seen_vol: int = 0,
     force_default_status: bool = True,
     preserve_file_status: bool = False,
@@ -1952,15 +1952,21 @@ def import_glossary_tabular(
     has_header: bool | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, int]:
-    """Import TSV or CSV glossary file (including 2-step historical Excel sync, preserve-status mode & custom column mapping)."""
+    """Import TSV or CSV glossary file with 3 duplicate modes:
+    - 'skip': skip all existing terms
+    - 'update_unapproved': update existing new/translated/ignored terms while protecting approved terms & frequencies
+    - 'overwrite_all' (alias 'upsert'): update all existing terms (including approved) without blanking empty columns or overwriting frequencies
+    """
     effective_preserve = (
         bool(preserve_file_status)
         or str(default_status or "").strip().lower() == "keep"
     )
     if default_status not in VALID_GLOSSARY_STATUSES:
         default_status = "approved"
-    if duplicate_mode not in ("skip", "upsert"):
-        duplicate_mode = "upsert"
+    if duplicate_mode == "upsert":
+        duplicate_mode = "overwrite_all"
+    if duplicate_mode not in ("skip", "update_unapproved", "overwrite_all"):
+        duplicate_mode = "update_unapproved"
     fallback_vol = max(0, int(default_first_seen_vol))
 
     _delimiter, rows = _parse_tabular_rows(filename, file_bytes)
@@ -2044,12 +2050,15 @@ def import_glossary_tabular(
                 first_vol = fallback_vol
 
             existing = conn.execute(
-                "SELECT id, first_seen_vol FROM glossary_terms WHERE series_id = ? AND normalized_key = ?",
+                "SELECT id, status, first_seen_vol FROM glossary_terms WHERE series_id = ? AND normalized_key = ?",
                 (series_id, norm),
             ).fetchone()
 
             if existing is not None:
                 if duplicate_mode == "skip":
+                    skipped += 1
+                    continue
+                if duplicate_mode == "update_unapproved" and str(existing["status"]) == "approved":
                     skipped += 1
                     continue
                 next_first_vol = min(int(existing["first_seen_vol"]), first_vol)
