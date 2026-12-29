@@ -416,6 +416,8 @@ export interface ChapterSummary {
   chapter_index: number
   title: string
   translated_title?: string
+  is_continuation?: boolean
+  include_in_toc?: boolean
   char_count: number
   raw_chars: number
   translated_chars: number
@@ -432,6 +434,8 @@ export interface ChapterDetail {
   chapter_index: number
   title: string
   translated_title?: string
+  is_continuation?: boolean
+  include_in_toc?: boolean
   raw_text: string
   translated_text: string
   status: string
@@ -1469,6 +1473,7 @@ export interface DocxTranslationSectionItem {
   char_count: number
   preview: string
   content: string
+  is_preamble?: boolean
 }
 
 export interface DocxTranslationRawChapterItem {
@@ -1477,6 +1482,12 @@ export interface DocxTranslationRawChapterItem {
   title: string
   raw_text_chars: number
   is_image_only: boolean
+  is_continuation?: boolean
+  include_in_toc?: boolean
+  is_auxiliary?: boolean
+  group_id?: number
+  group_size?: number
+  part_in_group?: number
   has_existing_translation: boolean
 }
 
@@ -1537,6 +1548,8 @@ export interface VolumeImageItem {
   file_size: number
   caption: string
   used_in_chapters: number[]
+  used_in_raw_chapters?: number[]
+  used_in_tr_chapters?: number[]
   created_at: string
 }
 

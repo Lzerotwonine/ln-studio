@@ -210,10 +210,10 @@ def test_epub_toc_grouping_merges_frontmatter_and_midchapter_images(isolated_env
     # Ch2 => 1 chapter; Afterword => 1 chapter. Total = 4 (not 9!).
     assert len(parsed) == 4, f"Expected 4 grouped chapters, got {len(parsed)}: {[c[0] for c in parsed]}"
 
-    # All 6 images preserved in exact top-to-bottom order (with hash suffixes from _sanitize_media_filename)
+    # All 6 images preserved in exact top-to-bottom order (with raw_ prefix + hash suffixes)
     all_content = "\n".join(c[1] for c in parsed)
     pos = [
-        all_content.find(f"images/{prefix}_")
+        all_content.find(f"images/raw_{prefix}_")
         for prefix in ("cover", "plate1", "plate2", "ch1_a", "ch1_b", "ch2_a")
     ]
     assert all(p >= 0 for p in pos), f"Missing image markdown references: {pos}\n{all_content}"
@@ -222,8 +222,8 @@ def test_epub_toc_grouping_merges_frontmatter_and_midchapter_images(isolated_env
     # Chapter 1 must contain BOTH ch1_a and mid-chapter ch1_b plus continuation prose
     ch1_title, ch1_text, _ch1_html = parsed[1]
     assert "第一章" in ch1_title
-    assert "images/ch1_a_" in ch1_text
-    assert "images/ch1_b_" in ch1_text
+    assert "images/raw_ch1_a_" in ch1_text
+    assert "images/raw_ch1_b_" in ch1_text
     assert "直継" in ch1_text
 
     # Also verify full API import creates volume_images rows in order
@@ -250,11 +250,11 @@ def test_epub_toc_grouping_merges_frontmatter_and_midchapter_images(isolated_env
     assert payload["raw_count"] == 6
     assert payload["translated_count"] == 0
     prefixes = [item["filename"].rsplit("_", 1)[0] for item in payload["items"]]
-    assert prefixes == ["cover", "plate1", "plate2", "ch1_a", "ch1_b", "ch2_a"]
+    assert prefixes == ["raw_cover", "raw_plate1", "raw_plate2", "raw_ch1_a", "raw_ch1_b", "raw_ch2_a"]
     # Orientation metadata detected via Pillow
     orientations = {item["filename"].rsplit("_", 1)[0]: item["orientation"] for item in payload["items"]}
-    assert orientations["cover"] == "portrait"
-    assert orientations["plate2"] == "landscape"
+    assert orientations["raw_cover"] == "portrait"
+    assert orientations["raw_plate2"] == "landscape"
 
 
 # ---------------------------------------------------------------------------

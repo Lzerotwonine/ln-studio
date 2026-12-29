@@ -295,7 +295,13 @@ export async function createManualChapter(
 
 export async function updateChapter(
   chapterId: number,
-  payload: { title?: string; raw_text?: string },
+  payload: {
+    title?: string
+    translated_title?: string
+    is_continuation?: boolean
+    include_in_toc?: boolean
+    raw_text?: string
+  },
 ): Promise<ChapterSummary> {
   const { data } = await http.patch<ChapterSummary>(
     `/api/chapters/${chapterId}`,
@@ -320,6 +326,7 @@ export async function mergeChapterNext(chapterId: number): Promise<{
   chapter_index: number
   title: string
   raw_chars: number
+  translated_chars?: number
   total_chapters: number
 }> {
   const { data } = await http.post(`/api/chapters/${chapterId}/merge-next`)
@@ -328,7 +335,12 @@ export async function mergeChapterNext(chapterId: number): Promise<{
 
 export async function splitChapterAtOffset(
   chapterId: number,
-  payload: { split_offset: number; second_title?: string },
+  payload: {
+    split_offset: number
+    second_title?: string
+    translated_split_offset?: number | null
+    mark_continuation?: boolean
+  },
 ): Promise<{
   first_chapter_id: number
   second_chapter_id: number

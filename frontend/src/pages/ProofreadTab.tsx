@@ -465,6 +465,8 @@ function loadSavedProofreadSyncScroll(): boolean {
 }
 
 const PROOFREAD_INCLUDE_UNAPPROVED_KEY = 'ln-studio-proofread-include-unapproved'
+const PROOFREAD_RAW_VIEW_MODE_KEY = 'ln-studio-proofread-raw-view-mode'
+const PROOFREAD_TR_VIEW_MODE_KEY = 'ln-studio-proofread-tr-view-mode'
 
 function loadSavedIncludeUnapproved(): boolean {
   if (typeof window === 'undefined') return false
@@ -474,6 +476,28 @@ function loadSavedIncludeUnapproved(): boolean {
   } catch {
     return false
   }
+}
+
+function loadSavedRawViewMode(): RawViewMode {
+  if (typeof window === 'undefined') return 'markdown'
+  try {
+    const raw = window.localStorage.getItem(PROOFREAD_RAW_VIEW_MODE_KEY)
+    if (raw === 'reader' || raw === 'markdown') return raw
+  } catch {
+    // ignore
+  }
+  return 'markdown'
+}
+
+function loadSavedTrViewMode(): 'edit' | 'preview' {
+  if (typeof window === 'undefined') return 'edit'
+  try {
+    const raw = window.localStorage.getItem(PROOFREAD_TR_VIEW_MODE_KEY)
+    if (raw === 'preview' || raw === 'edit') return raw
+  } catch {
+    // ignore
+  }
+  return 'edit'
 }
 
 interface SavedChapterScroll {
@@ -782,16 +806,32 @@ export function ProofreadTab({
   }, [viewport.canSideBySideProofread, layoutMode])
   const [showDiffMarkers, setShowDiffMarkers] = useState(true)
   const [diffIssueCursor, setDiffIssueCursor] = useState(-1)
-  const [rawViewMode, setRawViewMode] = useState<RawViewMode>(
-    restoreContext ? restoreContext.rawViewMode : 'markdown',
+  const [rawViewMode, setRawViewMode] = useState<RawViewMode>(() =>
+    restoreContext ? restoreContext.rawViewMode : loadSavedRawViewMode(),
   )
-  const [viewMode, setViewMode] = useState<'edit' | 'preview'>(
-    restoreContext?.viewMode ?? 'edit',
+  const [viewMode, setViewMode] = useState<'edit' | 'preview'>(() =>
+    restoreContext?.viewMode ?? loadSavedTrViewMode(),
   )
   const [syncScroll, setSyncScroll] = useState<boolean>(
     loadSavedProofreadSyncScroll,
   )
   const [fontSize, setFontSize] = useState<number>(loadSavedProofreadFontSize)
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PROOFREAD_RAW_VIEW_MODE_KEY, rawViewMode)
+    } catch {
+      // ignore
+    }
+  }, [rawViewMode])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PROOFREAD_TR_VIEW_MODE_KEY, viewMode)
+    } catch {
+      // ignore
+    }
+  }, [viewMode])
 
   useEffect(() => {
     try {
@@ -2738,11 +2778,10 @@ export function ProofreadTab({
     if (activeChapterId !== null && draftText !== savedText) {
       await commitSave(activeChapterId, draftText)
     }
-    // Switching to another chapter resets panes to top and defaults Raw view to Markdown
+    // Switching to another chapter resets panes to top while preserving chosen reading/edit modes
     explicitChapterSwitchRef.current = true
     saveChapterScrollPositions(nextChapterId, 0, 0, 1, 0, volumeId)
     lastStableAnchorRef.current = null
-    setRawViewMode('markdown')
     if (sharedScrollRef.current) sharedScrollRef.current.scrollTop = 0
     if (rawScrollRef.current) rawScrollRef.current.scrollTop = 0
     editorRef.current?.setScrollTop(0)
@@ -3879,6 +3918,8 @@ export function ProofreadTab({
   const renderRawMarkdownWithSearch = () => {
     const counter = { current: 0 }
     const baseRe = rawSearchCompiled.re
+    const rawImgDecoRe =
+      /(!\[[^\]\n]*\])(\((?:images\/[^/\s)]+|\/api\/media\/vol_\d+\/[^/\s)]+|https?:\/\/[^\s)]+)\))/g
     const renderUnifiedRawLine = (
       lineObj: (typeof rawMarkdownLines)[number],
     ): React.ReactNode => {
@@ -3903,7 +3944,28 @@ export function ProofreadTab({
         }
       }
 
-      if (searchSpans.length === 0) {
+      const imageSpans: Array<{
+        start: number
+        end: number
+        part: 'alt' | 'src'
+      }> = []
+      if (fullText && fullText.includes('![')) {
+        rawImgDecoRe.lastIndex = 0
+        let im: RegExpExecArray | null
+        while ((im = rawImgDecoRe.exec(fullText)) !== null) {
+          const altStart = im.index
+          const altEnd = altStart + im[1].length
+          const srcEnd = altEnd + im[2].length
+          if (altEnd > altStart) {
+            imageSpans.push({ start: altStart, end: altEnd, part: 'alt' })
+          }
+          if (srcEnd > altEnd) {
+            imageSpans.push({ start: altEnd, end: srcEnd, part: 'src' })
+          }
+        }
+      }
+
+      if (searchSpans.length === 0 && imageSpans.length === 0) {
         return lineObj.segments.map((seg, idx) =>
           seg.term ? (
             <mark
@@ -3956,6 +4018,10 @@ export function ProofreadTab({
         cutSet.add(s.start)
         cutSet.add(s.end)
       }
+      for (const im of imageSpans) {
+        cutSet.add(im.start)
+        cutSet.add(im.end)
+      }
       const cuts = Array.from(cutSet).sort((a, b) => a - b)
       const activeSearchNorm =
         rawMatchCount > 0
@@ -3970,6 +4036,7 @@ export function ProofreadTab({
         const sliceText = fullText.slice(s, e)
         const gSpan = glossarySpans.find((g) => g.start <= s && g.end >= e)
         const mSpan = searchSpans.find((m) => m.start <= s && m.end >= e)
+        const imSpan = imageSpans.find((im) => im.start <= s && im.end >= e)
         let inner: React.ReactNode = sliceText
         if (mSpan) {
           const isFirstChunk = s === mSpan.start
@@ -3987,7 +4054,21 @@ export function ProofreadTab({
             </mark>
           )
         }
-        if (gSpan?.term) {
+        if (imSpan) {
+          nodes.push(
+            <span
+              key={`u-${i}`}
+              data-raw-img-part={imSpan.part}
+              className={
+                imSpan.part === 'alt'
+                  ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                  : 'text-orange-600 dark:text-orange-400 break-all'
+              }
+            >
+              {inner}
+            </span>,
+          )
+        } else if (gSpan?.term) {
           const termObj = gSpan.term
           nodes.push(
             <mark

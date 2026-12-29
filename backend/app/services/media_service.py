@@ -158,10 +158,13 @@ def sync_volume_images(
 
         # First-seen metadata from chapter texts (strict top-to-bottom order)
         ref_meta: dict[str, dict[str, Any]] = {}
+        raw_ref_set: set[str] = set()
+        tr_ref_set: set[str] = set()
         order_seq = 0
         for ch in ch_rows:
             ch_id = int(ch["id"])
             for fname in _extract_image_refs(str(ch["raw_text"] or "")):
+                raw_ref_set.add(fname)
                 if fname not in ref_meta:
                     order_seq += 1
                     ref_meta[fname] = {
@@ -170,6 +173,7 @@ def sync_volume_images(
                         "display_order": order_seq,
                     }
             for fname in _extract_image_refs(str(ch["translated_text"] or "")):
+                tr_ref_set.add(fname)
                 if fname not in ref_meta:
                     order_seq += 1
                     ref_meta[fname] = {
@@ -200,6 +204,9 @@ def sync_volume_images(
         for fname, fpath in disk_files.items():
             meta = ref_meta.get(fname)
             existing = existing_by_name.get(fname)
+            is_tr_by_source = fname.lower().startswith("tr_") or (
+                fname in tr_ref_set and fname not in raw_ref_set
+            )
 
             if existing is None:
                 raw_bytes = fpath.read_bytes()
@@ -217,12 +224,12 @@ def sync_volume_images(
                 if meta is not None:
                     d_order = meta["display_order"]
                     ch_id = meta["chapter_id"]
-                    side = meta["side"]
+                    side = "translated" if is_tr_by_source else meta["side"]
                 else:
                     next_unassigned_order += 1
                     d_order = next_unassigned_order
                     ch_id = None
-                    side = "raw"
+                    side = "translated" if is_tr_by_source else "raw"
 
                 conn.execute(
                     """
@@ -267,6 +274,10 @@ def sync_volume_images(
                         )
                     except ValueError:
                         pass
+                # NEVER downgrade side='translated' back to 'raw'; auto-heal legacy translated-only or tr_* files
+                if str(existing["side"] or "raw") != "translated" and is_tr_by_source:
+                    updates.append("side = ?")
+                    params.append("translated")
                 if meta is not None:
                     if existing["chapter_id"] != meta["chapter_id"]:
                         updates.append("chapter_id = ?")
@@ -295,12 +306,16 @@ def _format_image_item(
     chapter_index_by_id: dict[int, int],
     used_chapters_by_fname: dict[str, list[int]],
     seq_in_chapter: int,
+    used_raw_by_fname: dict[str, list[int]] | None = None,
+    used_tr_by_fname: dict[str, list[int]] | None = None,
 ) -> dict[str, Any]:
     fname = str(row["filename"])
     vol_id = int(row["volume_id"])
     ch_id = int(row["chapter_id"]) if row.get("chapter_id") is not None else None
     ch_idx = chapter_index_by_id.get(ch_id) if ch_id is not None else None
     used_chs = used_chapters_by_fname.get(fname, [])
+    used_raw_chs = (used_raw_by_fname or {}).get(fname, [])
+    used_tr_chs = (used_tr_by_fname or {}).get(fname, [])
     if ch_idx is None and used_chs:
         ch_idx = used_chs[0]
 
@@ -330,6 +345,8 @@ def _format_image_item(
         "file_size": int(row["file_size"] or 0),
         "caption": str(row["caption"] or ""),
         "used_in_chapters": used_chs,
+        "used_in_raw_chapters": used_raw_chs,
+        "used_in_tr_chapters": used_tr_chs,
         "created_at": str(row["created_at"] or ""),
     }
 
@@ -415,14 +432,19 @@ def list_volume_images(
 
         chapter_index_by_id: dict[int, int] = {}
         used_chapters_by_fname: dict[str, list[int]] = {}
+        used_raw_by_fname: dict[str, list[int]] = {}
+        used_tr_by_fname: dict[str, list[int]] = {}
         for ch in ch_rows:
             cid = int(ch["id"])
             cidx = int(ch["chapter_index"])
             chapter_index_by_id[cid] = cidx
-            seen_in_ch = set(_extract_image_refs(str(ch["raw_text"] or ""))) | set(
-                _extract_image_refs(str(ch["translated_text"] or ""))
-            )
-            for fname in seen_in_ch:
+            raw_set = set(_extract_image_refs(str(ch["raw_text"] or "")))
+            tr_set = set(_extract_image_refs(str(ch["translated_text"] or "")))
+            for fname in raw_set:
+                used_raw_by_fname.setdefault(fname, []).append(cidx)
+            for fname in tr_set:
+                used_tr_by_fname.setdefault(fname, []).append(cidx)
+            for fname in raw_set | tr_set:
                 used_chapters_by_fname.setdefault(fname, []).append(cidx)
 
         img_rows = conn.execute(
@@ -467,6 +489,8 @@ def list_volume_images(
                 volume_number=volume_number,
                 chapter_index_by_id=chapter_index_by_id,
                 used_chapters_by_fname=used_chapters_by_fname,
+                used_raw_by_fname=used_raw_by_fname,
+                used_tr_by_fname=used_tr_by_fname,
                 seq_in_chapter=seq_in_ch,
             )
         )

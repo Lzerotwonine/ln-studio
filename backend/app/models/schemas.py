@@ -428,6 +428,8 @@ class ChapterSummaryResponse(BaseModel):
     chapter_index: int
     title: str
     translated_title: str = ""
+    is_continuation: bool = False
+    include_in_toc: bool = True
     char_count: int
     raw_chars: int = 0
     translated_chars: int = 0
@@ -442,17 +444,22 @@ class ChapterCreateRequest(BaseModel):
     title: str = Field(default="", max_length=255)
     raw_text: str = Field(..., min_length=1)
     insert_after_index: int | None = Field(default=None, ge=0)
+    include_in_toc: bool = True
 
 
 class ChapterUpdateRequest(BaseModel):
     title: str | None = Field(default=None, max_length=255)
     translated_title: str | None = Field(default=None, max_length=255)
+    is_continuation: bool | None = None
+    include_in_toc: bool | None = None
     raw_text: str | None = None
 
 
 class ChapterSplitRequest(BaseModel):
     split_offset: int = Field(..., ge=1)
     second_title: str = Field(default="", max_length=255)
+    translated_split_offset: int | None = Field(default=None, ge=0)
+    mark_continuation: bool = True
 
 
 class ChapterMergeResponse(BaseModel):
@@ -461,6 +468,7 @@ class ChapterMergeResponse(BaseModel):
     chapter_index: int
     title: str
     raw_chars: int
+    translated_chars: int = 0
     total_chapters: int
 
 
@@ -478,6 +486,8 @@ class ChapterDetailResponse(BaseModel):
     chapter_index: int
     title: str
     translated_title: str = ""
+    is_continuation: bool = False
+    include_in_toc: bool = True
     raw_text: str
     source_html: str = ""
     translated_text: str
@@ -1257,6 +1267,7 @@ class DocxTranslationSectionItem(BaseModel):
     char_count: int
     preview: str
     content: str
+    is_preamble: bool = False
 
 
 class DocxTranslationRawChapterItem(BaseModel):
@@ -1265,6 +1276,12 @@ class DocxTranslationRawChapterItem(BaseModel):
     title: str
     raw_text_chars: int
     is_image_only: bool = False
+    is_continuation: bool = False
+    include_in_toc: bool = True
+    is_auxiliary: bool = False
+    group_id: int = 0
+    group_size: int = 1
+    part_in_group: int = 1
     has_existing_translation: bool = False
 
 
@@ -1408,6 +1425,8 @@ class VolumeImageItem(BaseModel):
     file_size: int = 0
     caption: str = ""
     used_in_chapters: list[int] = Field(default_factory=list)
+    used_in_raw_chapters: list[int] = Field(default_factory=list)
+    used_in_tr_chapters: list[int] = Field(default_factory=list)
     created_at: str = ""
 
 

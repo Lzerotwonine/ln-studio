@@ -1326,6 +1326,56 @@ def init_db(db_path: Path | str | None = None) -> Path:
             """
         )
 
+        # Idempotent schema migration (Batch X): chapters.is_continuation + chapters.include_in_toc
+        ch_cols_x = {
+            r["name"] for r in conn.execute("PRAGMA table_info(chapters)").fetchall()
+        }
+        added_is_cont = False
+        added_inc_toc = False
+        if "is_continuation" not in ch_cols_x:
+            conn.execute(
+                "ALTER TABLE chapters ADD COLUMN is_continuation INTEGER NOT NULL DEFAULT 0"
+            )
+            added_is_cont = True
+        if "include_in_toc" not in ch_cols_x:
+            conn.execute(
+                "ALTER TABLE chapters ADD COLUMN include_in_toc INTEGER NOT NULL DEFAULT 1"
+            )
+            added_inc_toc = True
+        if added_is_cont or added_inc_toc:
+            import re as _re
+
+            _split_cont_re = _re.compile(
+                r"\s*(?:\((?:phần|part)\s*([2-9]|\d{2,})(?:\s*/\s*\d+)?\)|\(([2-9]|\d{2,})\s*/\s*\d+\)|-\s*(?:phần|part)\s*([2-9]|\d{2,}))\s*$",
+                _re.IGNORECASE,
+            )
+            _aux_title_re = _re.compile(
+                r"^(?:表紙|カバー|口絵|扉|目次|奥付|本扉|カラー口絵|cover|title\s*page|table\s*of\s*contents|toc|colophon|copyright|bìa(?:\s*sách|\s*&\s*.*)?|mục\s*lục)$",
+                _re.IGNORECASE,
+            )
+            _img_tag_re = _re.compile(r"!\[[^\]]*\]\([^)\n]+\)")
+            rows_ch = conn.execute(
+                "SELECT id, title, raw_text, COALESCE(translated_title, '') AS translated_title FROM chapters"
+            ).fetchall()
+            for row_ch in rows_ch:
+                ch_id = int(row_ch["id"])
+                ch_title = str(row_ch["title"] or "").strip()
+                tr_title = str(row_ch["translated_title"] or "").strip()
+                raw_txt = str(row_ch["raw_text"] or "")
+                pure_len = len(_img_tag_re.sub("", raw_txt).strip())
+                is_cont = 1 if (added_is_cont and _split_cont_re.search(ch_title)) else 0
+                inc_toc = 1
+                if added_inc_toc:
+                    if _aux_title_re.match(ch_title) or (
+                        pure_len < 50 and not tr_title
+                    ):
+                        inc_toc = 0
+                if is_cont == 1 or inc_toc == 0:
+                    conn.execute(
+                        "UPDATE chapters SET is_continuation = ?, include_in_toc = ? WHERE id = ?",
+                        (is_cont, inc_toc, ch_id),
+                    )
+
         # Idempotent composite indexes for heavy filter/sort queries (Batch P, V & W)
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_glossary_terms_series_status ON glossary_terms(series_id, status)"

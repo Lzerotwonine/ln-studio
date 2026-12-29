@@ -981,13 +981,19 @@ def import_web_translation(
 
     with db_session(db_path) as conn:
         row = conn.execute(
-            "SELECT id, volume_id, chapter_index, title, raw_text, masked_raw_text FROM chapters WHERE id = ?",
+            """
+            SELECT id, volume_id, chapter_index, title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   raw_text, masked_raw_text
+            FROM chapters WHERE id = ?
+            """,
             (chapter_id,),
         ).fetchone()
         if row is None:
             raise LookupError("Không tìm thấy chương.")
 
         volume_id_val = int(row["volume_id"])
+        is_cont = bool(row["is_continuation"])
         raw_text = str(row["raw_text"] or "")
         src_ref = str(row["masked_raw_text"] or raw_text)
         chapter_index = int(row["chapter_index"])
@@ -1001,7 +1007,7 @@ def import_web_translation(
         restored_count = max(0, len(images) - missing_count)
         ratio = _compute_char_ratio(src_ref, restored_text)
 
-        should_update_title = bool(update_title and extracted_title)
+        should_update_title = bool(update_title and extracted_title and not is_cont)
         if should_update_title:
             conn.execute(
                 """
@@ -1019,6 +1025,7 @@ def import_web_translation(
                 (extracted_title, extracted_title, restored_text, ratio, chapter_id),
             )
         else:
+            effective_tr_title = "" if is_cont else extracted_title
             conn.execute(
                 """
                 UPDATE chapters
@@ -1031,7 +1038,7 @@ def import_web_translation(
                     updated_at = CURRENT_TIMESTAMP
                 WHERE id = ?
                 """,
-                (restored_text, extracted_title, extracted_title, ratio, chapter_id),
+                (restored_text, effective_tr_title, effective_tr_title, ratio, chapter_id),
             )
 
     event_bus.publish(

@@ -103,6 +103,7 @@ def add_manual_chapter(
             title=payload.title,
             raw_text=payload.raw_text,
             insert_after_index=payload.insert_after_index,
+            include_in_toc=payload.include_in_toc,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -118,6 +119,8 @@ def get_chapter_detail(chapter_id: int) -> ChapterDetailResponse:
             """
             SELECT id, volume_id, chapter_index, title,
                    COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
                    raw_text, COALESCE(source_html, '') AS source_html,
                    translated_text, status, updated_at
             FROM chapters
@@ -127,7 +130,10 @@ def get_chapter_detail(chapter_id: int) -> ChapterDetailResponse:
         ).fetchone()
     if row is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy chương.")
-    return ChapterDetailResponse(**dict(row))
+    data = dict(row)
+    data["is_continuation"] = bool(data["is_continuation"])
+    data["include_in_toc"] = bool(data["include_in_toc"])
+    return ChapterDetailResponse(**data)
 
 
 @router.patch("/chapters/{chapter_id}", response_model=ChapterSummaryResponse)
@@ -139,6 +145,8 @@ def patch_chapter(
             chapter_id,
             title=payload.title,
             translated_title=payload.translated_title,
+            is_continuation=payload.is_continuation,
+            include_in_toc=payload.include_in_toc,
             raw_text=payload.raw_text,
         )
     except LookupError as exc:
@@ -176,6 +184,8 @@ def split_chapter(
             chapter_id,
             payload.split_offset,
             second_title=payload.second_title,
+            translated_split_offset=payload.translated_split_offset,
+            mark_continuation=payload.mark_continuation,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc))
@@ -191,7 +201,7 @@ def split_chapter(
 async def preview_volume_docx_translations(
     volume_id: int,
     file: UploadFile = File(...),
-    keep_preamble: bool = Form(default=False),
+    keep_preamble: bool = Form(default=True),
 ) -> DocxTranslationPreviewResponse:
     if not file.filename or not file.filename.lower().endswith((".docx", ".epub", ".txt")):
         raise HTTPException(

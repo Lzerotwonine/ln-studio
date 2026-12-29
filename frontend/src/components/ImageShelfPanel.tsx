@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Check,
   Copy,
   Image as ImageIcon,
@@ -84,6 +85,7 @@ export function ImageShelfPanel({
   const [uploading, setUploading] = useState(false)
   const [copiedId, setCopiedId] = useState<number | null>(null)
   const [insertedId, setInsertedId] = useState<number | null>(null)
+  const [togglingSideId, setTogglingSideId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [zoomItem, setZoomItem] = useState<VolumeImageItem | null>(null)
   const [localError, setLocalError] = useState<string | null>(null)
@@ -191,6 +193,38 @@ export function ImageShelfPanel({
       const msg = extractErrorMessage(err)
       setLocalError(msg)
       onError?.(msg)
+    }
+  }
+
+  const handleToggleSide = async (item: VolumeImageItem) => {
+    if (togglingSideId === item.id) return
+    const nextSide: ImageSide = item.side === 'translated' ? 'raw' : 'translated'
+    setTogglingSideId(item.id)
+    setLocalError(null)
+    try {
+      const updated = await updateVolumeImageApi(item.id, { side: nextSide })
+      setData((prev) => {
+        if (!prev) return prev
+        const deltaRaw = nextSide === 'raw' ? 1 : -1
+        const nextItems = prev.items
+          .map((it) => (it.id === updated.id ? { ...it, side: updated.side } : it))
+          .filter((it) => sideFilter === 'all' || it.side === sideFilter)
+        return {
+          ...prev,
+          raw_count: Math.max(0, prev.raw_count + deltaRaw),
+          translated_count: Math.max(0, prev.translated_count - deltaRaw),
+          items: nextItems,
+        }
+      })
+      onNotify?.(
+        `Đã chuyển ảnh #${item.id} sang “${nextSide === 'translated' ? 'Ảnh dịch' : 'Ảnh gốc'}”.`,
+      )
+    } catch (err) {
+      const msg = extractErrorMessage(err)
+      setLocalError(msg)
+      onError?.(msg)
+    } finally {
+      setTogglingSideId(null)
     }
   }
 
@@ -402,32 +436,47 @@ export function ImageShelfPanel({
                   data-image-shelf-card={item.id}
                   className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/60 overflow-hidden flex flex-col"
                 >
-                  {/* Thumbnail */}
-                  <button
-                    type="button"
-                    onClick={() => setZoomItem(item)}
-                    title="Bấm để xem ảnh lớn"
-                    className="!min-h-0 relative h-40 w-full bg-slate-100 dark:bg-zinc-950 flex items-center justify-center overflow-hidden cursor-zoom-in group"
-                  >
-                    <img
-                      src={item.url}
-                      alt={item.caption || item.display_label}
-                      loading="lazy"
-                      className="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
-                    />
-                    <span
-                      className={`absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded text-[10px] font-semibold shadow-xs ${
+                  {/* Thumbnail + Quick side toggle */}
+                  <div className="relative h-40 w-full bg-slate-100 dark:bg-zinc-950 overflow-hidden group">
+                    <button
+                      type="button"
+                      onClick={() => setZoomItem(item)}
+                      title="Bấm để xem ảnh lớn"
+                      className="!min-h-0 h-full w-full flex items-center justify-center cursor-zoom-in"
+                    >
+                      <img
+                        src={item.url}
+                        alt={item.caption || item.display_label}
+                        loading="lazy"
+                        className="max-h-full max-w-full object-contain transition-transform duration-200 group-hover:scale-[1.03]"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      data-toggle-image-side={item.id}
+                      disabled={togglingSideId === item.id}
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        void handleToggleSide(item)
+                      }}
+                      title={
                         item.side === 'translated'
-                          ? 'bg-emerald-600/90 text-white'
-                          : 'bg-slate-800/80 text-white'
+                          ? 'Đang là Ảnh dịch — bấm để chuyển sang Ảnh gốc'
+                          : 'Đang là Ảnh gốc — bấm để chuyển sang Ảnh dịch'
+                      }
+                      className={`!min-h-0 absolute top-1.5 left-1.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold shadow-xs transition-colors cursor-pointer disabled:opacity-60 ${
+                        item.side === 'translated'
+                          ? 'bg-emerald-600/95 hover:bg-emerald-700 text-white'
+                          : 'bg-slate-800/85 hover:bg-slate-900 text-white'
                       }`}
                     >
-                      {item.side === 'translated' ? 'Ảnh dịch' : 'Ảnh gốc'}
-                    </span>
-                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/60 text-white">
+                      <span>{item.side === 'translated' ? 'Ảnh dịch' : 'Ảnh gốc'}</span>
+                      <ArrowLeftRight className="w-2.5 h-2.5 opacity-85" />
+                    </button>
+                    <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded text-[10px] font-mono bg-black/60 text-white pointer-events-none">
                       #{item.id}
                     </span>
-                  </button>
+                  </div>
 
                   {/* Meta & Actions */}
                   <div className="p-2.5 flex-1 flex flex-col gap-1.5 text-xs">
@@ -446,10 +495,20 @@ export function ImageShelfPanel({
                       <span className="shrink-0">{formatFileSize(item.file_size)}</span>
                     </div>
 
-                    <div className="text-[10px] text-slate-500 dark:text-zinc-400 truncate">
-                      {item.used_in_chapters.length > 0
-                        ? `Dùng ở Chương ${item.used_in_chapters.join(', ')}`
-                        : 'Chưa gắn vào chương nào'}
+                    <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500 dark:text-zinc-400">
+                      {(item.used_in_raw_chapters?.length ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-slate-200/75 dark:bg-zinc-800 text-slate-700 dark:text-zinc-300">
+                          Bản gốc: C.{item.used_in_raw_chapters!.join(', ')}
+                        </span>
+                      )}
+                      {(item.used_in_tr_chapters?.length ?? 0) > 0 && (
+                        <span className="px-1.5 py-0.5 rounded bg-emerald-100/80 dark:bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                          Bản dịch: C.{item.used_in_tr_chapters!.join(', ')}
+                        </span>
+                      )}
+                      {item.used_in_chapters.length === 0 && (
+                        <span>Chưa gắn vào chương nào</span>
+                      )}
                     </div>
 
                     <InlineCaptionInput

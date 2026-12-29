@@ -1,14 +1,16 @@
 import {
+  BookOpen,
   Eye,
   FilePlus2,
   FileText,
   FileUp,
+  Link2,
   Merge,
   Scissors,
   Trash2,
   X,
 } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   createManualChapter,
   deleteSingleChapter,
@@ -36,11 +38,7 @@ import type {
   ChapterSummary,
   Volume,
 } from '../types'
-import {
-  CHAPTER_STATUS_META,
-  formatChapterDisplayTitle,
-  formatVolumeLabel,
-} from '../types'
+import { CHAPTER_STATUS_META, formatVolumeLabel } from '../types'
 
 interface ChapterManagerPanelProps {
   volume: Volume
@@ -49,6 +47,41 @@ interface ChapterManagerPanelProps {
   onNotify: (msg: string) => void
   onError: (msg: string) => void
   onVolumesChanged?: () => void
+}
+
+function suggestTranslatedSplitOffset(
+  rawText: string,
+  rawOffset: number,
+  trText: string,
+): number {
+  if (!trText.trim()) return 0
+  const ratio = Math.max(0.05, Math.min(0.95, rawOffset / Math.max(1, rawText.length)))
+  const target = Math.round(trText.length * ratio)
+  const candidates: number[] = []
+  const re = /\n{2,}/g
+  let m: RegExpExecArray | null
+  while ((m = re.exec(trText)) !== null) {
+    candidates.push(m.index + m[0].length)
+  }
+  if (candidates.length === 0) {
+    const single = /\n/g
+    while ((m = single.exec(trText)) !== null) {
+      candidates.push(m.index + m[0].length)
+    }
+  }
+  if (candidates.length > 0) {
+    let best = candidates[0]
+    let bestDist = Math.abs(best - target)
+    for (const c of candidates) {
+      const d = Math.abs(c - target)
+      if (d < bestDist) {
+        best = c
+        bestDist = d
+      }
+    }
+    if (best > 0 && best < trText.length) return best
+  }
+  return Math.max(1, Math.min(trText.length - 1, target))
 }
 
 export function ChapterManagerPanel({
@@ -71,31 +104,11 @@ export function ChapterManagerPanel({
   const [loading, setLoading] = useState(false)
   const abortRef = useRef<AbortController | null>(null)
   const [translationImportOpen, setTranslationImportOpen] = useState(false)
-  const hasAnyTranslation = useMemo(
-    () => chapters.some((c) => (c.translated_chars || 0) > 0),
-    [chapters],
-  )
-  const [showTranslationMgmt, setShowTranslationMgmt] = useState<boolean>(() =>
-    (getCached<ChapterSummary[]>(cacheKey) ?? []).some(
-      (c) => (c.translated_chars || 0) > 0,
-    ),
-  )
-  const prevVolForToggleRef = useRef<number>(volume.id)
   const cardListRef = useRef<HTMLDivElement | null>(null)
   const { hidden: mobileHeaderHidden } = useScrollHideHeader({
     enabled: isCardMode,
     scrollElementRef: cardListRef,
   })
-
-  useEffect(() => {
-    if (prevVolForToggleRef.current !== volume.id) {
-      prevVolForToggleRef.current = volume.id
-      setShowTranslationMgmt(hasAnyTranslation)
-    } else if (hasAnyTranslation) {
-      // Auto-reveal once translations exist in this volume
-      setShowTranslationMgmt((prev) => prev || hasAnyTranslation)
-    }
-  }, [volume.id, hasAnyTranslation])
 
   // Paste new chapter modal
   const [pasteOpen, setPasteOpen] = useState(false)
@@ -103,15 +116,20 @@ export function ChapterManagerPanel({
   const [pasteRaw, setPasteRaw] = useState('')
   const [savingPaste, setSavingPaste] = useState(false)
 
-  // Preview & Split modal
+  // Preview & Split modal (supports simultaneous Raw + Translated splitting)
   const [inspectChapter, setInspectChapter] = useState<ChapterDetail | null>(
     null,
   )
   const [loadingInspect, setLoadingInspect] = useState(false)
   const [splitOffset, setSplitOffset] = useState<number>(0)
+  const [trSplitOffset, setTrSplitOffset] = useState<number>(0)
+  const [trSplitManual, setTrSplitManual] = useState<boolean>(false)
+  const [splitMarkContinuation, setSplitMarkContinuation] =
+    useState<boolean>(true)
   const [splitSecondTitle, setSplitSecondTitle] = useState('')
   const [splitting, setSplitting] = useState(false)
   const splitTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const trSplitTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
   const loadChapters = useCallback(async () => {
     abortRef.current?.abort()
@@ -154,22 +172,55 @@ export function ChapterManagerPanel({
     invalidateCachePrefix(`continuity:${volume.id}`)
   }, [volume.id])
 
-  const handleRename = async (ch: ChapterSummary, nextTitle: string) => {
-    const cleaned = nextTitle.trim()
-    if (!cleaned || cleaned === ch.title) return
+  const handlePatchChapter = async (
+    ch: ChapterSummary,
+    patch: {
+      title?: string
+      translated_title?: string
+      include_in_toc?: boolean
+      is_continuation?: boolean
+    },
+    successMsg?: string,
+  ) => {
     try {
-      const updated = await updateChapter(ch.id, { title: cleaned })
+      const updated = await updateChapter(ch.id, patch)
       setChapters((prev) => {
-        const next = prev.map((item) => (item.id === updated.id ? updated : item))
+        const next = prev.map((item) =>
+          item.id === updated.id ? updated : item,
+        )
         setCached(`chapters:${volume.id}`, next)
         return next
       })
       invalidateCachePrefix(`translate:${volume.id}`)
       invalidateCachePrefix(`proofread:`)
-      onNotify(`Đã đổi tên Chương ${ch.chapter_index}.`)
+      if (successMsg) onNotify(successMsg)
     } catch (err) {
       onError(extractErrorMessage(err))
     }
+  }
+
+  const handleRenameRaw = (ch: ChapterSummary, nextTitle: string) => {
+    const cleaned = nextTitle.trim()
+    if (cleaned === (ch.title || '').trim()) return
+    void handlePatchChapter(
+      ch,
+      { title: cleaned },
+      cleaned
+        ? `Đã cập nhật tiêu đề gốc #${ch.chapter_index}.`
+        : `Đã bỏ trống tiêu đề gốc #${ch.chapter_index}.`,
+    )
+  }
+
+  const handleRenameTranslated = (ch: ChapterSummary, nextTitle: string) => {
+    const cleaned = nextTitle.trim()
+    if (cleaned === (ch.translated_title || '').trim()) return
+    void handlePatchChapter(
+      ch,
+      { translated_title: cleaned },
+      cleaned
+        ? `Đã cập nhật tiêu đề dịch #${ch.chapter_index}.`
+        : `Đã bỏ trống tiêu đề dịch #${ch.chapter_index}.`,
+    )
   }
 
   const handlePasteSubmit = async (e: React.FormEvent) => {
@@ -184,7 +235,9 @@ export function ChapterManagerPanel({
       setPasteOpen(false)
       setPasteTitle('')
       setPasteRaw('')
-      onNotify(`Đã thêm Chương ${created.chapter_index}: ${created.title}.`)
+      onNotify(
+        `Đã thêm mục #${created.chapter_index}${created.title ? `: ${created.title}` : ''}.`,
+      )
       invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
@@ -197,14 +250,14 @@ export function ChapterManagerPanel({
   const handleDeleteOne = async (ch: ChapterSummary) => {
     if (
       !window.confirm(
-        `Xóa Chương ${ch.chapter_index}: "${ch.title}"? Các chương sau sẽ tự động đánh lại số thứ tự.`,
+        `Xóa mục #${ch.chapter_index}${ch.title ? `: "${ch.title}"` : ''}? Các mục sau sẽ tự động đánh lại số thứ tự.`,
       )
     ) {
       return
     }
     try {
       await deleteSingleChapter(ch.id)
-      onNotify(`Đã xóa Chương ${ch.chapter_index}.`)
+      onNotify(`Đã xóa mục #${ch.chapter_index}.`)
       invalidateChapterCaches()
       await loadChapters()
     } catch (err) {
@@ -213,9 +266,10 @@ export function ChapterManagerPanel({
   }
 
   const handleMergeNext = async (ch: ChapterSummary) => {
+    const hasTr = (ch.translated_chars || 0) > 0
     if (
       !window.confirm(
-        `Gộp Chương ${ch.chapter_index} và Chương ${ch.chapter_index + 1} thành một chương duy nhất?`,
+        `Gộp mục #${ch.chapter_index} và #${ch.chapter_index + 1} thành một chương duy nhất?${hasTr ? '\n(Cả Bản gốc lẫn Bản dịch và ảnh minh họa sẽ được nối liền nguyên vẹn.)' : ''}`,
       )
     ) {
       return
@@ -223,7 +277,7 @@ export function ChapterManagerPanel({
     try {
       const res = await mergeChapterNext(ch.id)
       onNotify(
-        `Đã gộp thành Chương ${res.chapter_index} (${res.raw_chars.toLocaleString('vi-VN')} ký tự Raw).`,
+        `Đã gộp thành #${res.chapter_index} (Gốc ${res.raw_chars.toLocaleString('vi-VN')}${res.translated_chars ? ` · Dịch ${res.translated_chars.toLocaleString('vi-VN')}` : ''} ký tự).`,
       )
       invalidateChapterCaches()
       await loadChapters()
@@ -236,11 +290,24 @@ export function ChapterManagerPanel({
     setLoadingInspect(true)
     setInspectChapter(null)
     setSplitOffset(0)
-    setSplitSecondTitle(`${ch.title || `Chương ${ch.chapter_index}`} (Phần 2)`)
+    setTrSplitOffset(0)
+    setTrSplitManual(false)
+    setSplitMarkContinuation(true)
+    setSplitSecondTitle(ch.title ? `${ch.title} (Phần 2)` : '')
     try {
       const detail = await fetchChapterDetail(ch.id)
       setInspectChapter(detail)
-      setSplitOffset(Math.floor(detail.raw_text.length / 2))
+      const midRaw = Math.floor(detail.raw_text.length / 2)
+      setSplitOffset(midRaw)
+      if (detail.translated_text && detail.translated_text.trim()) {
+        setTrSplitOffset(
+          suggestTranslatedSplitOffset(
+            detail.raw_text,
+            midRaw,
+            detail.translated_text,
+          ),
+        )
+      }
     } catch (err) {
       onError(extractErrorMessage(err))
     } finally {
@@ -250,25 +317,49 @@ export function ChapterManagerPanel({
 
   const captureSplitCursor = () => {
     const el = splitTextareaRef.current
+    if (!el || !inspectChapter) return
+    const nextOff = el.selectionStart
+    setSplitOffset(nextOff)
+    if (
+      !trSplitManual &&
+      inspectChapter.translated_text &&
+      inspectChapter.translated_text.trim()
+    ) {
+      setTrSplitOffset(
+        suggestTranslatedSplitOffset(
+          inspectChapter.raw_text,
+          nextOff,
+          inspectChapter.translated_text,
+        ),
+      )
+    }
+  }
+
+  const captureTrSplitCursor = () => {
+    const el = trSplitTextareaRef.current
     if (!el) return
-    setSplitOffset(el.selectionStart)
+    setTrSplitOffset(el.selectionStart)
+    setTrSplitManual(true)
   }
 
   const handleConfirmSplit = async () => {
     if (!inspectChapter) return
     if (splitOffset <= 0 || splitOffset >= inspectChapter.raw_text.length) {
-      onError('Hãy đặt con trỏ vào giữa nội dung văn bản để tách chương.')
+      onError('Hãy đặt con trỏ vào giữa nội dung Bản gốc để tách chương.')
       return
     }
+    const hasTr = Boolean(inspectChapter.translated_text?.trim())
     setSplitting(true)
     try {
       const res = await splitChapterAtOffset(inspectChapter.id, {
         split_offset: splitOffset,
         second_title: splitSecondTitle,
+        translated_split_offset: hasTr ? trSplitOffset : null,
+        mark_continuation: splitMarkContinuation,
       })
       setInspectChapter(null)
       onNotify(
-        `Đã tách thành Chương ${res.first_chapter_index} và Chương ${res.second_chapter_index} (tổng ${res.total_chapters} chương).`,
+        `Đã tách thành #${res.first_chapter_index} và #${res.second_chapter_index} (tổng ${res.total_chapters} mục).`,
       )
       invalidateChapterCaches()
       await loadChapters()
@@ -283,6 +374,18 @@ export function ChapterManagerPanel({
     (acc, c) => acc + (c.raw_chars || c.char_count),
     0,
   )
+  const totalTrChars = chapters.reduce(
+    (acc, c) => acc + (c.translated_chars || 0),
+    0,
+  )
+  const tocCount = chapters.filter(
+    (c) =>
+      !c.is_continuation &&
+      c.include_in_toc !== false &&
+      Boolean((c.translated_title || c.title || '').trim()),
+  ).length
+
+  const hasInspectTr = Boolean(inspectChapter?.translated_text?.trim())
 
   return (
     <div
@@ -307,28 +410,13 @@ export function ChapterManagerPanel({
             </span>
           </h4>
           <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-            Tổng {totalRawChars.toLocaleString('vi-VN')} ký tự bản gốc · Đổi tên
-            trực tiếp, xem hoặc tách tại con trỏ và gộp chương kề nhau.
+            Gốc {totalRawChars.toLocaleString('vi-VN')} · Dịch{' '}
+            {totalTrChars.toLocaleString('vi-VN')} ký tự · {tocCount} mục lục
+            xuất bản
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {chapters.length > 0 && (
-            <label
-              data-toggle-translation-mgmt="1"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-xs font-medium text-slate-700 dark:text-zinc-300 cursor-pointer select-none"
-              title="Hiện cột số ký tự bản dịch và trạng thái dịch"
-            >
-              <input
-                type="checkbox"
-                checked={showTranslationMgmt}
-                onChange={(e) => setShowTranslationMgmt(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 cursor-pointer"
-              />
-              <span>Hiện quản lý bản dịch</span>
-            </label>
-          )}
-
           {chapters.length > 0 && (
             <button
               type="button"
@@ -362,7 +450,7 @@ export function ChapterManagerPanel({
         <div className="flex-1 min-h-[240px] overflow-hidden">
           <table className="w-full text-left text-xs border-collapse">
             <tbody className="divide-y divide-slate-100 dark:divide-zinc-800">
-              <TableSkeletonRows rows={8} cols={5} />
+              <TableSkeletonRows rows={8} cols={6} />
             </tbody>
           </table>
         </div>
@@ -385,6 +473,8 @@ export function ChapterManagerPanel({
               CHAPTER_STATUS_META[ch.status as ChapterStatus] ??
               CHAPTER_STATUS_META.pending
             const isLast = idx === chapters.length - 1
+            const isCont = Boolean(ch.is_continuation)
+            const incToc = ch.include_in_toc !== false && !isCont
             return (
               <div key={ch.id} className="p-3 space-y-2 text-xs">
                 <div className="flex items-start justify-between gap-2 min-w-0">
@@ -392,27 +482,54 @@ export function ChapterManagerPanel({
                     <span className="shrink-0 font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
                       #{ch.chapter_index}
                     </span>
-                    <div className="flex-1 min-w-0">
+                    <div className="flex-1 min-w-0 space-y-1">
                       <InlineChapterTitle
-                        value={ch.title || `Chương ${ch.chapter_index}`}
-                        onSave={(v) => void handleRename(ch, v)}
+                        value={ch.title || ''}
+                        placeholder="— (tiêu đề gốc trống)"
+                        onSave={(v) => handleRenameRaw(ch, v)}
                       />
+                      {!isCont && (
+                        <InlineChapterTitle
+                          value={ch.translated_title || ''}
+                          placeholder="Tiêu đề bản dịch (mục lục xuất bản)..."
+                          className="text-[11px] text-emerald-700 dark:text-emerald-300 font-medium"
+                          onSave={(v) => handleRenameTranslated(ch, v)}
+                        />
+                      )}
                     </div>
                   </div>
-                  {showTranslationMgmt && (
+                  <div className="flex flex-col items-end gap-1 shrink-0">
                     <span
-                      className={`shrink-0 inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
+                      className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium whitespace-nowrap ${stMeta.badgeClass}`}
                     >
                       {stMeta.label}
                     </span>
-                  )}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handlePatchChapter(
+                          ch,
+                          isCont
+                            ? { is_continuation: false, include_in_toc: true }
+                            : { include_in_toc: !incToc },
+                        )
+                      }
+                      className={`!min-h-0 px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
+                        isCont
+                          ? 'border-slate-200 dark:border-zinc-700 text-slate-400 dark:text-zinc-500'
+                          : incToc
+                            ? 'border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                            : 'border-slate-200 dark:border-zinc-700 text-slate-400 line-through'
+                      }`}
+                    >
+                      {isCont ? 'Nối tiếp' : incToc ? 'Mục lục' : 'Ẩn ML'}
+                    </button>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-zinc-400">
                   <span className="font-mono">
-                    Gốc {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}
-                    {showTranslationMgmt
-                      ? ` · Dịch ${(ch.translated_chars || 0).toLocaleString('vi-VN')}`
-                      : ' ký tự'}
+                    Gốc {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}{' '}
+                    · Dịch {(ch.translated_chars || 0).toLocaleString('vi-VN')}
                   </span>
                   <div className="inline-flex items-center gap-1.5">
                     <button
@@ -454,25 +571,30 @@ export function ChapterManagerPanel({
               : 'flex-1 min-h-0 overflow-x-auto overflow-y-auto [scrollbar-gutter:stable]'
           }
         >
-          <table className="w-full text-left text-xs border-collapse">
+          <table className="w-full min-w-[780px] text-left text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
               <tr>
-                <th className="px-3 py-2.5 font-semibold min-w-[180px]">
-                  Chương & Tiêu đề
+                <th className="w-12 px-2.5 py-2.5 text-center font-semibold">
+                  #
+                </th>
+                <th className="px-2.5 py-2.5 font-semibold min-w-[180px]">
+                  Tiêu đề gốc
+                </th>
+                <th className="px-2.5 py-2.5 font-semibold min-w-[200px]">
+                  Tiêu đề dịch (Mục lục)
+                </th>
+                <th className="px-2 py-2.5 text-center font-semibold whitespace-nowrap">
+                  Mục lục
                 </th>
                 <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
-                  Bản gốc
+                  Gốc
                 </th>
-                {showTranslationMgmt && (
-                  <>
-                    <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
-                      Dịch
-                    </th>
-                    <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
-                      Trạng thái
-                    </th>
-                  </>
-                )}
+                <th className="px-2.5 py-2.5 text-right font-semibold whitespace-nowrap">
+                  Dịch
+                </th>
+                <th className="px-2.5 py-2.5 font-semibold whitespace-nowrap">
+                  Trạng thái
+                </th>
                 <th className="px-3 py-2.5 text-right font-semibold whitespace-nowrap">
                   Thao tác
                 </th>
@@ -484,50 +606,110 @@ export function ChapterManagerPanel({
                   CHAPTER_STATUS_META[ch.status as ChapterStatus] ??
                   CHAPTER_STATUS_META.pending
                 const isLast = idx === chapters.length - 1
-                const displayLabel = formatChapterDisplayTitle(
-                  ch.chapter_index,
-                  ch.title,
+                const isCont = Boolean(ch.is_continuation)
+                const incToc = ch.include_in_toc !== false && !isCont
+                const hasEffectiveTitle = Boolean(
+                  (ch.translated_title || ch.title || '').trim(),
                 )
                 return (
                   <tr
                     key={ch.id}
-                    className="hover:bg-slate-50/70 dark:hover:bg-zinc-800/40"
+                    data-chapter-row={ch.chapter_index}
+                    className={`hover:bg-slate-50/70 dark:hover:bg-zinc-800/40 ${
+                      isCont ? 'bg-slate-50/35 dark:bg-zinc-950/30' : ''
+                    }`}
                   >
-                    <td className="px-3 py-1.5">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="shrink-0 font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
-                          #{ch.chapter_index} Chương {ch.chapter_index}
+                    <td className="px-2.5 py-1.5 text-center font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400 whitespace-nowrap">
+                      #{ch.chapter_index}
+                    </td>
+                    <td className="px-2 py-1.5">
+                      <InlineChapterTitle
+                        value={ch.title || ''}
+                        placeholder="— (bỏ trống)"
+                        onSave={(v) => handleRenameRaw(ch, v)}
+                      />
+                    </td>
+                    <td className="px-2 py-1.5">
+                      {isCont ? (
+                        <span
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] italic text-slate-400 dark:text-zinc-500"
+                          title="Đoạn nối tiếp chương trước — tự ghép liền mạch khi xuất file, không tạo Heading 1 mới"
+                        >
+                          <Link2 className="w-3 h-3 shrink-0" />
+                          Nối tiếp chương trên
                         </span>
-                        <div className="flex-1 min-w-0" title={displayLabel}>
-                          <InlineChapterTitle
-                            value={ch.title || `Chương ${ch.chapter_index}`}
-                            onSave={(v) => void handleRename(ch, v)}
-                          />
-                        </div>
-                      </div>
+                      ) : (
+                        <InlineChapterTitle
+                          value={ch.translated_title || ''}
+                          placeholder="Tiêu đề dịch..."
+                          className="text-emerald-700 dark:text-emerald-300 font-medium"
+                          onSave={(v) => handleRenameTranslated(ch, v)}
+                        />
+                      )}
+                    </td>
+                    <td className="px-2 py-1.5 text-center whitespace-nowrap">
+                      {isCont ? (
+                        <button
+                          type="button"
+                          data-chapter-toc-toggle={ch.chapter_index}
+                          title="Đang là đoạn nối tiếp (không tạo Mục lục riêng). Bấm để tách thành chương độc lập trong Mục lục."
+                          onClick={() =>
+                            void handlePatchChapter(ch, {
+                              is_continuation: false,
+                              include_in_toc: true,
+                            })
+                          }
+                          className="!min-h-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 text-[10px] font-medium text-slate-500 dark:text-zinc-400 hover:border-indigo-400 hover:text-indigo-600 cursor-pointer"
+                        >
+                          Nối tiếp
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-chapter-toc-toggle={ch.chapter_index}
+                          aria-pressed={incToc && hasEffectiveTitle}
+                          title={
+                            incToc && hasEffectiveTitle
+                              ? 'Hiện trong Mục lục khi xuất DOCX/EPUB (bấm để ẩn)'
+                              : !hasEffectiveTitle
+                                ? 'Tiêu đề đang trống nên không tạo mục lục'
+                                : 'Đang ẩn khỏi Mục lục xuất file (bấm để hiện)'
+                          }
+                          onClick={() =>
+                            void handlePatchChapter(ch, {
+                              include_in_toc: !incToc,
+                            })
+                          }
+                          className={`!min-h-0 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-semibold transition-colors cursor-pointer ${
+                            incToc && hasEffectiveTitle
+                              ? 'border-indigo-200 dark:border-indigo-500/40 bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300'
+                              : 'border-slate-200 dark:border-zinc-700 bg-transparent text-slate-400 dark:text-zinc-500 hover:text-slate-600'
+                          }`}
+                        >
+                          <BookOpen className="w-3 h-3" />
+                          <span>{incToc && hasEffectiveTitle ? 'Hiện' : 'Ẩn'}</span>
+                        </button>
+                      )}
                     </td>
                     <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
                       {(ch.raw_chars || ch.char_count).toLocaleString('vi-VN')}
                     </td>
-                    {showTranslationMgmt && (
-                      <>
-                        <td className="px-2.5 py-2 text-right font-mono text-slate-500 dark:text-zinc-400 whitespace-nowrap">
-                          {(ch.translated_chars || 0).toLocaleString('vi-VN')}
-                        </td>
-                        <td className="px-2.5 py-2 whitespace-nowrap">
-                          <span
-                            className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.badgeClass}`}
-                          >
-                            {stMeta.label}
-                          </span>
-                        </td>
-                      </>
-                    )}
+                    <td className="px-2.5 py-2 text-right font-mono text-slate-600 dark:text-zinc-300 whitespace-nowrap">
+                      {(ch.translated_chars || 0).toLocaleString('vi-VN')}
+                    </td>
+                    <td className="px-2.5 py-2 whitespace-nowrap">
+                      <span
+                        className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-medium ${stMeta.badgeClass}`}
+                      >
+                        {stMeta.label}
+                      </span>
+                    </td>
                     <td className="px-3 py-1.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
-                          title="Xem trước Raw & Tách chương tại vị trí con trỏ"
+                          data-chapter-split-btn={ch.chapter_index}
+                          title="Xem trước & Tách chương tại vị trí con trỏ"
                           onClick={() => void openInspectAndSplit(ch)}
                           className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium text-indigo-600 dark:text-indigo-400 hover:bg-indigo-50 dark:hover:bg-indigo-500/15 cursor-pointer"
                         >
@@ -537,7 +719,7 @@ export function ChapterManagerPanel({
                         <button
                           type="button"
                           disabled={isLast}
-                          title="Gộp với chương kế tiếp"
+                          title="Gộp với chương kế tiếp (nối cả Bản gốc và Bản dịch)"
                           onClick={() => void handleMergeNext(ch)}
                           className="p-1 rounded-md text-slate-500 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-zinc-800 disabled:opacity-30 cursor-pointer"
                         >
@@ -580,7 +762,7 @@ export function ChapterManagerPanel({
             <form onSubmit={handlePasteSubmit} className="p-6 space-y-4 text-sm">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Tiêu đề chương (tùy chọn)
+                  Tiêu đề chương (để trống nếu không cần tạo mục lục)
                 </label>
                 <input
                   type="text"
@@ -629,26 +811,32 @@ export function ChapterManagerPanel({
         </div>
       )}
 
-      {/* Preview Raw & Split at Cursor Modal */}
+      {/* Preview & Split Modal (Raw + optional Translated synchronized split) */}
       {(loadingInspect || inspectChapter) && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
+        <div
+          data-chapter-split-modal="1"
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            className={`w-full ${hasInspectTr ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden`}
+          >
             <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
+              <div className="min-w-0">
+                <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 truncate">
                   {inspectChapter
-                    ? `Xem trước Raw & Tách chương #${inspectChapter.chapter_index}: ${inspectChapter.title}`
+                    ? `Xem trước & Tách #${inspectChapter.chapter_index}${inspectChapter.title ? `: ${inspectChapter.title}` : ''}`
                     : 'Đang tải nội dung chương...'}
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  Click đặt con trỏ vào đúng vị trí muốn cắt trong văn bản Raw
-                  bên dưới, rồi bấm "Tách tại vị trí con trỏ".
+                  {hasInspectTr
+                    ? 'Đặt con trỏ ở Bản gốc để tách — vị trí cắt Bản dịch được tự gợi ý theo tỷ lệ đoạn và có thể bấm chỉnh trực tiếp.'
+                    : 'Đặt con trỏ vào đúng vị trí muốn cắt trong văn bản gốc, rồi bấm “Tách tại vị trí con trỏ”.'}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setInspectChapter(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -656,44 +844,125 @@ export function ChapterManagerPanel({
 
             {inspectChapter ? (
               <>
-                <div className="p-6 flex-1 overflow-y-auto space-y-4 text-xs">
-                  <textarea
-                    ref={splitTextareaRef}
-                    readOnly
-                    value={inspectChapter.raw_text}
-                    onClick={captureSplitCursor}
-                    onKeyUp={captureSplitCursor}
-                    onSelect={captureSplitCursor}
-                    rows={14}
-                    className="w-full p-4 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-serif text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                  />
+                <div className="p-5 flex-1 overflow-y-auto space-y-4 text-xs">
+                  <div
+                    className={`grid gap-4 ${hasInspectTr ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                          Bản gốc (Raw)
+                        </span>
+                        <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+                          Cắt #{splitOffset.toLocaleString('vi-VN')} (P1:{' '}
+                          {splitOffset.toLocaleString('vi-VN')} · P2:{' '}
+                          {Math.max(
+                            0,
+                            inspectChapter.raw_text.length - splitOffset,
+                          ).toLocaleString('vi-VN')}
+                          )
+                        </span>
+                      </div>
+                      <textarea
+                        ref={splitTextareaRef}
+                        readOnly
+                        value={inspectChapter.raw_text}
+                        onClick={captureSplitCursor}
+                        onKeyUp={captureSplitCursor}
+                        onSelect={captureSplitCursor}
+                        rows={13}
+                        className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-serif text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                      />
+                    </div>
+
+                    {hasInspectTr && (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                            Bản dịch tiếng Việt
+                          </span>
+                          <div className="flex items-center gap-2 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                            <span>
+                              Cắt #{trSplitOffset.toLocaleString('vi-VN')} (P1:{' '}
+                              {trSplitOffset.toLocaleString('vi-VN')} · P2:{' '}
+                              {Math.max(
+                                0,
+                                inspectChapter.translated_text.length -
+                                  trSplitOffset,
+                              ).toLocaleString('vi-VN')}
+                              )
+                            </span>
+                            {trSplitManual && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setTrSplitManual(false)
+                                  setTrSplitOffset(
+                                    suggestTranslatedSplitOffset(
+                                      inspectChapter.raw_text,
+                                      splitOffset,
+                                      inspectChapter.translated_text,
+                                    ),
+                                  )
+                                }}
+                                className="underline text-indigo-600 dark:text-indigo-400 cursor-pointer font-sans"
+                              >
+                                Tự gợi ý
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <textarea
+                          ref={trSplitTextareaRef}
+                          data-split-translated-textarea="1"
+                          readOnly
+                          value={inspectChapter.translated_text}
+                          onClick={captureTrSplitCursor}
+                          onKeyUp={captureTrSplitCursor}
+                          onSelect={captureTrSplitCursor}
+                          rows={13}
+                          className="w-full p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/30 dark:bg-zinc-950 font-serif text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                        />
+                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-950 text-[11px] text-slate-600 dark:text-zinc-400 truncate">
+                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                            Đầu Phần 2 dịch:{' '}
+                          </span>
+                          {inspectChapter.translated_text
+                            .slice(trSplitOffset, trSplitOffset + 120)
+                            .trim()
+                            .replace(/\s+/g, ' ') || '(trống)'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 p-3.5">
-                    <div className="space-y-0.5">
-                      <div className="font-semibold text-indigo-800 dark:text-indigo-300">
-                        Vị trí con trỏ: ký tự #{splitOffset}
-                      </div>
-                      <div className="text-[11px] text-slate-600 dark:text-zinc-300 font-mono">
-                        Phần 1: {splitOffset.toLocaleString('vi-VN')} ký tự ·
-                        Phần 2:{' '}
-                        {Math.max(
-                          0,
-                          inspectChapter.raw_text.length - splitOffset,
-                        ).toLocaleString('vi-VN')}{' '}
-                        ký tự
-                      </div>
-                    </div>
                     <div>
                       <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-300 mb-1">
-                        Tiêu đề cho Phần 2
+                        Tiêu đề gốc cho Phần 2 (tùy chọn)
                       </label>
                       <input
                         type="text"
                         value={splitSecondTitle}
                         onChange={(e) => setSplitSecondTitle(e.target.value)}
+                        placeholder="Để trống nếu không cần tiêu đề..."
                         className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
                       />
                     </div>
+                    <label className="inline-flex items-start gap-2 cursor-pointer text-slate-700 dark:text-zinc-200 pt-2 sm:pt-4">
+                      <input
+                        type="checkbox"
+                        checked={splitMarkContinuation}
+                        onChange={(e) =>
+                          setSplitMarkContinuation(e.target.checked)
+                        }
+                        className="mt-0.5 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                      />
+                      <span>
+                        Đánh dấu Phần 2 là <strong>đoạn nối tiếp</strong> (nối
+                        liền khi xuất file, không tạo Mục lục riêng)
+                      </span>
+                    </label>
                   </div>
                 </div>
 
@@ -728,7 +997,8 @@ export function ChapterManagerPanel({
           </div>
         </div>
       )}
-      {/* Import Pre-translated .docx Modal */}
+
+      {/* Import Pre-translated Modal */}
       {translationImportOpen && (
         <TranslationImportModal
           volume={volume}
@@ -736,7 +1006,6 @@ export function ChapterManagerPanel({
           onClose={() => setTranslationImportOpen(false)}
           onImported={(res) => {
             setTranslationImportOpen(false)
-            setShowTranslationMgmt(true)
             invalidateChapterCaches()
             onNotify(
               `Đã nhập bản dịch cho ${res.updated_chapters} chương${res.skipped_empty > 0 ? ` (bỏ qua ${res.skipped_empty} chương trống)` : ''}.`,
@@ -752,9 +1021,13 @@ export function ChapterManagerPanel({
 
 function InlineChapterTitle({
   value,
+  placeholder,
+  className = '',
   onSave,
 }: {
   value: string
+  placeholder?: string
+  className?: string
   onSave: (next: string) => void
 }) {
   const [draft, setDraft] = useState(value)
@@ -766,9 +1039,11 @@ function InlineChapterTitle({
     <input
       type="text"
       value={draft}
+      placeholder={placeholder}
       onChange={(e) => setDraft(e.target.value)}
       onBlur={() => {
-        if (draft.trim() && draft.trim() !== value) onSave(draft)
+        const cleaned = draft.trim()
+        if (cleaned !== value.trim()) onSave(cleaned)
         else setDraft(value)
       }}
       onKeyDown={(e) => {
@@ -778,7 +1053,7 @@ function InlineChapterTitle({
           e.currentTarget.blur()
         }
       }}
-      className="w-full px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-transparent focus:bg-white dark:focus:bg-zinc-950 text-xs font-medium text-slate-900 dark:text-zinc-100 focus:outline-none"
+      className={`w-full px-2 py-1 rounded-md border border-transparent hover:border-slate-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-transparent focus:bg-white dark:focus:bg-zinc-950 text-xs font-medium text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-600 focus:outline-none ${className}`}
     />
   )
 }

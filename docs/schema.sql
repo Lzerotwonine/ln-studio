@@ -37,6 +37,8 @@ CREATE TABLE IF NOT EXISTS chapters (
     chapter_index INTEGER NOT NULL,
     title TEXT DEFAULT '',
     translated_title TEXT NOT NULL DEFAULT '',
+    is_continuation INTEGER NOT NULL DEFAULT 0, -- 1 = phần nối tiếp (Phần 2..N), không tạo Heading 1 / ngắt trang khi xuất
+    include_in_toc INTEGER NOT NULL DEFAULT 1,  -- 0 = mục bìa/ảnh/mục lục hoặc tiêu đề rỗng, không đưa vào Mục lục
     raw_text TEXT NOT NULL,
     source_html TEXT DEFAULT '',            -- Bản HTML đã làm sạch từ EPUB cho chế độ Bản đọc
     masked_raw_text TEXT,                   -- Bản đã che từ nhạy cảm (nếu từng bị chặn)

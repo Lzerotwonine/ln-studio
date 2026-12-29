@@ -19,6 +19,7 @@ from app.core.database import db_session
 from app.core.event_bus import event_bus
 from app.services.epub_service import (
     BLOCK_TAGS,
+    _AUXILIARY_TOC_TITLE_RE,
     _TEXT_CHAPTER_HEADING_RE,
     _build_toc_title_map,
     _extract_img_href,
@@ -120,7 +121,7 @@ def _extract_docx_paragraph_images(
         digest = hashlib.sha256(img_bytes).hexdigest()
         if digest not in saved_cache:
             orig_name = Path(str(getattr(rel_part, "partname", "docx_img"))).name
-            safe_fname = _sanitize_media_filename(orig_name, ext, img_bytes)
+            safe_fname = _sanitize_media_filename(orig_name, ext, img_bytes, prefix="tr_")
             (media_dir / safe_fname).write_bytes(img_bytes)
             saved_cache[digest] = safe_fname
         fname = saved_cache[digest]
@@ -151,7 +152,7 @@ def _is_heading_style(paragraph: Any) -> bool:
 def parse_docx_translation_sections(
     file_bytes: bytes,
     *,
-    keep_preamble: bool = False,
+    keep_preamble: bool = True,
     volume_id: int | None = None,
 ) -> list[dict[str, Any]]:
     """Split a translated .docx file into chapter sections by Word Heading styles (or chapter title lines)."""
@@ -174,7 +175,7 @@ def parse_docx_translation_sections(
     cur_title: str | None = None
     cur_lines: list[str] = []
 
-    def _push_section(title: str, lines: list[str]) -> None:
+    def _push_section(title: str, lines: list[str], *, is_preamble: bool = False) -> None:
         body = "\n\n".join(ln for ln in lines if ln).strip()
         if body or title:
             sections.append(
@@ -184,13 +185,14 @@ def parse_docx_translation_sections(
                     "content": body,
                     "char_count": len(body),
                     "preview": body[:180].replace("\n", " "),
+                    "is_preamble": is_preamble,
                 }
             )
 
     def _flush() -> None:
         nonlocal cur_title, cur_lines
         if cur_title is not None:
-            _push_section(cur_title, cur_lines)
+            _push_section(cur_title, cur_lines, is_preamble=False)
         cur_title = None
         cur_lines = []
 
@@ -211,7 +213,10 @@ def parse_docx_translation_sections(
 
         if is_head:
             if cur_title is None and preamble_lines and keep_preamble:
-                _push_section("Phần mở đầu", preamble_lines)
+                pre_body = "\n\n".join(ln for ln in preamble_lines if ln).strip()
+                pure_pre = _MD_IMAGE_TAG_RE.sub("", pre_body).strip()
+                if len(pure_pre) >= 20 or _MD_IMAGE_TAG_RE.search(pre_body):
+                    _push_section("Phần mở đầu (trước tiêu đề)", preamble_lines, is_preamble=True)
                 preamble_lines = []
             elif cur_title is not None:
                 _flush()
@@ -238,7 +243,7 @@ def parse_docx_translation_sections(
     if cur_title is not None:
         _flush()
     elif preamble_lines:
-        _push_section("Phần mở đầu", preamble_lines)
+        _push_section("Chương 1", preamble_lines, is_preamble=False)
 
     if not sections:
         all_lines = [_runs_to_safe_markdown(p) for p in paragraphs]
@@ -252,6 +257,7 @@ def parse_docx_translation_sections(
                 "content": body,
                 "char_count": len(body),
                 "preview": body[:180].replace("\n", " "),
+                "is_preamble": False,
             }
         )
 
@@ -443,7 +449,7 @@ def parse_epub_translation_sections(
                 return None
             digest = hashlib.sha256(img_bytes).hexdigest()
             if digest not in saved_cache:
-                fname = _sanitize_media_filename(orig_name, ext, img_bytes)
+                fname = _sanitize_media_filename(orig_name, ext, img_bytes, prefix="tr_")
                 (media_dir / fname).write_bytes(img_bytes)
                 saved_cache[digest] = fname
             fname = saved_cache[digest]
@@ -518,6 +524,7 @@ def parse_epub_translation_sections(
         content = "\n\n".join(p.strip() for p in grp["parts"] if p.strip()).strip()
         if not content:
             continue
+        is_pre = idx == 0 and bool(_AUXILIARY_TOC_TITLE_RE.match(grp["title"].strip()))
         out.append(
             {
                 "section_index": len(out),
@@ -525,6 +532,7 @@ def parse_epub_translation_sections(
                 "content": content,
                 "char_count": len(content),
                 "preview": content[:180].replace("\n", " "),
+                "is_preamble": is_pre,
             }
         )
     if not out:
@@ -535,7 +543,7 @@ def parse_epub_translation_sections(
 def parse_txt_translation_sections(
     file_bytes: bytes,
     *,
-    keep_preamble: bool = False,
+    keep_preamble: bool = True,
 ) -> list[dict[str, Any]]:
     """Parse a translated .txt file into chapter sections by heading lines, preserving optional preamble."""
     raw = decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n")
@@ -548,7 +556,7 @@ def parse_txt_translation_sections(
     cur_title: str | None = None
     cur_lines: list[str] = []
 
-    def _push(title: str, body_lines: list[str]) -> None:
+    def _push(title: str, body_lines: list[str], *, is_preamble: bool = False) -> None:
         # Collapse excessive blank lines while preserving paragraph breaks
         body = re.sub(r"\n{3,}", "\n\n", "\n".join(body_lines).strip()).strip()
         if body:
@@ -559,6 +567,7 @@ def parse_txt_translation_sections(
                     "content": body,
                     "char_count": len(body),
                     "preview": body[:180].replace("\n", " "),
+                    "is_preamble": is_preamble,
                 }
             )
 
@@ -575,10 +584,12 @@ def parse_txt_translation_sections(
         if is_heading:
             if cur_title is None:
                 if keep_preamble and any(x.strip() for x in preamble_lines):
-                    _push("Phần mở đầu", preamble_lines)
+                    pre_body = "\n".join(preamble_lines).strip()
+                    if len(pre_body) >= 20:
+                        _push("Phần mở đầu (trước tiêu đề)", preamble_lines, is_preamble=True)
                 preamble_lines = []
             else:
-                _push(cur_title, cur_lines)
+                _push(cur_title, cur_lines, is_preamble=False)
             cur_title = stripped
             cur_lines = []
         else:
@@ -588,9 +599,9 @@ def parse_txt_translation_sections(
                 cur_lines.append(ln)
 
     if cur_title is not None:
-        _push(cur_title, cur_lines)
+        _push(cur_title, cur_lines, is_preamble=False)
     elif any(x.strip() for x in preamble_lines):
-        _push("Chương 1", preamble_lines)
+        _push("Chương 1", preamble_lines, is_preamble=False)
 
     if not sections:
         raise ValueError("Tệp .txt không có nội dung văn bản hợp lệ.")
@@ -601,7 +612,7 @@ def parse_translation_file_sections(
     filename: str,
     file_bytes: bytes,
     *,
-    keep_preamble: bool = False,
+    keep_preamble: bool = True,
     volume_id: int | None = None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Dispatch translated book parsing across .docx, .epub, and .txt."""
@@ -693,19 +704,54 @@ def _split_content_proportionally(content: str, weights: list[int]) -> list[str]
     return parts
 
 
-def _group_split_raw_chapters(text_chapters: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
-    """Group consecutive raw chapters that were auto-split (e.g. 'Chương 1 (Phần 1)', 'Chương 1 (Phần 2)')."""
+_PROLOGUE_KEY_RE = re.compile(r"(?:プロローグ|序章|prologue|mở\s*đầu|lời\s*mở\s*đầu)", re.IGNORECASE)
+_AFTERWORD_KEY_RE = re.compile(r"(?:あとがき|後書き|afterword|lời\s*bạt|lời\s*kết|bạt)", re.IGNORECASE)
+_EPILOGUE_KEY_RE = re.compile(r"(?:エピローグ|終章|epilogue|kết\s*thúc|chương\s*kết)", re.IGNORECASE)
+_CHAPTER_NUM_KEY_RE = re.compile(
+    r"(?:chapter[\.\-\s]*|chương\s*|hồi\s*|第|제\s*)(\d+)(?!\s*[\d])|(\d+)\s*[화장話章]",
+    re.IGNORECASE,
+)
+
+
+def _extract_structural_key(title: str) -> str | None:
+    t = (title or "").strip()
+    if not t:
+        return None
+    if _PROLOGUE_KEY_RE.search(t):
+        return "prologue"
+    if _AFTERWORD_KEY_RE.search(t):
+        return "afterword"
+    if _EPILOGUE_KEY_RE.search(t):
+        return "epilogue"
+    m = _CHAPTER_NUM_KEY_RE.search(t)
+    if m:
+        num = m.group(1) or m.group(2)
+        if num:
+            return f"ch:{int(num)}"
+    return None
+
+
+def _group_raw_chapters_by_parent(raw_chapters: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Group consecutive raw chapters into logical parent chapters using `is_continuation` and `(Phần k)` suffixes."""
     groups: list[list[dict[str, Any]]] = []
     prev_base: str | None = None
-    for ch in text_chapters:
+    for ch in raw_chapters:
         title = str(ch["title"] or "").strip()
+        is_cont = bool(ch.get("is_continuation"))
         has_split_tag = bool(_SPLIT_SUFFIX_RE.search(title))
-        base = _SPLIT_SUFFIX_RE.sub("", title).strip().lower() if has_split_tag else None
-        if base and prev_base and base == prev_base and groups:
+        base = _SPLIT_SUFFIX_RE.sub("", title).strip().lower() if has_split_tag else title.lower()
+        if groups and (is_cont or (has_split_tag and prev_base and base == prev_base)):
             groups[-1].append(ch)
         else:
             groups.append([ch])
-            prev_base = base
+            prev_base = base or None
+
+    for g_idx, grp in enumerate(groups, start=1):
+        g_size = len(grp)
+        for p_idx, ch in enumerate(grp, start=1):
+            ch["group_id"] = g_idx
+            ch["group_size"] = g_size
+            ch["part_in_group"] = p_idx
     return groups
 
 
@@ -714,10 +760,10 @@ def preview_docx_translation_import(
     filename: str,
     file_bytes: bytes,
     *,
-    keep_preamble: bool = False,
+    keep_preamble: bool = True,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Parse .docx/.epub/.txt sections and compute smart 2-column pairing preview against raw chapters of a volume."""
+    """Parse .docx/.epub/.txt sections and compute smart parent-group 1-to-many pairing preview against raw chapters."""
     with db_session(db_path) as conn:
         vol_row = conn.execute(
             """
@@ -733,7 +779,10 @@ def preview_docx_translation_import(
         source_lang = str(vol_row["source_lang"] or "ja")
         rows = conn.execute(
             """
-            SELECT id, chapter_index, title, raw_text, translated_text
+            SELECT id, chapter_index, title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
+                   raw_text, translated_text
             FROM chapters
             WHERE volume_id = ?
             ORDER BY chapter_index ASC
@@ -754,21 +803,40 @@ def preview_docx_translation_import(
         raw_str = str(r["raw_text"] or "")
         pure_str = _MD_IMAGE_TAG_RE.sub("", raw_str).strip()
         pure_len = len(pure_str)
+        title_str = str(r["title"] or "")
+        is_cont = bool(r["is_continuation"])
+        inc_toc = bool(r["include_in_toc"])
         is_img_only = pure_len < 50
+        is_aux = (not is_cont) and (
+            (not inc_toc)
+            or is_img_only
+            or bool(_AUXILIARY_TOC_TITLE_RE.match(title_str.strip()))
+        )
         if is_img_only:
             skipped_image_chapters += 1
         raw_chapters.append(
             {
                 "chapter_id": int(r["id"]),
                 "chapter_index": int(r["chapter_index"]),
-                "title": str(r["title"] or ""),
+                "title": title_str,
                 "raw_text_chars": pure_len,
                 "is_image_only": is_img_only,
+                "is_continuation": is_cont,
+                "include_in_toc": inc_toc,
+                "is_auxiliary": is_aux,
+                "group_id": 0,
+                "group_size": 1,
+                "part_in_group": 1,
                 "has_existing_translation": bool(str(r["translated_text"] or "").strip()),
             }
         )
 
-    text_chapters = [c for c in raw_chapters if not c["is_image_only"]]
+    all_groups = _group_raw_chapters_by_parent(raw_chapters)
+    story_groups = [g for g in all_groups if not g[0]["is_auxiliary"]]
+    # If every group was classified auxiliary (unusual book), fall back to non-image groups
+    if not story_groups:
+        story_groups = [g for g in all_groups if not g[0]["is_image_only"]]
+
     pair_by_chapter_id: dict[int, dict[str, Any]] = {}
     used_proportional_split = False
 
@@ -789,74 +857,87 @@ def preview_docx_translation_import(
             "chapter_index": ch["chapter_index"],
             "section_index": sec["section_index"],
             "split_part": split_part,
-            "translated_title": translated_title or sec["title"],
+            "translated_title": translated_title,
             "translated_text": translated_text,
             "translated_chars": tr_chars,
             "char_ratio": ratio,
             "note": note,
         }
 
-    if text_chapters and sections:
-        if len(sections) < len(text_chapters):
-            groups = _group_split_raw_chapters(text_chapters)
-            if len(groups) == len(sections) and any(len(g) > 1 for g in groups):
-                used_proportional_split = True
-                for sec, grp in zip(sections, groups):
-                    if len(grp) == 1:
-                        pair_by_chapter_id[grp[0]["chapter_id"]] = _make_pair(
-                            grp[0], sec, translated_text=sec["content"]
-                        )
-                    else:
-                        weights = [max(1, c["raw_text_chars"]) for c in grp]
-                        split_chunks = _split_content_proportionally(sec["content"], weights)
-                        for idx_in_grp, (ch, chunk) in enumerate(zip(grp, split_chunks), start=1):
-                            part_title = (
-                                sec["title"]
-                                if idx_in_grp == 1
-                                else f"{sec['title']} (Phần {idx_in_grp})"
-                            )
-                            pair_by_chapter_id[ch["chapter_id"]] = _make_pair(
-                                ch,
-                                sec,
-                                translated_text=chunk,
-                                split_part=f"Phần {idx_in_grp}/{len(grp)}",
-                                translated_title=part_title,
-                                note="Tự động chia tỉ lệ theo ranh giới đoạn / mốc ảnh",
-                            )
-            elif len(sections) == 1:
-                used_proportional_split = True
-                sec = sections[0]
-                weights = [max(1, c["raw_text_chars"]) for c in text_chapters]
-                split_chunks = _split_content_proportionally(sec["content"], weights)
-                for idx_in_grp, (ch, chunk) in enumerate(zip(text_chapters, split_chunks), start=1):
-                    part_title = (
-                        sec["title"]
-                        if idx_in_grp == 1
-                        else f"{sec['title']} (Phần {idx_in_grp})"
-                    )
-                    pair_by_chapter_id[ch["chapter_id"]] = _make_pair(
-                        ch,
-                        sec,
-                        translated_text=chunk,
-                        split_part=f"Phần {idx_in_grp}/{len(text_chapters)}",
-                        translated_title=part_title,
-                        note="Tự động chia tỉ lệ theo ranh giới đoạn / mốc ảnh",
-                    )
-            else:
-                for ch, sec in zip(text_chapters, sections):
-                    pair_by_chapter_id[ch["chapter_id"]] = _make_pair(
-                        ch, sec, translated_text=sec["content"]
-                    )
+    def _assign_section_to_group(sec: dict[str, Any], grp: list[dict[str, Any]]) -> None:
+        nonlocal used_proportional_split
+        if len(grp) == 1:
+            pair_by_chapter_id[grp[0]["chapter_id"]] = _make_pair(
+                grp[0],
+                sec,
+                translated_text=sec["content"],
+                translated_title=sec["title"] if not sec.get("is_preamble") else "",
+            )
+            return
+        used_proportional_split = True
+        weights = [max(1, int(c["raw_text_chars"] or 1)) for c in grp]
+        split_chunks = _split_content_proportionally(sec["content"], weights)
+        for idx_in_grp, (ch, chunk) in enumerate(zip(grp, split_chunks), start=1):
+            pair_by_chapter_id[ch["chapter_id"]] = _make_pair(
+                ch,
+                sec,
+                translated_text=chunk,
+                split_part=f"Phần {idx_in_grp}/{len(grp)}",
+                translated_title=sec["title"] if idx_in_grp == 1 else "",
+                note="Tự động chia theo nhóm chương cha",
+            )
+
+    preamble_secs = [s for s in sections if s.get("is_preamble")]
+    story_secs = [s for s in sections if not s.get("is_preamble")]
+    if not story_secs and preamble_secs:
+        story_secs = preamble_secs
+        preamble_secs = []
+
+    if story_groups and story_secs:
+        if len(story_secs) == len(story_groups):
+            for sec, grp in zip(story_secs, story_groups):
+                _assign_section_to_group(sec, grp)
+        elif len(story_secs) == 1:
+            # Single-section translation: split across all story chapters proportionally
+            flat_story = [ch for grp in story_groups for ch in grp]
+            _assign_section_to_group(story_secs[0], flat_story)
         else:
-            for ch, sec in zip(text_chapters, sections):
-                pair_by_chapter_id[ch["chapter_id"]] = _make_pair(
-                    ch, sec, translated_text=sec["content"]
-                )
+            # Match by structural key first (prologue / ch:N / afterword / epilogue), then sequential fill
+            assigned_sec_ids: set[int] = set()
+            assigned_grp_idxs: set[int] = set()
+            sec_by_key: dict[str, dict[str, Any]] = {}
+            for sec in story_secs:
+                k = _extract_structural_key(sec["title"])
+                if k and k not in sec_by_key:
+                    sec_by_key[k] = sec
+            for g_i, grp in enumerate(story_groups):
+                gk = _extract_structural_key(grp[0]["title"])
+                if gk and gk in sec_by_key:
+                    sec = sec_by_key[gk]
+                    if sec["section_index"] not in assigned_sec_ids:
+                        _assign_section_to_group(sec, grp)
+                        assigned_sec_ids.add(sec["section_index"])
+                        assigned_grp_idxs.add(g_i)
+            rem_secs = [s for s in story_secs if s["section_index"] not in assigned_sec_ids]
+            rem_grps = [grp for g_i, grp in enumerate(story_groups) if g_i not in assigned_grp_idxs]
+            for sec, grp in zip(rem_secs, rem_grps):
+                _assign_section_to_group(sec, grp)
+
+    # Optionally pair a preamble section (text before Heading 1) to the leading cover/front-matter chapter if sizes align
+    if preamble_secs and all_groups and all_groups[0][0]["is_auxiliary"]:
+        lead_grp = all_groups[0]
+        pre_sec = preamble_secs[0]
+        lead_raw_chars = sum(max(0, int(c["raw_text_chars"])) for c in lead_grp)
+        pre_len = len(_MD_IMAGE_TAG_RE.sub("", pre_sec["content"]).strip())
+        if lead_raw_chars > 0 and pre_len <= max(3500, lead_raw_chars * 8):
+            _assign_section_to_group(pre_sec, lead_grp)
 
     suggested_pairs: list[dict[str, Any]] = []
     for ch in raw_chapters:
         cid = ch["chapter_id"]
-        if ch["is_image_only"]:
+        if cid in pair_by_chapter_id:
+            suggested_pairs.append(pair_by_chapter_id[cid])
+        elif ch["is_auxiliary"]:
             suggested_pairs.append(
                 {
                     "chapter_id": cid,
@@ -867,11 +948,9 @@ def preview_docx_translation_import(
                     "translated_text": "",
                     "translated_chars": 0,
                     "char_ratio": 0.0,
-                    "note": "Bỏ qua tự động (chương ảnh minh họa / < 50 ký tự chữ)",
+                    "note": "Mục bìa / phụ trợ — bỏ qua tự động (có thể chọn thủ công nếu cần)",
                 }
             )
-        elif cid in pair_by_chapter_id:
-            suggested_pairs.append(pair_by_chapter_id[cid])
         else:
             suggested_pairs.append(
                 {
@@ -911,7 +990,6 @@ def commit_docx_translations(
     """Commit confirmed chapter_id -> (translated_title, translated_text) mappings into SQLite."""
     updated = 0
     skipped_empty = 0
-    has_any_images = False
 
     with db_session(db_path) as conn:
         if conn.execute("SELECT id FROM volumes WHERE id = ?", (volume_id,)).fetchone() is None:
@@ -920,50 +998,69 @@ def commit_docx_translations(
         for entry in items:
             ch_id = int(entry["chapter_id"])
             text = str(entry.get("translated_text") or "").strip()
+            tr_title_provided = "translated_title" in entry and entry["translated_title"] is not None
             tr_title = str(entry.get("translated_title") or "").strip()[:255]
             if not text:
                 skipped_empty += 1
                 continue
             ch_row = conn.execute(
-                "SELECT id, raw_text, masked_raw_text FROM chapters WHERE id = ? AND volume_id = ?",
+                """
+                SELECT id, raw_text, masked_raw_text, COALESCE(is_continuation, 0) AS is_continuation
+                FROM chapters WHERE id = ? AND volume_id = ?
+                """,
                 (ch_id, volume_id),
             ).fetchone()
             if ch_row is None:
                 continue
 
-            if prepend_title_to_body and tr_title:
-                first_line = text.splitlines()[0].strip() if text else ""
-                if first_line.lower() != tr_title.lower():
-                    text = f"{tr_title}\n\n{text}"
+            is_cont = bool(ch_row["is_continuation"])
+            effective_title = "" if is_cont else tr_title
 
-            if "images/" in text:
-                has_any_images = True
+            if prepend_title_to_body and effective_title:
+                first_line = text.splitlines()[0].strip() if text else ""
+                if first_line.lower() != effective_title.lower():
+                    text = f"{effective_title}\n\n{text}"
 
             src_ref = str(ch_row["masked_raw_text"] or ch_row["raw_text"] or "")
             ratio = round(len(text) / max(1, len(src_ref.strip())), 4)
-            conn.execute(
-                """
-                UPDATE chapters
-                SET translated_text = ?,
-                    translated_title = CASE WHEN ? != '' THEN ? ELSE translated_title END,
-                    char_ratio = ?,
-                    status = 'completed',
-                    used_slot = 'translation_import',
-                    error_message = NULL,
-                    updated_at = CURRENT_TIMESTAMP
-                WHERE id = ?
-                """,
-                (text, tr_title, tr_title, ratio, ch_id),
-            )
+            if is_cont or tr_title_provided:
+                conn.execute(
+                    """
+                    UPDATE chapters
+                    SET translated_text = ?,
+                        translated_title = ?,
+                        char_ratio = ?,
+                        status = 'completed',
+                        used_slot = 'translation_import',
+                        error_message = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (text, effective_title, ratio, ch_id),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE chapters
+                    SET translated_text = ?,
+                        char_ratio = ?,
+                        status = 'completed',
+                        used_slot = 'translation_import',
+                        error_message = NULL,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = ?
+                    """,
+                    (text, ratio, ch_id),
+                )
             updated += 1
 
-    if has_any_images:
-        try:
-            from app.services.media_service import sync_volume_images
+    # Always reconcile volume_images after translation commit so all `tr_*` / translated-only images get side='translated'
+    try:
+        from app.services.media_service import sync_volume_images
 
-            sync_volume_images(volume_id, db_path=db_path)
-        except Exception:
-            pass
+        sync_volume_images(volume_id, db_path=db_path)
+    except Exception:
+        pass
 
     if updated > 0:
         event_bus.publish(

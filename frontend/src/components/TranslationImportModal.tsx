@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   FileText,
   ImageOff,
+  Link2,
   Loader2,
   Split,
   Upload,
@@ -19,7 +20,7 @@ import type {
   DocxTranslationPreviewResponse,
   Volume,
 } from '../types'
-import { formatChapterDisplayTitle, formatVolumeLabel } from '../types'
+import { formatVolumeLabel } from '../types'
 
 interface TranslationImportModalProps {
   volume: Volume
@@ -28,7 +29,6 @@ interface TranslationImportModalProps {
   onImported: (result: DocxTranslationCommitResponse) => void
 }
 
-const AUTO_PAIR_VALUE = '__auto__'
 const SKIP_VALUE = ''
 
 const IMAGE_LINE_RE =
@@ -114,8 +114,8 @@ function splitContentProportionallyClient(
 function getRatioRange(sourceLang?: string): { min: number; max: number } {
   const lang = (sourceLang || 'ja').toLowerCase()
   if (lang === 'en') return { min: 0.75, max: 1.65 }
-  if (lang === 'ko') return { min: 1.0, max: 2.8 }
-  return { min: 0.9, max: 2.8 }
+  if (lang === 'ko') return { min: 1.0, max: 3.1 }
+  return { min: 0.9, max: 3.4 }
 }
 
 export function TranslationImportModal({
@@ -128,24 +128,24 @@ export function TranslationImportModal({
   const [preview, setPreview] = useState<DocxTranslationPreviewResponse | null>(
     null,
   )
-  const [keepPreamble, setKeepPreamble] = useState(false)
-  const [prependTitleToBody, setPrependTitleToBody] = useState(false)
-  const [allowOneToMany, setAllowOneToMany] = useState(false)
   const [loadingPreview, setLoadingPreview] = useState(false)
   const [committing, setCommitting] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
 
-  // chapter_id -> '__auto__' | '' (skip) | String(section_index)
+  // chapter_id -> '' (skip) | String(section_index)
   const [selectionMap, setSelectionMap] = useState<Record<number, string>>({})
   // chapter_id -> user-edited translated title override
-  const [titleOverrides, setTitleOverrides] = useState<Record<number, string>>({})
+  const [titleOverrides, setTitleOverrides] = useState<Record<number, string>>(
+    {},
+  )
 
-  const loadPreviewForFile = async (picked: File, nextKeepPreamble: boolean) => {
+  const loadPreviewForFile = async (picked: File) => {
     setLoadingPreview(true)
     setErrorMsg(null)
     try {
+      // Automatically keep preamble if it has real content so user can map or skip freely
       const res = await previewDocxTranslationImport(volume.id, picked, {
-        keepPreamble: nextKeepPreamble,
+        keepPreamble: true,
       })
       setPreview(res)
       const pairByChapter = new Map(
@@ -155,27 +155,17 @@ export function TranslationImportModal({
       const initTitles: Record<number, string> = {}
       for (const ch of res.raw_chapters) {
         const pair = pairByChapter.get(ch.chapter_id)
-        if (ch.is_image_only || !pair || !pair.translated_text.trim()) {
+        if (!pair || pair.section_index === null || !pair.translated_text.trim()) {
           initSel[ch.chapter_id] = SKIP_VALUE
-        } else if (pair.split_part) {
-          initSel[ch.chapter_id] = AUTO_PAIR_VALUE
-          if (pair.translated_title) {
-            initTitles[ch.chapter_id] = pair.translated_title
-          }
-        } else if (pair.section_index !== null) {
-          initSel[ch.chapter_id] = String(pair.section_index)
-          if (pair.translated_title) {
-            initTitles[ch.chapter_id] = pair.translated_title
-          }
         } else {
-          initSel[ch.chapter_id] = SKIP_VALUE
+          initSel[ch.chapter_id] = String(pair.section_index)
+          if (!ch.is_continuation && pair.translated_title) {
+            initTitles[ch.chapter_id] = pair.translated_title
+          }
         }
       }
       setSelectionMap(initSel)
       setTitleOverrides(initTitles)
-      if (res.used_proportional_split) {
-        setAllowOneToMany(true)
-      }
     } catch (err) {
       setErrorMsg(extractErrorMessage(err))
     } finally {
@@ -201,14 +191,7 @@ export function TranslationImportModal({
       )
       return
     }
-    await loadPreviewForFile(picked, keepPreamble)
-  }
-
-  const handleToggleKeepPreamble = async (checked: boolean) => {
-    setKeepPreamble(checked)
-    if (file) {
-      await loadPreviewForFile(file, checked)
-    }
+    await loadPreviewForFile(picked)
   }
 
   const sectionByIdx = useMemo(() => {
@@ -223,19 +206,22 @@ export function TranslationImportModal({
     return m
   }, [preview])
 
-  const pairByChapter = useMemo(() => {
+  const chaptersByGroupId = useMemo(() => {
     const m = new Map<
       number,
-      DocxTranslationPreviewResponse['suggested_pairs'][number]
+      DocxTranslationPreviewResponse['raw_chapters']
     >()
     if (!preview) return m
-    for (const p of preview.suggested_pairs) {
-      m.set(p.chapter_id, p)
+    for (const ch of preview.raw_chapters) {
+      const gid = ch.group_id || ch.chapter_id
+      const arr = m.get(gid) ?? []
+      arr.push(ch)
+      m.set(gid, arr)
     }
     return m
   }, [preview])
 
-  // Compute resolved text/title/split badge per chapter (supports dynamic 1-to-many proportional splitting!)
+  // Compute resolved text/title/split badge per chapter (auto 1-to-many split whenever >=2 rows share a section)
   const resolvedByChapter = useMemo(() => {
     const out = new Map<
       number,
@@ -243,14 +229,13 @@ export function TranslationImportModal({
     >()
     if (!preview) return out
 
-    // Group chapters that manually point to the SAME numeric section_index
     const chaptersBySection = new Map<
       number,
       DocxTranslationPreviewResponse['raw_chapters']
     >()
     for (const ch of preview.raw_chapters) {
       const sel = selectionMap[ch.chapter_id] ?? SKIP_VALUE
-      if (sel === SKIP_VALUE || sel === AUTO_PAIR_VALUE) continue
+      if (sel === SKIP_VALUE) continue
       const secIdx = Number(sel)
       if (!Number.isFinite(secIdx)) continue
       const arr = chaptersBySection.get(secIdx) ?? []
@@ -258,7 +243,6 @@ export function TranslationImportModal({
       chaptersBySection.set(secIdx, arr)
     }
 
-    // Pre-split any section assigned to >= 2 chapters
     const splitLookup = new Map<
       number,
       { chunk: string; partLabel: string; defaultTitle: string }
@@ -274,7 +258,9 @@ export function TranslationImportModal({
             chunk: chunks[idx] ?? '',
             partLabel: `Phần ${idx + 1}/${chList.length}`,
             defaultTitle:
-              idx === 0 ? sec.title : `${sec.title} (Phần ${idx + 1})`,
+              idx === 0 && !sec.is_preamble && !c.is_continuation
+                ? sec.title
+                : '',
           })
         })
       }
@@ -286,65 +272,78 @@ export function TranslationImportModal({
         out.set(ch.chapter_id, { text: '', title: '', splitBadge: '' })
         continue
       }
-      if (sel === AUTO_PAIR_VALUE) {
-        const pair = pairByChapter.get(ch.chapter_id)
-        out.set(ch.chapter_id, {
-          text: pair?.translated_text ?? '',
-          title:
-            titleOverrides[ch.chapter_id] ?? pair?.translated_title ?? '',
-          splitBadge: pair?.split_part ?? '',
-        })
-        continue
-      }
       const splitInfo = splitLookup.get(ch.chapter_id)
       if (splitInfo) {
         out.set(ch.chapter_id, {
           text: splitInfo.chunk,
-          title: titleOverrides[ch.chapter_id] ?? splitInfo.defaultTitle,
+          title: ch.is_continuation
+            ? ''
+            : (titleOverrides[ch.chapter_id] ?? splitInfo.defaultTitle),
           splitBadge: splitInfo.partLabel,
         })
         continue
       }
       const sec = sectionByIdx.get(Number(sel))
+      const defaultTitle =
+        ch.is_continuation || sec?.is_preamble ? '' : (sec?.title ?? '')
       out.set(ch.chapter_id, {
         text: sec?.content ?? '',
-        title: titleOverrides[ch.chapter_id] ?? sec?.title ?? '',
+        title: ch.is_continuation
+          ? ''
+          : (titleOverrides[ch.chapter_id] ?? defaultTitle),
         splitBadge: '',
       })
     }
     return out
-  }, [preview, selectionMap, titleOverrides, sectionByIdx, pairByChapter])
+  }, [preview, selectionMap, titleOverrides, sectionByIdx])
 
-  const handleSelectSection = (chapterId: number, nextVal: string) => {
+  const handleSelectSection = (
+    ch: DocxTranslationPreviewResponse['raw_chapters'][number],
+    nextVal: string,
+  ) => {
+    const gid = ch.group_id || ch.chapter_id
+    const groupMembers = chaptersByGroupId.get(gid) ?? [ch]
+    const applyToWholeGroup =
+      groupMembers.length > 1 && (ch.part_in_group ?? 1) === 1
+
     setSelectionMap((prev) => {
       const next = { ...prev }
-      // Exclusive mode: if another chapter already holds this numeric section, move it cleanly!
-      if (
-        !allowOneToMany &&
-        nextVal !== SKIP_VALUE &&
-        nextVal !== AUTO_PAIR_VALUE
-      ) {
-        for (const [cidStr, existingVal] of Object.entries(next)) {
-          const cid = Number(cidStr)
-          if (cid !== chapterId && existingVal === nextVal) {
-            next[cid] = SKIP_VALUE
+      // Exclusive across DIFFERENT parent groups when assigning from part 1 (prevents accidental double-mapping),
+      // while allowing manual override on continuation parts to share freely.
+      if (nextVal !== SKIP_VALUE && (ch.part_in_group ?? 1) === 1 && preview) {
+        const myGroupIds = new Set(groupMembers.map((m) => m.chapter_id))
+        for (const other of preview.raw_chapters) {
+          if (!myGroupIds.has(other.chapter_id) && next[other.chapter_id] === nextVal) {
+            next[other.chapter_id] = SKIP_VALUE
           }
         }
       }
-      next[chapterId] = nextVal
+      if (applyToWholeGroup) {
+        for (const m of groupMembers) {
+          next[m.chapter_id] = nextVal
+        }
+      } else {
+        next[ch.chapter_id] = nextVal
+      }
       return next
     })
 
-    // Sync default translated title when user picks a new section
-    if (nextVal !== SKIP_VALUE && nextVal !== AUTO_PAIR_VALUE) {
+    if (nextVal !== SKIP_VALUE) {
       const sec = sectionByIdx.get(Number(nextVal))
-      if (sec) {
-        setTitleOverrides((prev) => ({ ...prev, [chapterId]: sec.title }))
+      if (sec && !ch.is_continuation) {
+        setTitleOverrides((prev) => ({
+          ...prev,
+          [ch.chapter_id]: sec.is_preamble ? '' : sec.title,
+        }))
       }
-    } else if (nextVal === SKIP_VALUE) {
+    } else {
       setTitleOverrides((prev) => {
         const copy = { ...prev }
-        delete copy[chapterId]
+        if (applyToWholeGroup) {
+          for (const m of groupMembers) delete copy[m.chapter_id]
+        } else {
+          delete copy[ch.chapter_id]
+        }
         return copy
       })
     }
@@ -371,7 +370,7 @@ export function TranslationImportModal({
         return {
           chapter_id: ch.chapter_id,
           translated_text: resolved?.text ?? '',
-          translated_title: resolved?.title ?? '',
+          translated_title: ch.is_continuation ? '' : (resolved?.title ?? ''),
         }
       })
       .filter((it) => it.translated_text.trim().length > 0)
@@ -383,8 +382,9 @@ export function TranslationImportModal({
     setCommitting(true)
     setErrorMsg(null)
     try {
+      // Never prepend duplicate title into translated_text body (saved cleanly in translated_title)
       const res = await commitDocxTranslationImport(volume.id, items, {
-        prependTitleToBody,
+        prependTitleToBody: false,
       })
       onImported(res)
     } catch (err) {
@@ -409,8 +409,8 @@ export function TranslationImportModal({
             </h3>
             <p className="text-xs text-slate-500 dark:text-zinc-400 truncate mt-0.5">
               {seriesTitle ? `${seriesTitle} · ` : ''}
-              {formatVolumeLabel(volume)} · Tự tách chương, bảo toàn tiêu đề
-              dịch, giữ in đậm/nghiêng và kiểm tra tỷ lệ dịch / gốc.
+              {formatVolumeLabel(volume)} · Tự ghép nhóm chương cha, tự chia
+              phần theo tỷ lệ và bảo toàn tiêu đề mục lục.
             </p>
           </div>
           <button
@@ -449,7 +449,7 @@ export function TranslationImportModal({
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                   {loadingPreview
-                    ? 'Đang tách chương và đối chiếu với kho chương gốc...'
+                    ? 'Đang tách chương và tự ghép theo nhóm chương gốc...'
                     : file
                       ? `${(file.size / 1024).toFixed(1)} KB · Bấm để chọn tệp khác`
                       : 'Hỗ trợ Word (.docx), Ebook (.epub) và văn bản (.txt).'}
@@ -467,45 +467,6 @@ export function TranslationImportModal({
             />
           </label>
 
-          {/* Import Options Row */}
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 px-3.5 py-2.5 rounded-xl bg-slate-50 dark:bg-zinc-950/70 border border-slate-200 dark:border-zinc-800">
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-200">
-              <input
-                type="checkbox"
-                data-keep-preamble-checkbox="1"
-                checked={keepPreamble}
-                onChange={(e) => void handleToggleKeepPreamble(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 cursor-pointer"
-              />
-              <span>Giữ phần văn bản trước tiêu đề đầu tiên</span>
-            </label>
-
-            <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-200">
-              <input
-                type="checkbox"
-                data-prepend-title-checkbox="1"
-                checked={prependTitleToBody}
-                onChange={(e) => setPrependTitleToBody(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 cursor-pointer"
-              />
-              <span>Chèn tiêu đề vào dòng đầu bản dịch</span>
-            </label>
-
-            <label
-              className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-200"
-              title="Tắt để chọn độc quyền (chống chọn trùng 1 mục cho 2 chương). Bật khi 1 chương bản dịch cần chia cho nhiều phần gốc."
-            >
-              <input
-                type="checkbox"
-                data-allow-one-to-many-checkbox="1"
-                checked={allowOneToMany}
-                onChange={(e) => setAllowOneToMany(e.target.checked)}
-                className="rounded border-slate-300 text-indigo-600 cursor-pointer"
-              />
-              <span>Cho phép ghép 1-nhiều (tự chia phần)</span>
-            </label>
-          </div>
-
           {/* Pairing Preview */}
           {preview && (
             <div className="space-y-3">
@@ -517,25 +478,23 @@ export function TranslationImportModal({
                     {(preview.file_format || 'docx').toUpperCase()})
                   </span>
                   <span className="text-emerald-700 dark:text-emerald-400 font-semibold">
-                    Sẽ nhập: {mappedCount}/{preview.raw_chapters.length} chương
+                    Sẽ nhập: {mappedCount}/{preview.raw_chapters.length} phần
                   </span>
                   {preview.skipped_image_chapters > 0 && (
                     <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-medium">
                       <ImageOff className="w-3.5 h-3.5" />
-                      Bỏ qua {preview.skipped_image_chapters} chương ảnh
+                      Bỏ qua {preview.skipped_image_chapters} mục ảnh
                     </span>
                   )}
                   {preview.used_proportional_split && (
                     <span className="inline-flex items-center gap-1 text-indigo-600 dark:text-indigo-400 font-medium">
                       <Split className="w-3.5 h-3.5" />
-                      Đã tự chia theo ranh giới đoạn / mốc ảnh
+                      Tự động chia theo nhóm chương cha
                     </span>
                   )}
                 </div>
                 <span className="text-[11px] text-slate-500 dark:text-zinc-400">
-                  {allowOneToMany
-                    ? 'Chế độ 1-nhiều: chọn cùng 1 mục cho nhiều phần để tự chia'
-                    : 'Chế độ độc quyền: tự chuyển mục nếu chọn trùng'}
+                  Đổi mục ở phần đầu chương để áp dụng tự chia cho cả nhóm
                 </span>
               </div>
 
@@ -548,7 +507,6 @@ export function TranslationImportModal({
                   </div>
                 </div>
                 {preview.raw_chapters.map((ch) => {
-                  const pair = pairByChapter.get(ch.chapter_id)
                   const selVal = selectionMap[ch.chapter_id] ?? SKIP_VALUE
                   const resolved = resolvedByChapter.get(ch.chapter_id)
                   const resolvedText = resolved?.text ?? ''
@@ -562,31 +520,40 @@ export function TranslationImportModal({
                   const ratioWarn =
                     ratio > 0 &&
                     (ratio < ratioBounds.min || ratio > ratioBounds.max)
-                  const previewSnippet = resolvedText.slice(0, 200)
+                  const previewSnippet = resolvedText.slice(0, 180)
+                  const isCont = Boolean(ch.is_continuation)
 
                   return (
                     <div
                       key={ch.chapter_id}
                       data-docx-pair-row={ch.chapter_index}
                       className={`grid grid-cols-1 md:grid-cols-12 gap-3 px-3.5 py-2.5 items-start ${
-                        ch.is_image_only
-                          ? 'bg-amber-50/40 dark:bg-amber-500/5'
-                          : ''
+                        ch.is_auxiliary
+                          ? 'bg-amber-50/35 dark:bg-amber-500/5'
+                          : isCont
+                            ? 'bg-slate-50/45 dark:bg-zinc-950/35'
+                            : ''
                       }`}
                     >
                       {/* Left: Raw Chapter */}
                       <div className="md:col-span-5 space-y-1 min-w-0">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="font-semibold text-slate-900 dark:text-zinc-100 break-words">
-                            {formatChapterDisplayTitle(
-                              ch.chapter_index,
-                              ch.title,
-                            )}
+                          <span className="font-mono text-[11px] font-bold text-indigo-600 dark:text-indigo-400">
+                            #{ch.chapter_index}
                           </span>
-                          {ch.is_image_only && (
+                          <span className="font-semibold text-slate-900 dark:text-zinc-100 break-words">
+                            {ch.title || '(Không tiêu đề)'}
+                          </span>
+                          {ch.is_auxiliary && (
                             <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-300">
                               <ImageOff className="w-2.5 h-2.5" />
-                              Chương ảnh
+                              Bìa / Phụ trợ
+                            </span>
+                          )}
+                          {isCont && (
+                            <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-medium bg-slate-200/80 text-slate-600 dark:bg-zinc-800 dark:text-zinc-400">
+                              <Link2 className="w-2.5 h-2.5" />
+                              Nối tiếp
                             </span>
                           )}
                           {splitBadge && (
@@ -613,20 +580,13 @@ export function TranslationImportModal({
                             aria-label={`Chọn mục bản dịch cho Chương ${ch.chapter_index}`}
                             value={selVal}
                             onChange={(e) =>
-                              handleSelectSection(ch.chapter_id, e.target.value)
+                              handleSelectSection(ch, e.target.value)
                             }
                             className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-xs font-medium text-slate-800 dark:text-zinc-100"
                           >
                             <option value={SKIP_VALUE}>
                               — Không nhập chương này —
                             </option>
-                            {pair?.split_part && pair.translated_text.trim() && (
-                              <option value={AUTO_PAIR_VALUE}>
-                                ★ Tự chia tỷ lệ ({pair.split_part} ·{' '}
-                                {pair.translated_chars.toLocaleString('vi-VN')}{' '}
-                                ký tự)
-                              </option>
-                            )}
                             {preview.sections.map((sec) => (
                               <option
                                 key={sec.section_index}
@@ -653,7 +613,7 @@ export function TranslationImportModal({
                           )}
                         </div>
 
-                        {trLen > 0 && (
+                        {trLen > 0 && !isCont && (
                           <input
                             type="text"
                             value={resolvedTitle}
@@ -663,7 +623,7 @@ export function TranslationImportModal({
                                 [ch.chapter_id]: e.target.value,
                               }))
                             }
-                            placeholder="Tiêu đề bản dịch..."
+                            placeholder="Tiêu đề mục lục (để trống nếu không đưa vào mục lục)..."
                             aria-label={`Tiêu đề bản dịch Chương ${ch.chapter_index}`}
                             className="w-full px-2.5 py-1 rounded-lg border border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/70 text-[11px] font-semibold text-slate-700 dark:text-zinc-200 focus:outline-none focus:border-indigo-400"
                           />
@@ -687,7 +647,7 @@ export function TranslationImportModal({
         <div className="shrink-0 px-5 py-3.5 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-zinc-950/50">
           <div className="text-[11px] text-slate-500 dark:text-zinc-400">
             {preview
-              ? `Sẵn sàng lưu bản dịch vào ${mappedCount} chương (không ảnh hưởng bản gốc).`
+              ? `Sẵn sàng lưu bản dịch vào ${mappedCount} phần (giữ nguyên bản gốc và phân loại ảnh dịch riêng).`
               : 'Chọn tệp .docx, .epub hoặc .txt để xem trước ghép cặp.'}
           </div>
           <div className="flex items-center gap-2 shrink-0">

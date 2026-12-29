@@ -84,14 +84,19 @@ def detect_image_ext(data: bytes) -> str | None:
     return None
 
 
-def _sanitize_media_filename(raw_name: str, fallback_ext: str, content_bytes: bytes) -> str:
+def _sanitize_media_filename(
+    raw_name: str, fallback_ext: str, content_bytes: bytes, *, prefix: str = ""
+) -> str:
     base = Path(raw_name).name
     stem = _SAFE_MEDIA_NAME_RE.sub("_", Path(base).stem).strip("._") or "img"
     ext = Path(base).suffix.lower()
     if ext not in {".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".avif"}:
         ext = fallback_ext
     short_hash = hashlib.sha256(content_bytes).hexdigest()[:8]
-    return f"{stem[:40]}_{short_hash}{ext}"
+    clean_prefix = prefix.strip()
+    if clean_prefix and not stem.lower().startswith(clean_prefix.lower()):
+        stem = f"{clean_prefix}{stem}"
+    return f"{stem[:44]}_{short_hash}{ext}"
 
 BLOCK_TAGS = {
     "p",
@@ -114,13 +119,18 @@ BLOCK_TAGS = {
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[。！？!?\.\n])")
 _MULTI_BLANK_LINES_RE = re.compile(r"\n{3,}")
 _TEXT_CHAPTER_HEADING_RE = re.compile(
-    r"^(?:"
+    r"^(?:[►▶▷■□◆◇★☆•・\[]|［)?(?:"
     r"(?:第[一二三四五六七八九十百千万〇零0-9０-９]+[章話回部節巻幕])|"
     r"(?:プロローグ|エピローグ|序章|終章|幕間|あとがき|外伝|番外編)|"
-    r"(?:Chapter\s+\d+|Prologue|Epilogue|Interlude|Afterword)|"
+    r"(?:Chapter[\.\-\s]*\d+|Prologue|Epilogue|Interlude|Afterword)|"
     r"(?:Chương\s+\d+|Hồi\s+\d+|Phần\s+\d+|Quyển\s+\d+|Mở\s+đầu|Lời\s+mở\s+đầu|Kết\s+thúc|Ngoại\s+truyện)|"
     r"(?:제\s*\d+\s*[화장부편]|프롤로그|에필로그)"
-    r")(?:[\s:：.\-—–].*)?$",
+    r")(?:[\]］])?(?:[\s\u3000:：.\-—–].*)?$",
+    re.IGNORECASE,
+)
+
+_AUXILIARY_TOC_TITLE_RE = re.compile(
+    r"^(?:表紙|カバー|口絵|扉|目次|奥付|本扉|カラー口絵|cover|title\s*page|table\s*of\s*contents|toc|colophon|copyright|bìa(?:\s*sách|\s*&\s*.*)?|mục\s*lục)$",
     re.IGNORECASE,
 )
 
@@ -131,6 +141,8 @@ class ParsedChapter:
     title: str
     raw_text: str
     source_html: str = ""
+    is_continuation: bool = False
+    include_in_toc: bool = True
 
 
 def _extract_single_ruby(ruby_tag: Tag) -> tuple[str, str]:
@@ -707,7 +719,7 @@ def parse_epub_bytes(
             return None
         digest = hashlib.sha256(img_bytes).hexdigest()
         if digest not in saved_cache:
-            safe_fname = _sanitize_media_filename(orig_name, ext, img_bytes)
+            safe_fname = _sanitize_media_filename(orig_name, ext, img_bytes, prefix="raw_")
             (media_dir / safe_fname).write_bytes(img_bytes)
             saved_cache[digest] = safe_fname
         return saved_cache[digest]
@@ -748,19 +760,6 @@ def parse_epub_bytes(
             return f"![image:{fname}]({rel_path})"
 
         raw_content = item.get_content()
-        html_title, clean_text = html_to_clean_text(
-            raw_content,
-            keep_furigana=keep_furigana,
-            image_resolver=_resolve_image_md if volume_id is not None else None,
-        )
-        if not clean_text or len(clean_text.strip()) < 2:
-            continue
-
-        reader_html = html_to_sanitized_reader_html(
-            raw_content,
-            image_href_resolver=_resolve_image_rel if volume_id is not None else None,
-        )
-
         toc_title = (
             toc_titles.get(item_name)
             or toc_titles.get(item_name.lower())
@@ -768,6 +767,23 @@ def parse_epub_bytes(
             or toc_titles.get(Path(item_name).name.lower())
             or ""
         )
+        html_title, clean_text = html_to_clean_text(
+            raw_content,
+            keep_furigana=keep_furigana,
+            image_resolver=_resolve_image_md if volume_id is not None else None,
+        )
+        has_raw_img_tag = bool(
+            re.search(rb"<(?:img|image|svg:image)\b", raw_content or b"", re.IGNORECASE)
+        )
+        # Keep TOC chapter-title image pages even when volume_id is None so TOC grouping stays intact!
+        if (not clean_text or len(clean_text.strip()) < 2) and not (toc_title and has_raw_img_tag):
+            continue
+
+        reader_html = html_to_sanitized_reader_html(
+            raw_content,
+            image_href_resolver=_resolve_image_rel if volume_id is not None else None,
+        )
+
         first_line_heading = ""
         for ln in clean_text.splitlines():
             cand = ln.strip()
@@ -778,7 +794,7 @@ def parse_epub_bytes(
             break
 
         pure_len = _pure_text_length(clean_text)
-        has_img = bool(_MD_IMAGE_TAG_STRIP_RE.search(clean_text))
+        has_img = bool(_MD_IMAGE_TAG_STRIP_RE.search(clean_text)) or has_raw_img_tag
         spine_docs.append(
             {
                 "item_name": item_name,
@@ -946,12 +962,12 @@ def decode_text_bytes(file_bytes: bytes) -> str:
 
 
 def parse_txt_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
-    """Parse a TXT file into sections using chapter heading heuristics when present."""
+    """Parse a TXT file into sections using chapter heading heuristics, merging leading inline TOC blocks cleanly."""
     raw = decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n")
     lines = raw.split("\n")
 
-    sections: list[tuple[str, str]] = []
-    current_title = "Chương 1"
+    raw_sections: list[tuple[str, str]] = []
+    current_title = "Phần mở đầu"
     current_lines: list[str] = []
 
     for line in lines:
@@ -959,18 +975,31 @@ def parse_txt_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
         if stripped and len(stripped) <= 80 and _TEXT_CHAPTER_HEADING_RE.match(stripped):
             if any(l.strip() for l in current_lines):
                 body = _MULTI_BLANK_LINES_RE.sub("\n\n", "\n".join(current_lines).strip())
-                sections.append((current_title, body))
+                raw_sections.append((current_title, body))
                 current_lines = []
-            current_title = stripped
+            current_title = stripped.strip("［］[]►▶▷ ")
             current_lines.append(stripped)
         else:
             current_lines.append(line)
 
     if any(l.strip() for l in current_lines):
         body = _MULTI_BLANK_LINES_RE.sub("\n\n", "\n".join(current_lines).strip())
-        sections.append((current_title, body))
+        raw_sections.append((current_title, body))
 
-    return sections
+    if len(raw_sections) <= 1:
+        if raw_sections and raw_sections[0][0] == "Phần mở đầu":
+            return [("Chương 1", raw_sections[0][1])]
+        return raw_sections
+
+    # Merge leading tiny TOC-listing fragments (< 220 chars each) before the first real story chapter (>= 220 chars)
+    first_real_idx = 0
+    while first_real_idx < len(raw_sections) and len(raw_sections[first_real_idx][1]) < 220:
+        first_real_idx += 1
+
+    if first_real_idx >= 2 and first_real_idx < len(raw_sections):
+        merged_front = "\n\n".join(body for _t, body in raw_sections[:first_real_idx] if body.strip())
+        return [("Bìa & Mục lục", merged_front), *raw_sections[first_real_idx:]]
+    return raw_sections
 
 
 def _is_docx_heading_paragraph(para: Any, text: str) -> bool:
@@ -1231,16 +1260,26 @@ def parse_uploaded_book(
         return split_sections_to_chunks(plain_sections, chunk_min=chunk_min, chunk_max=chunk_max)
 
     # Preserve original chapter structure (+ optional paragraph-boundary split for long chapters)
-    final_sections: list[tuple[str, str, str]] = []
+    final_sections: list[tuple[str, str, str, bool, bool]] = []
     for title, raw_text, src_html in sections_with_html:
-        if auto_split_long and long_chapter_threshold > 0 and _pure_text_length(raw_text) > long_chapter_threshold:
-            final_sections.extend(
-                _split_long_chapter_on_paragraphs(
-                    title, raw_text, src_html, threshold=long_chapter_threshold
-                )
+        clean_title = (title or "").strip()
+        pure_len = _pure_text_length(raw_text)
+        base_include_toc = not (
+            bool(_AUXILIARY_TOC_TITLE_RE.match(clean_title))
+            or pure_len < 50
+            or clean_title == ""
+        )
+        if auto_split_long and long_chapter_threshold > 0 and pure_len > long_chapter_threshold:
+            parts = _split_long_chapter_on_paragraphs(
+                title, raw_text, src_html, threshold=long_chapter_threshold
             )
+            for p_idx, (p_title, p_text, p_html) in enumerate(parts, start=1):
+                is_cont = p_idx > 1
+                final_sections.append(
+                    (p_title, p_text, p_html, is_cont, base_include_toc and not is_cont)
+                )
         else:
-            final_sections.append((title, raw_text, src_html))
+            final_sections.append((title, raw_text, src_html, False, base_include_toc))
 
     return [
         ParsedChapter(
@@ -1248,8 +1287,10 @@ def parse_uploaded_book(
             title=title[:200],
             raw_text=raw_text,
             source_html=src_html,
+            is_continuation=is_cont,
+            include_in_toc=inc_toc,
         )
-        for idx, (title, raw_text, src_html) in enumerate(final_sections, start=1)
+        for idx, (title, raw_text, src_html, is_cont, inc_toc) in enumerate(final_sections, start=1)
     ]
 
 
@@ -1316,10 +1357,21 @@ def import_book_to_volume(
             total_chars += len(ch.raw_text)
             cur = conn.execute(
                 """
-                INSERT INTO chapters (volume_id, chapter_index, title, raw_text, source_html, status)
-                VALUES (?, ?, ?, ?, ?, 'pending')
+                INSERT INTO chapters (
+                    volume_id, chapter_index, title, is_continuation, include_in_toc,
+                    raw_text, source_html, status
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, 'pending')
                 """,
-                (volume_id, ch_idx, ch.title, ch.raw_text, ch.source_html),
+                (
+                    volume_id,
+                    ch_idx,
+                    ch.title,
+                    1 if ch.is_continuation else 0,
+                    1 if ch.include_in_toc else 0,
+                    ch.raw_text,
+                    ch.source_html,
+                ),
             )
             saved_chapters.append(
                 {
@@ -1368,6 +1420,8 @@ def list_volume_chapters(
             """
             SELECT id, volume_id, chapter_index, title,
                    COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,
@@ -1384,6 +1438,8 @@ def list_volume_chapters(
     result = []
     for r in rows:
         item = dict(r)
+        item["is_continuation"] = bool(item["is_continuation"])
+        item["include_in_toc"] = bool(item["include_in_toc"])
         item["has_mask"] = bool(item["has_mask"])
         item["char_ratio"] = float(item["char_ratio"] or 0.0)
         result.append(item)
@@ -1416,6 +1472,7 @@ def create_manual_chapter(
     title: str = "",
     raw_text: str,
     insert_after_index: int | None = None,
+    include_in_toc: bool = True,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
     """Create a chapter by pasting raw text directly into a volume."""
@@ -1451,19 +1508,22 @@ def create_manual_chapter(
                     (int(r["chapter_index"]) + 1, int(r["id"])),
                 )
 
-        effective_title = title.strip() or f"Chương {target_idx}"
+        effective_title = title.strip()
+        effective_inc_toc = 1 if (include_in_toc and bool(effective_title)) else 0
         cur = conn.execute(
             """
-            INSERT INTO chapters (volume_id, chapter_index, title, raw_text, status)
-            VALUES (?, ?, ?, ?, 'pending')
+            INSERT INTO chapters (volume_id, chapter_index, title, is_continuation, include_in_toc, raw_text, status)
+            VALUES (?, ?, ?, 0, ?, ?, 'pending')
             """,
-            (volume_id, target_idx, effective_title, cleaned_raw),
+            (volume_id, target_idx, effective_title, effective_inc_toc, cleaned_raw),
         )
         new_id = int(cur.lastrowid)
         row = conn.execute(
             """
             SELECT id, volume_id, chapter_index, title,
                    COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,
@@ -1476,6 +1536,8 @@ def create_manual_chapter(
             (new_id,),
         ).fetchone()
     item = dict(row)
+    item["is_continuation"] = bool(item["is_continuation"])
+    item["include_in_toc"] = bool(item["include_in_toc"])
     item["has_mask"] = False
     item["char_ratio"] = float(item["char_ratio"] or 0.0)
     return item
@@ -1486,18 +1548,26 @@ def update_chapter_metadata(
     *,
     title: str | None = None,
     translated_title: str | None = None,
+    is_continuation: bool | None = None,
+    include_in_toc: bool | None = None,
     raw_text: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Rename a chapter, edit its translated_title, or edit its raw text."""
+    """Rename a chapter (allowing blank title), edit translated_title/TOC flags, or edit raw text."""
     updates: list[str] = []
     params: list[Any] = []
     if title is not None:
         updates.append("title = ?")
-        params.append(title.strip())
+        params.append(title.strip()[:255])
     if translated_title is not None:
         updates.append("translated_title = ?")
         params.append(translated_title.strip()[:255])
+    if is_continuation is not None:
+        updates.append("is_continuation = ?")
+        params.append(1 if is_continuation else 0)
+    if include_in_toc is not None:
+        updates.append("include_in_toc = ?")
+        params.append(1 if include_in_toc else 0)
     if raw_text is not None:
         cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not cleaned:
@@ -1521,6 +1591,8 @@ def update_chapter_metadata(
             """
             SELECT id, volume_id, chapter_index, title,
                    COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
                    LENGTH(raw_text) AS char_count,
                    LENGTH(raw_text) AS raw_chars,
                    LENGTH(translated_text) AS translated_chars,
@@ -1533,6 +1605,8 @@ def update_chapter_metadata(
             (chapter_id,),
         ).fetchone()
     item = dict(row)
+    item["is_continuation"] = bool(item["is_continuation"])
+    item["include_in_toc"] = bool(item["include_in_toc"])
     item["has_mask"] = bool(item["has_mask"])
     item["char_ratio"] = float(item["char_ratio"] or 0.0)
     return item
@@ -1582,6 +1656,10 @@ def merge_chapter_with_next(
         nxt_tr = str(nxt["translated_text"] or "").strip()
         merged_tr = "\n\n".join(p for p in (curr_tr, nxt_tr) if p)
 
+        curr_tr_title = str(curr["translated_title"] or "").strip() if "translated_title" in curr.keys() else ""
+        nxt_tr_title = str(nxt["translated_title"] or "").strip() if "translated_title" in nxt.keys() else ""
+        merged_tr_title = curr_tr_title or nxt_tr_title
+
         curr_mask = str(curr["masked_raw_text"] or "").strip()
         nxt_mask = str(nxt["masked_raw_text"] or "").strip()
         merged_mask: str | None = None
@@ -1593,14 +1671,26 @@ def merge_chapter_with_next(
         merged_html = "\n<hr />\n".join(h for h in (curr_html, nxt_html) if h) if (curr_html and nxt_html) else ""
 
         new_ratio = round(len(merged_tr) / max(1, len(merged_raw)), 4) if merged_tr else 0.0
-        new_status = "completed" if (curr["status"] == "completed" and nxt["status"] == "completed") else "pending"
+        if curr["status"] == "completed" and (nxt["status"] == "completed" or bool(nxt_tr)):
+            new_status = "completed"
+        elif bool(curr_tr) and bool(nxt_tr):
+            new_status = "completed"
+        else:
+            new_status = "pending"
 
+        nxt_id = int(nxt["id"])
+        # Re-home any volume_images pointing to the deleted chapter before deleting it
+        conn.execute(
+            "UPDATE volume_images SET chapter_id = ? WHERE chapter_id = ?",
+            (chapter_id, nxt_id),
+        )
         conn.execute(
             """
             UPDATE chapters
             SET raw_text = ?,
                 source_html = ?,
                 translated_text = ?,
+                translated_title = ?,
                 masked_raw_text = ?,
                 summary_json = NULL,
                 char_ratio = ?,
@@ -1608,14 +1698,29 @@ def merge_chapter_with_next(
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (merged_raw, merged_html, merged_tr, merged_mask, new_ratio, new_status, chapter_id),
+            (
+                merged_raw,
+                merged_html,
+                merged_tr,
+                merged_tr_title,
+                merged_mask,
+                new_ratio,
+                new_status,
+                chapter_id,
+            ),
         )
-        nxt_id = int(nxt["id"])
         conn.execute("DELETE FROM chapters WHERE id = ?", (nxt_id,))
         total = _reindex_volume_chapters(conn, volume_id)
         refreshed = conn.execute(
             "SELECT chapter_index, title FROM chapters WHERE id = ?", (chapter_id,)
         ).fetchone()
+
+    try:
+        from app.services.media_service import sync_volume_images
+
+        sync_volume_images(volume_id, db_path=db_path)
+    except Exception:
+        pass
 
     return {
         "merged_chapter_id": chapter_id,
@@ -1623,8 +1728,29 @@ def merge_chapter_with_next(
         "chapter_index": int(refreshed["chapter_index"]),
         "title": str(refreshed["title"] or ""),
         "raw_chars": len(merged_raw),
+        "translated_chars": len(merged_tr),
         "total_chapters": total,
     }
+
+
+def _suggest_translated_split_offset(raw_text: str, raw_offset: int, translated_text: str) -> int:
+    """Estimate the paragraph-aligned split offset inside `translated_text` matching `raw_offset / len(raw_text)`."""
+    if not translated_text.strip():
+        return 0
+    ratio = max(0.05, min(0.95, raw_offset / max(1, len(raw_text))))
+    target = int(round(len(translated_text) * ratio))
+    # Snap to nearest paragraph break (`\n\n` or `\n`)
+    candidates: list[int] = []
+    for m in re.finditer(r"\n{2,}", translated_text):
+        candidates.append(m.end())
+    if not candidates:
+        for m in re.finditer(r"\n", translated_text):
+            candidates.append(m.end())
+    if candidates:
+        best = min(candidates, key=lambda pos: abs(pos - target))
+        if 0 < best < len(translated_text):
+            return best
+    return max(1, min(len(translated_text) - 1, target))
 
 
 def split_chapter_at_offset(
@@ -1632,9 +1758,11 @@ def split_chapter_at_offset(
     split_offset: int,
     *,
     second_title: str = "",
+    translated_split_offset: int | None = None,
+    mark_continuation: bool = True,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Split a chapter's raw_text at `split_offset` into two consecutive chapters."""
+    """Split a chapter's raw_text (and translated_text if present) into two consecutive chapters."""
     with db_session(db_path) as conn:
         curr = conn.execute("SELECT * FROM chapters WHERE id = ?", (chapter_id,)).fetchone()
         if curr is None:
@@ -1652,7 +1780,29 @@ def split_chapter_at_offset(
         volume_id = int(curr["volume_id"])
         curr_idx = int(curr["chapter_index"])
         orig_title = str(curr["title"] or f"Chương {curr_idx}")
-        part2_title = second_title.strip() or f"{orig_title} (Phần 2)"
+        part2_title = second_title.strip() if second_title is not None else f"{orig_title} (Phần 2)"
+        if not second_title and mark_continuation:
+            part2_title = f"{orig_title} (Phần 2)" if orig_title else ""
+
+        tr_text = str(curr["translated_text"] or "")
+        tr_part1 = ""
+        tr_part2 = ""
+        if tr_text.strip():
+            eff_tr_off = (
+                translated_split_offset
+                if translated_split_offset is not None
+                else _suggest_translated_split_offset(raw_text, split_offset, tr_text)
+            )
+            eff_tr_off = max(0, min(len(tr_text), eff_tr_off))
+            tr_part1 = tr_text[:eff_tr_off].strip()
+            tr_part2 = tr_text[eff_tr_off:].strip()
+
+        ratio1 = round(len(tr_part1) / max(1, len(part1)), 4) if tr_part1 else 0.0
+        ratio2 = round(len(tr_part2) / max(1, len(part2)), 4) if tr_part2 else 0.0
+        status1 = "completed" if tr_part1 else "pending"
+        status2 = "completed" if tr_part2 else "pending"
+        part2_is_cont = 1 if mark_continuation else 0
+        part2_inc_toc = 0 if (mark_continuation or not part2_title.strip()) else 1
 
         # Shift all chapters after curr_idx up by 1 safely via negative temporary indices
         later_rows = conn.execute(
@@ -1675,25 +1825,49 @@ def split_chapter_at_offset(
             """
             UPDATE chapters
             SET raw_text = ?,
+                translated_text = ?,
+                char_ratio = ?,
+                status = ?,
                 source_html = '',
                 masked_raw_text = NULL,
                 summary_json = NULL,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?
             """,
-            (part1, chapter_id),
+            (part1, tr_part1, ratio1, status1, chapter_id),
         )
 
         # Insert part 2 immediately after at curr_idx + 1
         cur = conn.execute(
             """
-            INSERT INTO chapters (volume_id, chapter_index, title, raw_text, status)
-            VALUES (?, ?, ?, ?, 'pending')
+            INSERT INTO chapters (
+                volume_id, chapter_index, title, translated_title,
+                is_continuation, include_in_toc, raw_text, translated_text,
+                char_ratio, status
+            )
+            VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?)
             """,
-            (volume_id, curr_idx + 1, part2_title, part2),
+            (
+                volume_id,
+                curr_idx + 1,
+                part2_title,
+                part2_is_cont,
+                part2_inc_toc,
+                part2,
+                tr_part2,
+                ratio2,
+                status2,
+            ),
         )
         second_id = int(cur.lastrowid)
         total = _reindex_volume_chapters(conn, volume_id)
+
+    try:
+        from app.services.media_service import sync_volume_images
+
+        sync_volume_images(volume_id, db_path=db_path)
+    except Exception:
+        pass
 
     return {
         "first_chapter_id": chapter_id,

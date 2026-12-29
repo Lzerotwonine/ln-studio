@@ -252,6 +252,8 @@ def _load_volume_and_chapters(
             """
             SELECT id, chapter_index, title,
                    COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc,
                    raw_text, translated_text, status
             FROM chapters
             WHERE volume_id = ?
@@ -342,29 +344,50 @@ def export_volume_docx(
         first_section.page_height - first_section.top_margin - first_section.bottom_margin
     )
 
-    # Chapters: each starts on a new page with Heading 1
+    # Chapters: clean publication TOC — NEVER auto-prefix "Chương N:", seamlessly join continuation parts,
+    # and suppress Heading 1 for cover/auxiliary or blank-title chapters.
+    has_emitted_any_chapter_block = False
     for ch in chapters:
-        doc.add_page_break()
+        is_cont = bool(ch.get("is_continuation"))
+        inc_toc = bool(ch.get("include_in_toc", 1))
         tr_title = str(ch.get("translated_title") or "").strip()
-        ch_title = tr_title or (ch["title"] or "").strip() or f"Chương {ch['chapter_index']}"
-        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời mở đầu", "lời kết", "ngoại truyện", "phụ lục", "bìa")):
-            heading_text = f"Chương {ch['chapter_index']}: {ch_title}"
-        else:
-            heading_text = ch_title
-        doc.add_heading(heading_text, level=1)
-
+        raw_title = str(ch.get("title") or "").strip()
+        heading_text = tr_title or raw_title
         body_text = (ch["translated_text"] or "").strip()
-        if not body_text:
-            placeholder = doc.add_paragraph("[Chương này chưa có bản dịch.]")
-            placeholder.paragraph_format.first_line_indent = Cm(0)
-            continue
+
+        if is_cont:
+            # Continuation part (Phần 2..N): flow seamlessly into previous chapter without page break or Heading 1
+            if not body_text:
+                continue
+        else:
+            emit_heading = bool(inc_toc and heading_text)
+            if not emit_heading and not body_text:
+                # Empty auxiliary / cover chapter (e.g. image-only raw slot with no translation): skip cleanly
+                continue
+            doc.add_page_break()
+            has_emitted_any_chapter_block = True
+            if emit_heading:
+                doc.add_heading(heading_text, level=1)
+            if not body_text:
+                if emit_heading:
+                    placeholder = doc.add_paragraph("[Chương này chưa có bản dịch.]")
+                    placeholder.paragraph_format.first_line_indent = Cm(0)
+                continue
+
+        if not has_emitted_any_chapter_block:
+            doc.add_page_break()
+            has_emitted_any_chapter_block = True
 
         paragraphs = [p.strip() for p in re.split(r"\r?\n+", body_text) if p.strip()]
         # Avoid duplicating the Heading 1 line when the body starts with the exact same title
-        if paragraphs and paragraphs[0].strip("# ").strip().lower() in {
-            heading_text.lower(),
-            ch_title.lower(),
-        }:
+        if (
+            not is_cont
+            and inc_toc
+            and heading_text
+            and paragraphs
+            and paragraphs[0].strip("# ").strip().lower()
+            in {t.lower() for t in (heading_text, tr_title, raw_title) if t}
+        ):
             paragraphs = paragraphs[1:]
         for para_text in paragraphs:
             img_match = _MD_IMAGE_LINE_RE.match(para_text)
@@ -431,23 +454,48 @@ def export_volume_epub(
     toc_links: list[epub.Link] = []
     embedded_images: dict[str, str] = {}
 
+    # Group continuation parts into their parent chapter so EPUB TOC & spine stay clean
+    epub_groups: list[dict[str, Any]] = []
     for ch in chapters:
-        idx = int(ch["chapter_index"])
+        is_cont = bool(ch.get("is_continuation"))
+        inc_toc = bool(ch.get("include_in_toc", 1))
         tr_title = str(ch.get("translated_title") or "").strip()
-        ch_title = tr_title or (ch["title"] or "").strip() or f"Chương {idx}"
-        if not ch_title.lower().startswith(("chương", "phần", "tập", "mở đầu", "lời mở đầu", "lời kết", "ngoại truyện", "phụ lục", "bìa")):
-            heading_text = f"Chương {idx}: {ch_title}"
-        else:
-            heading_text = ch_title
-
+        raw_title = str(ch.get("title") or "").strip()
+        heading_text = tr_title or raw_title
         body_text = (ch["translated_text"] or "").strip()
-        if body_text:
+
+        if is_cont and epub_groups:
+            if body_text:
+                epub_groups[-1]["bodies"].append(body_text)
+            continue
+
+        emit_heading = bool(inc_toc and heading_text)
+        if not emit_heading and not body_text:
+            continue
+
+        epub_groups.append(
+            {
+                "idx": int(ch["chapter_index"]),
+                "heading": heading_text if emit_heading else "",
+                "tr_title": tr_title,
+                "raw_title": raw_title,
+                "include_in_toc": emit_heading,
+                "bodies": [body_text] if body_text else [],
+            }
+        )
+
+    for g_idx, grp in enumerate(epub_groups, start=1):
+        heading_text = grp["heading"]
+        combined_body = "\n\n".join(b for b in grp["bodies"] if b.strip()).strip()
+        if combined_body:
             html_blocks: list[str] = []
-            body_lines = [ln.strip() for ln in re.split(r"\r?\n+", body_text) if ln.strip()]
-            if body_lines and body_lines[0].strip("# ").strip().lower() in {
-                heading_text.lower(),
-                ch_title.lower(),
-            }:
+            body_lines = [ln.strip() for ln in re.split(r"\r?\n+", combined_body) if ln.strip()]
+            if (
+                heading_text
+                and body_lines
+                and body_lines[0].strip("# ").strip().lower()
+                in {t.lower() for t in (heading_text, grp["tr_title"], grp["raw_title"]) if t}
+            ):
                 body_lines = body_lines[1:]
             for line in body_lines:
                 if not line:
@@ -483,17 +531,20 @@ def export_volume_epub(
         else:
             para_html = '<p class="subtitle">[Chương này chưa có bản dịch.]</p>'
 
-        file_name = f"chap_{idx:03d}.xhtml"
-        item = epub.EpubHtml(title=heading_text, file_name=file_name, lang="vi")
+        file_name = f"chap_{g_idx:03d}.xhtml"
+        doc_title = heading_text or f"Phần {g_idx}"
+        h1_html = f"<h1>{html.escape(heading_text)}</h1>\n" if heading_text else ""
+        item = epub.EpubHtml(title=doc_title, file_name=file_name, lang="vi")
         item.add_item(css_item)
         item.content = (
-            f"<html><head><title>{html.escape(heading_text)}</title>"
+            f"<html><head><title>{html.escape(doc_title)}</title>"
             f'<link rel="stylesheet" type="text/css" href="style/main.css" /></head>'
-            f"<body><h1>{html.escape(heading_text)}</h1>\n{para_html}\n</body></html>"
+            f"<body>{h1_html}{para_html}\n</body></html>"
         )
         book.add_item(item)
         epub_chapters.append(item)
-        toc_links.append(epub.Link(file_name, heading_text, f"chap_{idx:03d}"))
+        if grp["include_in_toc"] and heading_text:
+            toc_links.append(epub.Link(file_name, heading_text, f"chap_{g_idx:03d}"))
 
     book.toc = tuple(toc_links)
     book.add_item(epub.EpubNcx())
