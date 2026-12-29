@@ -71,22 +71,58 @@ MODEL_THINKING_SUPPORT: dict[str, dict[str, Any]] = {
 }
 
 
+def get_merged_model_thinking_support(
+    conn: sqlite3.Connection | None = None,
+) -> dict[str, list[str]]:
+    """Return merged {model_id_lower: [levels...]} combining built-in defaults and user overrides."""
+    merged: dict[str, list[str]] = {
+        k.lower(): list(v.get("levels") or [])
+        for k, v in MODEL_THINKING_SUPPORT.items()
+    }
+    if conn is not None:
+        raw = get_setting(conn, "model_thinking_overrides", None)
+        if isinstance(raw, dict):
+            valid_non_auto = {lvl for lvl in VALID_THINKING_LEVELS if lvl != "auto"}
+            for mk, lvls in raw.items():
+                key = str(mk or "").strip().lower()
+                if not key or not isinstance(lvls, list):
+                    continue
+                cleaned = [
+                    str(x).strip().lower()
+                    for x in lvls
+                    if str(x).strip().lower() in valid_non_auto
+                ]
+                # Deduplicate preserving canonical order
+                order = ["minimal", "low", "medium", "high", "xhigh"]
+                merged[key] = [lvl for lvl in order if lvl in cleaned]
+    return merged
+
+
 def resolve_thinking_level_for_model(
     model_id: str,
     requested: str | None = None,
+    *,
+    custom_support: dict[str, list[str]] | None = None,
 ) -> str | None:
     """Resolve effective SDK thinking_level string for `model_id`, or None if it should not be sent.
 
     Returns uppercase SDK level ('MINIMAL'|'LOW'|'MEDIUM'|'HIGH'|'XHIGH') only when supported
     by `model_id` and not 'auto'; otherwise returns None to avoid HTTP 400 on unsupported models.
     """
-    spec = MODEL_THINKING_SUPPORT.get((model_id or "").strip().lower())
-    if not spec:
+    key = (model_id or "").strip().lower()
+    if not key:
+        return None
+    allowed: list[str] | None = None
+    if custom_support is not None and key in custom_support:
+        allowed = custom_support[key]
+    else:
+        spec = MODEL_THINKING_SUPPORT.get(key)
+        allowed = list(spec.get("levels") or []) if spec else None
+    if not allowed:
         return None
     req = (requested or "auto").strip().lower()
     if req == "auto":
         return None
-    allowed = spec.get("levels") or []
     if req in allowed:
         return req.upper()
     return None

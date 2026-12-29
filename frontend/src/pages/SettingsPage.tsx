@@ -51,6 +51,7 @@ import {
   fetchAiSources,
   fetchApiKeys,
   fetchModelConfig,
+  fetchModelThinkingOverrides,
   fetchPresets,
   fetchQuotaStatus,
   fetchTaskModelProfiles,
@@ -60,6 +61,7 @@ import {
   updateAiSources,
   updateApiKey,
   updateModelConfig,
+  updateModelThinkingOverrides,
   updatePreset,
   updateTaskModelProfile,
 } from '../lib/api'
@@ -225,6 +227,13 @@ export function SettingsPage({
   const [modelTestResults, setModelTestResults] = useState<
     Record<string, ModelTestResponse>
   >({})
+  const [modelThinkingSupport, setModelThinkingSupport] = useState<
+    Record<string, ThinkingLevel[]>
+  >({})
+  const [modelThinkingOverrides, setModelThinkingOverrides] = useState<
+    Record<string, ThinkingLevel[]>
+  >({})
+  const [savingThinkingFor, setSavingThinkingFor] = useState<string | null>(null)
   const [taskProfiles, setTaskProfiles] = useState<TaskModelProfile[]>([])
   const [activeProfileId, setActiveProfileId] = useState<string>('custom')
   const [taskModels, setTaskModels] = useState<
@@ -345,15 +354,26 @@ export function SettingsPage({
   const loadAll = useCallback(async () => {
     setErrorMsg(null)
     try {
-      const [keysData, modelsData, profilesData, quotaData, presetsData, sourcesData] =
-        await Promise.all([
-          fetchApiKeys(),
-          fetchModelConfig(),
-          fetchTaskModelProfiles(),
-          fetchQuotaStatus(),
-          fetchPresets(),
-          fetchAiSources(),
-        ])
+      const [
+        keysData,
+        modelsData,
+        profilesData,
+        quotaData,
+        presetsData,
+        sourcesData,
+        thinkingData,
+      ] = await Promise.all([
+        fetchApiKeys(),
+        fetchModelConfig(),
+        fetchTaskModelProfiles(),
+        fetchQuotaStatus(),
+        fetchPresets(),
+        fetchAiSources(),
+        fetchModelThinkingOverrides().catch(() => ({
+          overrides: {},
+          merged: {},
+        })),
+      ])
       setApiKeys(keysData)
       setModels(modelsData.models)
       setModelLimits(modelsData.model_limits)
@@ -362,6 +382,13 @@ export function SettingsPage({
         ...(modelsData.display_names ?? {}),
         ...(profilesData.display_names ?? {}),
       }))
+      setModelThinkingOverrides(thinkingData.overrides ?? {})
+      setModelThinkingSupport(
+        thinkingData.merged ??
+          modelsData.model_thinking_support ??
+          profilesData.model_thinking_support ??
+          {},
+      )
       applyProfilesResponse(profilesData)
       setQuotaSlots(quotaData.slots)
       setQuotaSummary(quotaData.summary)
@@ -403,6 +430,58 @@ export function SettingsPage({
   useEffect(() => {
     void loadAll()
   }, [loadAll])
+
+  // Unified Escape key handler for SettingsPage Preset Modal
+  useEffect(() => {
+    if (!presetModalOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !savingPreset) setPresetModalOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [presetModalOpen, savingPreset])
+
+  const handleToggleModelThinkingLevel = async (
+    modelId: string,
+    level: Exclude<ThinkingLevel, 'auto'>,
+  ) => {
+    const key = modelId.trim().toLowerCase()
+    if (!key) return
+    const currentLevels = getSupportedThinkingLevels(
+      modelId,
+      modelThinkingSupport,
+    ).filter((l): l is Exclude<ThinkingLevel, 'auto'> => l !== 'auto')
+    const order: Array<Exclude<ThinkingLevel, 'auto'>> = [
+      'minimal',
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ]
+    const nextLevels = currentLevels.includes(level)
+      ? currentLevels.filter((l) => l !== level)
+      : order.filter((l) => currentLevels.includes(l) || l === level)
+    const nextOverrides: Record<string, string[]> = {
+      ...modelThinkingOverrides,
+      [key]: nextLevels,
+    }
+    setSavingThinkingFor(key)
+    setErrorMsg(null)
+    try {
+      const res = await updateModelThinkingOverrides(nextOverrides)
+      setModelThinkingOverrides(res.overrides)
+      setModelThinkingSupport(res.merged)
+      invalidateCachePrefix('task-models:')
+      window.dispatchEvent(new Event('ln-studio-task-models-updated'))
+      notify(
+        `Đã cập nhật mức suy nghĩ hỗ trợ cho ${formatModelOptionLabel(modelId, modelDisplayNames)}.`,
+      )
+    } catch (err) {
+      setErrorMsg(extractErrorMessage(err))
+    } finally {
+      setSavingThinkingFor(null)
+    }
+  }
 
   useEffect(() => {
     if (
@@ -935,17 +1014,17 @@ export function SettingsPage({
         </button>
       </div>
 
-      {/* TAB 0: APPEARANCE (GIAO DIỆN HIỂN THỊ) */}
+      {/* TAB 0: APPEARANCE (GIAO DIỆN HIỂN THỊ — compact 2-column 1-screen Desktop layout) */}
       {activeTab === 'appearance' && (
-        <div className="space-y-6">
+        <div data-appearance-panel="1" className="space-y-4">
           {/* Theme Presets */}
-          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-4 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3 shadow-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                   Bộ màu nền
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
                   Chọn bảng màu dịu mắt cho quá trình dịch và hiệu đính dài. Tự
                   động lưu trên trình duyệt.
                 </p>
@@ -956,14 +1035,14 @@ export function SettingsPage({
                   onChangeAppearance({ ...DEFAULT_APPEARANCE })
                   notify('Đã khôi phục cài đặt giao diện mặc định.')
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                className="!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 Khôi phục mặc định
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
               {THEME_PRESETS.map((preset) => {
                 const active = appearance.themePreset === preset.id
                 return (
@@ -976,21 +1055,21 @@ export function SettingsPage({
                         themePreset: preset.id,
                       })
                     }
-                    className={`text-left p-3.5 rounded-xl border transition-all cursor-pointer space-y-2.5 ${
+                    className={`text-left p-2.5 rounded-xl border transition-all cursor-pointer space-y-2 ${
                       active
                         ? 'border-indigo-600 ring-2 ring-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/10'
                         : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
                     }`}
                   >
                     <div
-                      className="h-12 rounded-lg border p-2 flex items-center justify-between"
+                      className="h-9 rounded-lg border px-2 py-1 flex items-center justify-between"
                       style={{
                         backgroundColor: preset.swatchBg,
                         borderColor: preset.isDark ? '#27272a' : '#cbd5e1',
                       }}
                     >
                       <div
-                        className="h-7 w-14 rounded-md px-1.5 flex items-center text-[10px] font-bold"
+                        className="h-6 w-12 rounded-md px-1.5 flex items-center text-[10px] font-bold"
                         style={{
                           backgroundColor: preset.swatchSurface,
                           color: preset.swatchText,
@@ -999,15 +1078,15 @@ export function SettingsPage({
                         Aa
                       </div>
                       <span
-                        className="w-5 h-5 rounded-full"
+                        className="w-4 h-4 rounded-full"
                         style={{ backgroundColor: preset.swatchAccent }}
                       />
                     </div>
                     <div>
-                      <div className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                      <div className="font-semibold text-xs text-slate-900 dark:text-zinc-100">
                         {preset.label}
                       </div>
-                      <div className="text-xs text-slate-500 dark:text-zinc-400 leading-snug mt-0.5">
+                      <div className="text-[11px] text-slate-500 dark:text-zinc-400 leading-snug line-clamp-2">
                         {preset.desc}
                       </div>
                     </div>
@@ -1017,53 +1096,68 @@ export function SettingsPage({
             </div>
           </div>
 
-          {/* Font + Font Scale + Density + Icon Size */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-            {/* Font Presets */}
-            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-4 shadow-xs">
-              <div>
-                <h3 className="text-base font-semibold text-slate-900 dark:text-zinc-100">
-                  Phông chữ hiển thị
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
-                  Áp dụng ngay trên toàn ứng dụng và khung soạn thảo bản dịch.
-                </p>
+          {/* 2-Column Balanced Grid: Left (Font + Live Preview) | Right (Scale + Density + Icons) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+            {/* Left: Font Presets + Live Preview */}
+            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-3 shadow-xs">
+              <div className="space-y-2.5">
+                <div>
+                  <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                    Phông chữ hiển thị
+                  </h3>
+                  <p className="text-xs text-slate-500 dark:text-zinc-400">
+                    Áp dụng ngay trên toàn ứng dụng và khung soạn thảo bản dịch.
+                  </p>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {FONT_PRESETS.map((fp) => {
+                    const active = appearance.fontPreset === fp.id
+                    return (
+                      <button
+                        key={fp.id}
+                        type="button"
+                        onClick={() =>
+                          onChangeAppearance({
+                            ...appearance,
+                            fontPreset: fp.id,
+                          })
+                        }
+                        className={`text-left p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                          active
+                            ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-500/10'
+                            : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
+                        }`}
+                      >
+                        <div style={{ fontFamily: fp.previewFamily }}>
+                          <div className="text-xs font-bold text-slate-900 dark:text-zinc-100">
+                            {fp.label} — Tiếng Việt
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                            {fp.desc}
+                          </div>
+                        </div>
+                      </button>
+                    )
+                  })}
+                </div>
               </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {FONT_PRESETS.map((fp) => {
-                  const active = appearance.fontPreset === fp.id
-                  return (
-                    <button
-                      key={fp.id}
-                      type="button"
-                      onClick={() =>
-                        onChangeAppearance({
-                          ...appearance,
-                          fontPreset: fp.id,
-                        })
-                      }
-                      className={`text-left p-3.5 rounded-xl border cursor-pointer transition-colors ${
-                        active
-                          ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-500/10'
-                          : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
-                      }`}
-                    >
-                      <div style={{ fontFamily: fp.previewFamily }}>
-                        <div className="text-sm font-bold text-slate-900 dark:text-zinc-100">
-                          {fp.label} — Tiếng Việt
-                        </div>
-                        <div className="text-xs text-slate-500 dark:text-zinc-400 mt-1">
-                          {fp.desc}
-                        </div>
-                      </div>
-                    </button>
-                  )
-                })}
+
+              <div
+                data-appearance-live-preview="1"
+                className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5 space-y-1"
+              >
+                <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                  Xem thử trực tiếp
+                </div>
+                <p className="text-sm text-slate-800 dark:text-zinc-200 leading-relaxed">
+                  “Bốn ngày đã trôi qua, ánh bình minh dần lan qua những mái
+                  ngói cổ kính, báo hiệu kết quả cho một chương mới.”
+                </p>
               </div>
             </div>
 
-            {/* Scale + Density + Icons */}
-            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 sm:p-6 space-y-5 shadow-xs">
+            {/* Right: Scale + Density + Icons */}
+            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-4 shadow-xs">
               <div className="space-y-2">
                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                   Cỡ chữ giao diện
@@ -1094,7 +1188,7 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-2">
                   <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                     Mật độ bố cục
@@ -1154,14 +1248,9 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 p-4 space-y-1.5">
-                <div className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                  Xem thử trực tiếp
-                </div>
-                <p className="text-sm text-slate-800 dark:text-zinc-200 leading-relaxed">
-                  “Ánh bình minh dần lan qua những mái ngói cổ kính của vương đô,
-                  báo hiệu một chương mới sắp mở ra.”
-                </p>
+              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/10 px-3.5 py-2.5 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
+                Mọi thay đổi được áp dụng tức thì và tự động ghi nhớ trên trình
+                duyệt hiện tại.
               </div>
             </div>
           </div>
@@ -1171,8 +1260,8 @@ export function SettingsPage({
       {/* TAB 1: MODEL & API (Gemini API · Antigravity CLI · Dịch qua Web + Phân bổ 6 tác vụ) */}
       {activeTab === 'ai_sources' && (
         <div className="space-y-6">
-          {/* Sticky Sub-tabs + Quick-Jump Bar */}
-          <div className="sticky top-0 z-20 rounded-2xl border border-slate-200/90 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md px-4 py-3 shadow-xs space-y-2.5">
+          {/* Sticky Sub-tabs + Quick-Jump Bar (z-10 so NotificationPopover Portal at z-[70] always sits on top) */}
+          <div className="sticky top-0 z-10 rounded-2xl border border-slate-200/90 dark:border-zinc-800 bg-white/95 dark:bg-zinc-900/95 backdrop-blur-md px-4 py-3 shadow-xs space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-1.5">
                 {(
@@ -1645,113 +1734,160 @@ export function SettingsPage({
                 const limit = modelLimits[modelId] ??
                   modelLimits.default ?? { rpm: 10, rpd: 250 }
                 const probe = modelTestResults[modelId]
+                const activeThinkLvls = getSupportedThinkingLevels(
+                  modelId,
+                  modelThinkingSupport,
+                ).filter((l) => l !== 'auto')
+                const isSavingThisThink =
+                  savingThinkingFor === modelId.trim().toLowerCase()
                 return (
                   <div
                     key={modelId}
-                    className="p-3.5 flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-zinc-900"
+                    className="p-3.5 space-y-2.5 bg-white dark:bg-zinc-900"
                   >
-                    <div className="flex flex-wrap items-center gap-2.5">
-                      <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center justify-center">
-                        #{idx + 1}
-                      </span>
-                      <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
-                        {formatModelOptionLabel(modelId, modelDisplayNames)}
-                      </span>
-                      {probe && (
-                        <span
-                          title={probe.error ?? probe.reply_preview}
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
-                            probe.ok
-                              ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
-                              : 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 max-w-[260px] truncate'
-                          }`}
-                        >
-                          {probe.ok ? (
-                            <>
-                              <CheckCircle2 className="w-3 h-3 shrink-0" />
-                              OK · {probe.latency_ms}ms
-                            </>
-                          ) : (
-                            <>
-                              <XCircle className="w-3 h-3 shrink-0" />
-                              Lỗi: {probe.error}
-                            </>
-                          )}
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="w-7 h-7 rounded-lg bg-indigo-50 dark:bg-indigo-500/15 text-indigo-700 dark:text-indigo-300 text-xs font-bold flex items-center justify-center">
+                          #{idx + 1}
                         </span>
-                      )}
+                        <span className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                          {formatModelOptionLabel(modelId, modelDisplayNames)}
+                        </span>
+                        {probe && (
+                          <span
+                            title={probe.error ?? probe.reply_preview}
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                              probe.ok
+                                ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                                : 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300 max-w-[260px] truncate'
+                            }`}
+                          >
+                            {probe.ok ? (
+                              <>
+                                <CheckCircle2 className="w-3 h-3 shrink-0" />
+                                OK · {probe.latency_ms}ms
+                              </>
+                            ) : (
+                              <>
+                                <XCircle className="w-3 h-3 shrink-0" />
+                                Lỗi: {probe.error}
+                              </>
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={testingModelId === modelId}
+                          onClick={() => void handleTestModel(modelId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-medium cursor-pointer disabled:opacity-50"
+                        >
+                          <FlaskConical className="w-3.5 h-3.5 text-emerald-600" />
+                          {testingModelId === modelId ? 'Đang thử...' : 'Thử gọi'}
+                        </button>
+                        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400">
+                          RPM
+                          <input
+                            type="number"
+                            min={1}
+                            value={limit.rpm}
+                            onChange={(e) =>
+                              updateModelLimitField(
+                                modelId,
+                                'rpm',
+                                Number(e.target.value),
+                              )
+                            }
+                            className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-xs"
+                          />
+                        </label>
+                        <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400">
+                          RPD
+                          <input
+                            type="number"
+                            min={1}
+                            value={limit.rpd}
+                            onChange={(e) =>
+                              updateModelLimitField(
+                                modelId,
+                                'rpd',
+                                Number(e.target.value),
+                              )
+                            }
+                            className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-xs"
+                          />
+                        </label>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            disabled={idx === 0}
+                            onClick={() => moveModel(idx, -1)}
+                            title="Ưu tiên cao hơn"
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <ArrowUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={idx === models.length - 1}
+                            onClick={() => moveModel(idx, 1)}
+                            title="Ưu tiên thấp hơn"
+                            className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
+                          >
+                            <ArrowDown className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => removeModel(modelId)}
+                            title="Bỏ model"
+                            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-3">
-                      <button
-                        type="button"
-                        disabled={testingModelId === modelId}
-                        onClick={() => void handleTestModel(modelId)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-800 text-xs font-medium cursor-pointer disabled:opacity-50"
-                      >
-                        <FlaskConical className="w-3.5 h-3.5 text-emerald-600" />
-                        {testingModelId === modelId ? 'Đang thử...' : 'Thử gọi'}
-                      </button>
-                      <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400">
-                        RPM
-                        <input
-                          type="number"
-                          min={1}
-                          value={limit.rpm}
-                          onChange={(e) =>
-                            updateModelLimitField(
-                              modelId,
-                              'rpm',
-                              Number(e.target.value),
-                            )
-                          }
-                          className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-xs"
-                        />
-                      </label>
-                      <label className="flex items-center gap-1.5 text-xs text-slate-500 dark:text-zinc-400">
-                        RPD
-                        <input
-                          type="number"
-                          min={1}
-                          value={limit.rpd}
-                          onChange={(e) =>
-                            updateModelLimitField(
-                              modelId,
-                              'rpd',
-                              Number(e.target.value),
-                            )
-                          }
-                          className="w-20 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-900 dark:text-zinc-100 text-xs"
-                        />
-                      </label>
-
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={idx === 0}
-                          onClick={() => moveModel(idx, -1)}
-                          title="Ưu tiên cao hơn"
-                          className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <ArrowUp className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          disabled={idx === models.length - 1}
-                          onClick={() => moveModel(idx, 1)}
-                          title="Ưu tiên thấp hơn"
-                          className="p-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 disabled:opacity-35 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
-                        >
-                          <ArrowDown className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => removeModel(modelId)}
-                          title="Bỏ model"
-                          className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                    {/* Per-model Thinking Level configuration (syncs to Task Routing & Sidebar quick selector) */}
+                    <div
+                      data-model-thinking-row={modelId}
+                      className="flex flex-wrap items-center gap-1.5 pl-9 text-[11px]"
+                    >
+                      <span className="inline-flex items-center gap-1 text-slate-400 dark:text-zinc-500 mr-0.5">
+                        <Brain className="w-3 h-3" />
+                        Mức suy nghĩ:
+                      </span>
+                      {(
+                        ['minimal', 'low', 'medium', 'high', 'xhigh'] as const
+                      ).map((lvl) => {
+                        const on = activeThinkLvls.includes(lvl)
+                        return (
+                          <button
+                            key={lvl}
+                            type="button"
+                            disabled={isSavingThisThink}
+                            onClick={() =>
+                              void handleToggleModelThinkingLevel(modelId, lvl)
+                            }
+                            title={`Bật/tắt mức suy nghĩ "${THINKING_LEVEL_META[lvl].label}" cho ${modelId}`}
+                            className={`!min-h-0 px-2 py-0.5 rounded-md border font-medium transition-colors cursor-pointer disabled:opacity-50 ${
+                              on
+                                ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-200'
+                                : 'border-slate-200/80 dark:border-zinc-700/80 bg-slate-50/70 dark:bg-zinc-950/60 text-slate-400 dark:text-zinc-500 hover:text-slate-700 dark:hover:text-zinc-300'
+                            }`}
+                          >
+                            {THINKING_LEVEL_META[lvl].label}
+                          </button>
+                        )
+                      })}
+                      {activeThinkLvls.length === 0 && (
+                        <span className="text-[10px] italic text-slate-400 dark:text-zinc-500">
+                          (Chỉ Tự động)
+                        </span>
+                      )}
                     </div>
                   </div>
                 )
@@ -2360,7 +2496,10 @@ export function SettingsPage({
                 thinking_level: 'auto' as ThinkingLevel,
                 provider: 'auto' as AiProviderChoice,
               }
-              const supportedThink = getSupportedThinkingLevels(cfg.primary)
+              const supportedThink = getSupportedThinkingLevels(
+                cfg.primary,
+                modelThinkingSupport,
+              )
               const currentThink: ThinkingLevel =
                 cfg.thinking_level && supportedThink.includes(cfg.thinking_level)
                   ? cfg.thinking_level
@@ -2414,7 +2553,10 @@ export function SettingsPage({
                       ariaLabel={`Model ưu tiên cho ${meta.key}`}
                       value={cfg.primary}
                       onChange={(nextPrimary) => {
-                        const nextSupported = getSupportedThinkingLevels(nextPrimary)
+                        const nextSupported = getSupportedThinkingLevels(
+                          nextPrimary,
+                          modelThinkingSupport,
+                        )
                         const nextThink =
                           cfg.thinking_level && nextSupported.includes(cfg.thinking_level)
                             ? cfg.thinking_level
@@ -2518,7 +2660,7 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* TAB 4: PROMPT PRESETS */}
+      {/* TAB 4: PROMPT PRESETS (compact 3-col cards + dynamic count + auto-grow max-w-4xl 3-tier editor) */}
       {activeTab === 'presets' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
@@ -2527,7 +2669,7 @@ export function SettingsPage({
                 Danh sách Prompt mẫu ({presets.length})
               </h3>
               <p className="text-xs text-slate-500 dark:text-zinc-400">
-                Nạp sẵn 8 Prompt mẫu cho tiếng Nhật, Trung, Hàn và nhiều sắc thái văn phong với rào chắn tiếng Việt chuẩn.
+                Các mẫu văn phong nạp sẵn cho tiếng Nhật, Trung, Hàn, Anh kèm rào chắn tiếng Việt chuẩn. Bấm vào thẻ để xem hoặc chỉnh sửa chi tiết.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -2536,7 +2678,7 @@ export function SettingsPage({
                 onClick={() => void handleRestoreDefaults()}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-50 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục 8 mẫu mặc định
+                <RotateCcw className="w-3.5 h-3.5" /> Khôi phục mẫu mặc định
               </button>
               <button
                 type="button"
@@ -2548,51 +2690,55 @@ export function SettingsPage({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            data-presets-grid="1"
+            className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3"
+          >
             {presets.map((preset) => (
               <div
                 key={preset.id}
-                className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-5 flex flex-col justify-between gap-3 shadow-xs"
+                onClick={() => openEditPreset(preset)}
+                className="group rounded-2xl border border-slate-200 dark:border-zinc-800 hover:border-indigo-400 dark:hover:border-indigo-500/60 bg-white dark:bg-zinc-900 p-3.5 flex flex-col justify-between gap-2.5 shadow-xs transition-colors cursor-pointer"
               >
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
-                    <h4 className="font-semibold text-sm text-slate-900 dark:text-zinc-100">
+                    <h4 className="font-semibold text-sm text-slate-900 dark:text-zinc-100 group-hover:text-indigo-700 dark:group-hover:text-indigo-300 leading-snug line-clamp-1">
                       {preset.name}
                     </h4>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div
+                      className="flex items-center gap-0.5 shrink-0"
+                      onClick={(e) => e.stopPropagation()}
+                    >
                       <button
                         type="button"
+                        title="Chỉnh sửa mẫu"
                         onClick={() => openEditPreset(preset)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                        className="!min-h-0 p-1 rounded-lg text-slate-400 hover:text-indigo-600 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
                       >
-                        <Edit3 className="w-4 h-4" />
+                        <Edit3 className="w-3.5 h-3.5" />
                       </button>
                       <button
                         type="button"
+                        title="Xóa mẫu"
                         onClick={() => void handleDeletePreset(preset)}
-                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
+                        className="!min-h-0 p-1 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-500/10 cursor-pointer"
                       >
-                        <Trash2 className="w-4 h-4" />
+                        <Trash2 className="w-3.5 h-3.5" />
                       </button>
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    <span className="px-2 py-0.5 text-[11px] font-medium rounded-md bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
+                  <div className="flex flex-wrap gap-1">
+                    <span className="px-2 py-0.5 text-[10px] font-medium rounded-md bg-slate-100 text-slate-700 dark:bg-zinc-800 dark:text-zinc-300">
                       {PRESET_LANG_LABELS[preset.source_lang]}
                     </span>
                     <span
-                      className={`px-2 py-0.5 text-[11px] font-medium rounded-md border ${MODE_META[preset.mode].badgeClass}`}
+                      className={`px-2 py-0.5 text-[10px] font-medium rounded-md border ${MODE_META[preset.mode].badgeClass}`}
                     >
                       {MODE_META[preset.mode].label}
                     </span>
                   </div>
-                  {preset.description && (
-                    <p className="text-xs font-medium text-indigo-700 dark:text-indigo-300 leading-snug">
-                      {preset.description}
-                    </p>
-                  )}
-                  <p className="text-xs text-slate-600 dark:text-zinc-400 whitespace-pre-wrap leading-relaxed line-clamp-5">
-                    {preset.content}
+                  <p className="text-xs text-slate-600 dark:text-zinc-400 leading-relaxed line-clamp-2">
+                    {preset.description || preset.content}
                   </p>
                 </div>
               </div>
@@ -2601,11 +2747,21 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Preset Modal (3-part Role / Task / Style) */}
+      {/* Preset Modal (max-w-4xl, 3-tier fixed header/body/footer + auto-grow Role/Task/Style + Esc/backdrop) */}
       {presetModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          data-preset-modal="1"
+          onClick={() => {
+            if (!savingPreset) setPresetModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSavePreset}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingPreset
                   ? 'Chỉnh sửa Prompt mẫu'
@@ -2613,49 +2769,34 @@ export function SettingsPage({
               </h3>
               <button
                 type="button"
-                onClick={() => setPresetModalOpen(false)}
+                onClick={() => {
+                  if (!savingPreset) setPresetModalOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <form onSubmit={handleSavePreset} className="p-6 space-y-4">
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Tên Prompt mẫu *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={presetForm.name}
-                  onChange={(e) =>
-                    setPresetForm({ ...presetForm, name: e.target.value })
-                  }
-                  placeholder="Nhập tên Prompt mẫu..."
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                />
-              </div>
 
-              <div>
-                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
-                  Mô tả ngắn
-                </label>
-                <input
-                  type="text"
-                  value={presetForm.description ?? ''}
-                  onChange={(e) =>
-                    setPresetForm({
-                      ...presetForm,
-                      description: e.target.value,
-                    })
-                  }
-                  placeholder="Mô tả ngắn gọn về phong cách..."
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                <div className="md:col-span-6">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                    Tên Prompt mẫu *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={presetForm.name}
+                    onChange={(e) =>
+                      setPresetForm({ ...presetForm, name: e.target.value })
+                    }
+                    placeholder="Nhập tên Prompt mẫu..."
+                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  />
+                </div>
+                <div className="md:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Ngôn ngữ
                   </label>
@@ -2676,7 +2817,7 @@ export function SettingsPage({
                     <option value="any">Đa ngôn ngữ</option>
                   </select>
                 </div>
-                <div>
+                <div className="md:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Chế độ gợi ý
                   </label>
@@ -2697,78 +2838,86 @@ export function SettingsPage({
                 </div>
               </div>
 
-              <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
+                  Mô tả ngắn
+                </label>
+                <input
+                  type="text"
+                  value={presetForm.description ?? ''}
+                  onChange={(e) =>
+                    setPresetForm({
+                      ...presetForm,
+                      description: e.target.value,
+                    })
+                  }
+                  placeholder="Mô tả ngắn gọn về phong cách..."
+                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                />
+              </div>
+
+              <div className="space-y-3.5">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     1. Vai trò
                   </label>
-                  <textarea
-                    rows={3}
+                  <AutoGrowTextarea
+                    minRows={3}
                     value={presetForm.role_prompt ?? ''}
-                    onChange={(e) =>
-                      setPresetForm({
-                        ...presetForm,
-                        role_prompt: e.target.value,
-                      })
+                    onChange={(val) =>
+                      setPresetForm({ ...presetForm, role_prompt: val })
                     }
                     placeholder="Nhập vai trò dịch giả..."
-                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     2. Nhiệm vụ
                   </label>
-                  <textarea
-                    rows={3}
+                  <AutoGrowTextarea
+                    minRows={4}
                     value={presetForm.task_prompt ?? ''}
-                    onChange={(e) =>
-                      setPresetForm({
-                        ...presetForm,
-                        task_prompt: e.target.value,
-                      })
+                    onChange={(val) =>
+                      setPresetForm({ ...presetForm, task_prompt: val })
                     }
                     placeholder="Nhập nhiệm vụ dịch thuật..."
-                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     3. Văn phong
                   </label>
-                  <textarea
-                    rows={3}
+                  <AutoGrowTextarea
+                    minRows={5}
                     value={presetForm.style_prompt ?? ''}
-                    onChange={(e) =>
-                      setPresetForm({
-                        ...presetForm,
-                        style_prompt: e.target.value,
-                      })
+                    onChange={(val) =>
+                      setPresetForm({ ...presetForm, style_prompt: val })
                     }
                     placeholder="Nhập yêu cầu văn phong..."
-                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
               </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setPresetModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingPreset}
-                  className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
-                >
-                  {savingPreset ? 'Đang lưu...' : 'Lưu Prompt mẫu'}
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!savingPreset) setPresetModalOpen(false)
+                }}
+                className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingPreset}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
+              >
+                {savingPreset ? 'Đang lưu...' : 'Lưu Prompt mẫu'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
@@ -2783,5 +2932,36 @@ export function SettingsPage({
         />
       )}
     </div>
+  )
+}
+
+function AutoGrowTextarea({
+  value,
+  onChange,
+  placeholder,
+  minRows = 3,
+}: {
+  value: string
+  onChange: (next: string) => void
+  placeholder?: string
+  minRows?: number
+}) {
+  const ref = useRef<HTMLTextAreaElement | null>(null)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.max(el.scrollHeight + 2, minRows * 24)}px`
+  }, [value, minRows])
+
+  return (
+    <textarea
+      ref={ref}
+      rows={minRows}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      placeholder={placeholder}
+      className="w-full resize-y px-3.5 py-2.5 text-sm leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+    />
   )
 }

@@ -96,6 +96,15 @@ export function SensitiveMasksManager({
   const [bulkBusy, setBulkBusy] = useState(false)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
 
+  useEffect(() => {
+    if (!bulkOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !bulkBusy) setBulkOpen(false)
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [bulkOpen, bulkBusy])
+
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [toastMsg, setToastMsg] = useState<string | null>(null)
 
@@ -844,11 +853,20 @@ export function SensitiveMasksManager({
         </div>
       )}
 
-      {/* Bulk Import Modal */}
+      {/* Bulk Import Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {bulkOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          onClick={() => {
+            if (!bulkBusy) setBulkOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleBulkImport}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <div>
                 <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
                   Nhập / Dán hàng loạt từ nhạy cảm
@@ -859,14 +877,17 @@ export function SensitiveMasksManager({
               </div>
               <button
                 type="button"
-                onClick={() => setBulkOpen(false)}
+                onClick={() => {
+                  if (!bulkBusy) setBulkOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <form onSubmit={handleBulkImport} className="p-6 space-y-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4 text-xs">
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block font-semibold text-slate-600 dark:text-zinc-300 mb-1">
@@ -938,28 +959,30 @@ export function SensitiveMasksManager({
                   value={bulkText}
                   onChange={(e) => setBulkText(e.target.value)}
                   placeholder={'幼女 = bé gái\n少女 = thiếu nữ\n全裸 = khỏa thân'}
-                  className="w-full p-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs"
+                  className="w-full resize-y p-3 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs leading-relaxed"
                 />
               </div>
+            </div>
 
-              <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setBulkOpen(false)}
-                  className="px-4 py-2 rounded-xl font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={bulkBusy || !bulkText.trim()}
-                  className="px-5 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white cursor-pointer"
-                >
-                  {bulkBusy ? 'Đang nhập...' : 'Nhập vào Kho từ nhạy cảm'}
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex justify-end gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!bulkBusy) setBulkOpen(false)
+                }}
+                className="px-4 py-2 rounded-xl font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={bulkBusy || !bulkText.trim()}
+                className="px-5 py-2 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white cursor-pointer"
+              >
+                {bulkBusy ? 'Đang nhập...' : 'Nhập vào Kho từ nhạy cảm'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

@@ -8,6 +8,7 @@
   --app-icon-scale: 1;
   --app-font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --font-sans: var(--app-font-family);
+  --font-mono: "JetBrains Mono", Consolas, "Courier New", monospace;
 }
 
 :root[data-font-preset="system"] {

@@ -174,6 +174,24 @@ export async function updateModelConfig(
   return data
 }
 
+export async function fetchModelThinkingOverrides(): Promise<
+  import('../types').ModelThinkingOverridesResponse
+> {
+  const { data } = await http.get<
+    import('../types').ModelThinkingOverridesResponse
+  >('/api/settings/model-thinking')
+  return data
+}
+
+export async function updateModelThinkingOverrides(
+  overrides: Record<string, string[]>,
+): Promise<import('../types').ModelThinkingOverridesResponse> {
+  const { data } = await http.put<
+    import('../types').ModelThinkingOverridesResponse
+  >('/api/settings/model-thinking', { overrides })
+  return data
+}
+
 // ---------- Settings: Quota ----------
 
 export async function fetchQuotaStatus(): Promise<QuotaStatusResponse> {
@@ -349,6 +367,25 @@ export async function splitChapterAtOffset(
   total_chapters: number
 }> {
   const { data } = await http.post(`/api/chapters/${chapterId}/split`, payload)
+  return data
+}
+
+export async function translateVolumeChapterTitles(
+  volumeId: number,
+  options?: {
+    overwrite?: boolean
+    model_override?: string | null
+    thinking_level?: import('../types').ThinkingLevel | null
+  },
+): Promise<import('../types').TranslateTitlesResponse> {
+  const { data } = await http.post<import('../types').TranslateTitlesResponse>(
+    `/api/volumes/${volumeId}/translate-titles`,
+    {
+      overwrite: Boolean(options?.overwrite),
+      model_override: options?.model_override || null,
+      thinking_level: options?.thinking_level || null,
+    },
+  )
   return data
 }
 

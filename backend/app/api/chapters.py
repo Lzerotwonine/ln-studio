@@ -16,6 +16,8 @@ from app.models.schemas import (
     DocxTranslationCommitRequest,
     DocxTranslationCommitResponse,
     DocxTranslationPreviewResponse,
+    TranslateTitlesRequest,
+    TranslateTitlesResponse,
     VolumeImportResponse,
 )
 from app.services.docx_import_service import (
@@ -192,6 +194,34 @@ def split_chapter(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return ChapterSplitResponse(**res)
+
+
+@router.post(
+    "/volumes/{volume_id}/translate-titles",
+    response_model=TranslateTitlesResponse,
+)
+def translate_volume_titles_endpoint(
+    volume_id: int,
+    payload: TranslateTitlesRequest | None = None,
+) -> TranslateTitlesResponse:
+    from app.services.translator_service import translate_volume_chapter_titles
+
+    req = payload or TranslateTitlesRequest()
+    try:
+        res = translate_volume_chapter_titles(
+            volume_id,
+            overwrite=req.overwrite,
+            model_override=req.model_override,
+            thinking_level=req.thinking_level,
+            provider_override=req.provider_override,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    return TranslateTitlesResponse(**res)
 
 
 @router.post(

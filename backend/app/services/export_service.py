@@ -268,6 +268,27 @@ def _load_volume_and_chapters(
     return dict(vol_row), [dict(r) for r in ch_rows]
 
 
+def _format_export_volume_titles(
+    series_title: str,
+    volume_number: int,
+    volume_title: str,
+) -> tuple[str, str, str]:
+    """Return clean (docx_main_title, docx_subtitle, epub_book_title) without duplicating series name or 'Tập N:'."""
+    s_title = str(series_title or "").strip()
+    v_title = str(volume_title or "").strip()
+    vol_label = v_title if v_title else f"Tập {volume_number}"
+
+    starts_with_series = bool(
+        s_title and v_title and v_title.casefold().startswith(s_title.casefold())
+    )
+    if starts_with_series:
+        # e.g. series="Log Horizon", volume="Log Horizon 1: Khởi Đầu Tại Thế Giới Khác"
+        return v_title, "", v_title
+
+    epub_title = f"{s_title} — {vol_label}" if s_title else vol_label
+    return s_title or vol_label, vol_label if s_title else "", epub_title
+
+
 # ---------- 1. Export DOCX ----------
 
 def export_volume_docx(
@@ -315,25 +336,31 @@ def export_volume_docx(
     h1_pf.space_after = Pt(10)
     h1_pf.alignment = WD_ALIGN_PARAGRAPH.CENTER
 
-    # Cover / Title Block
+    # Cover / Title Block (avoid duplicating series title or auto-prefixing 'Tập N:')
+    docx_main_title, docx_subtitle, _ = _format_export_volume_titles(
+        str(vol["series_title"] or ""),
+        int(vol["volume_number"]),
+        str(vol["title"] or ""),
+    )
     title_p = doc.add_paragraph()
     title_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
     title_p.paragraph_format.first_line_indent = Cm(0)
     title_p.paragraph_format.space_before = Pt(72)
-    title_p.paragraph_format.space_after = Pt(12)
-    title_run = title_p.add_run(str(vol["series_title"]))
+    title_p.paragraph_format.space_after = Pt(12 if docx_subtitle else 18)
+    title_run = title_p.add_run(docx_main_title)
     title_run.bold = True
     title_run.font.size = Pt(22)
     _set_run_font_all_scripts(title_run, chosen_font)
 
-    vol_p = doc.add_paragraph()
-    vol_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    vol_p.paragraph_format.first_line_indent = Cm(0)
-    vol_p.paragraph_format.space_after = Pt(18)
-    vol_run = vol_p.add_run(f"Tập {vol['volume_number']}: {vol['title']}")
-    vol_run.italic = True
-    vol_run.font.size = Pt(16)
-    _set_run_font_all_scripts(vol_run, chosen_font)
+    if docx_subtitle:
+        vol_p = doc.add_paragraph()
+        vol_p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        vol_p.paragraph_format.first_line_indent = Cm(0)
+        vol_p.paragraph_format.space_after = Pt(18)
+        vol_run = vol_p.add_run(docx_subtitle)
+        vol_run.italic = True
+        vol_run.font.size = Pt(16)
+        _set_run_font_all_scripts(vol_run, chosen_font)
 
     # Compute exact printable content area from page dimensions & margins
     first_section = doc.sections[0]
@@ -436,7 +463,11 @@ def export_volume_epub(
 
     book = epub.EpubBook()
     book_id = f"ln-studio-s{vol['series_id']}-v{vol['volume_number']}"
-    book_title = f"{vol['series_title']} — Tập {vol['volume_number']}: {vol['title']}"
+    _, _, book_title = _format_export_volume_titles(
+        str(vol["series_title"] or ""),
+        int(vol["volume_number"]),
+        str(vol["title"] or ""),
+    )
     book.set_identifier(book_id)
     book.set_title(book_title)
     book.set_language("vi")
@@ -549,7 +580,8 @@ def export_volume_epub(
     book.toc = tuple(toc_links)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
-    book.spine = ["nav", *epub_chapters]
+    # Place nav at the end of spine so readers open directly onto cover/illustrations/first chapter
+    book.spine = [*epub_chapters, "nav"]
 
     with tempfile.NamedTemporaryFile(suffix=".epub", delete=False) as tmp:
         tmp_path = Path(tmp.name)
@@ -1115,6 +1147,8 @@ def get_chapter_proofread_data(
         "chapter_index": int(row["chapter_index"]),
         "title": str(row["title"] or ""),
         "translated_title": str(row["translated_title"] or "") if "translated_title" in row.keys() else "",
+        "is_continuation": bool(row["is_continuation"]) if "is_continuation" in row.keys() else False,
+        "include_in_toc": bool(row["include_in_toc"]) if "include_in_toc" in row.keys() else True,
         "raw_text": raw_text,
         "source_html": str(row["source_html"] or "") if "source_html" in row.keys() else "",
         "masked_raw_text": row["masked_raw_text"],
@@ -1164,6 +1198,7 @@ def save_chapter_translation(
                     server_text=str(row["translated_text"] or ""),
                 )
 
+        translated_text = unicodedata.normalize("NFC", translated_text)
         volume_id = int(row["volume_id"])
         src_ref = str(row["masked_raw_text"] or row["raw_text"] or "")
         ratio = round(len(translated_text.strip()) / max(1, len(src_ref.strip())), 4)
@@ -1171,7 +1206,7 @@ def save_chapter_translation(
         if translated_text.strip() and new_status in ("pending", "summarized", "failed", "blocked"):
             new_status = "completed"
         next_tr_title = (
-            translated_title.strip()[:255]
+            unicodedata.normalize("NFC", translated_title.strip())[:255]
             if translated_title is not None
             else str(row["translated_title"] or "")
         )

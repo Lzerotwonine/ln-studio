@@ -102,6 +102,12 @@ export interface ModelConfig {
   models: string[]
   model_limits: Record<string, ModelLimitItem>
   display_names?: Record<string, string>
+  model_thinking_support?: Record<string, ThinkingLevel[]>
+}
+
+export interface ModelThinkingOverridesResponse {
+  overrides: Record<string, ThinkingLevel[]>
+  merged: Record<string, ThinkingLevel[]>
 }
 
 export type QuotaSlotState =
@@ -961,6 +967,8 @@ export interface ChapterProofreadData {
   chapter_index: number
   title: string
   translated_title?: string
+  is_continuation?: boolean
+  include_in_toc?: boolean
   raw_text: string
   source_html?: string
   masked_raw_text: string | null
@@ -1041,8 +1049,18 @@ export const THINKING_LEVEL_META: Record<
   xhigh: { label: 'Rất cao', short: 'R.Cao', desc: 'Suy luận tối đa cho đoạn khó (chỉ model hỗ trợ)' },
 }
 
-export function getSupportedThinkingLevels(modelId: string | null | undefined): ThinkingLevel[] {
+export function getSupportedThinkingLevels(
+  modelId: string | null | undefined,
+  customThinkingSupport?: Record<string, string[] | ThinkingLevel[]> | null,
+): ThinkingLevel[] {
   const key = (modelId || '').trim().toLowerCase()
+  if (!key) return ['auto']
+  if (customThinkingSupport && Object.prototype.hasOwnProperty.call(customThinkingSupport, key)) {
+    const rawList = customThinkingSupport[key] || []
+    const validNonAuto: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high', 'xhigh']
+    const filtered = validNonAuto.filter((lvl) => rawList.includes(lvl))
+    return ['auto', ...filtered]
+  }
   const entry = MODEL_THINKING_SUPPORT[key]
   return entry ? entry.levels : ['auto']
 }
@@ -1058,6 +1076,7 @@ export interface TaskModelsResponse {
   tasks: Record<TaskModelKey, TaskModelAssignment>
   available_models: string[]
   display_names?: Record<string, string>
+  model_thinking_support?: Record<string, ThinkingLevel[]>
 }
 
 export interface TaskModelProfile {
@@ -1073,6 +1092,20 @@ export interface TaskModelProfilesResponse {
   profiles: TaskModelProfile[]
   available_models: string[]
   display_names?: Record<string, string>
+  model_thinking_support?: Record<string, ThinkingLevel[]>
+}
+
+export interface TranslateTitlesResponse {
+  volume_id: number
+  updated_count: number
+  skipped_count: number
+  used_slot: string | null
+  items: Array<{
+    chapter_id: number
+    chapter_index: number
+    title: string
+    translated_title: string
+  }>
 }
 
 export const TASK_MODEL_META: Array<{
@@ -1340,35 +1373,35 @@ export const TAB_HEADER_META: Record<
 > = {
   dashboard: {
     title: 'Quản lý truyện',
-    subtitle: 'Tổ chức bộ truyện, tập/quyển, nhập tệp sách gốc và theo dõi tiến độ dịch.',
+    subtitle: 'Quản lý bộ truyện, tập truyện, nhập bản gốc và theo dõi tiến độ.',
   },
   chapters: {
     title: 'Kho chương',
-    subtitle: 'Dán thêm chương mới, xem trước bản gốc, đổi tên, tách hoặc gộp chương.',
+    subtitle: 'Quản lý danh sách chương, kho ảnh, tách gộp và nhập bản dịch có sẵn.',
   },
   glossary: {
     title: 'Thuật ngữ',
-    subtitle: 'Đếm từ theo từng tập, dịch AI hàng loạt, duyệt thuật ngữ và nhập/xuất TSV/CSV.',
+    subtitle: 'Đếm từ theo tập, dịch thuật ngữ và duyệt nhất quán toàn truyện.',
   },
   characters: {
     title: 'Nhân vật và Xưng hô',
-    subtitle: 'Phân tích từng chương, tổng hợp tập, theo dõi nhân vật mới và biến động quan hệ.',
+    subtitle: 'Phân tích nhân vật, duyệt xưng hô và theo dõi biến động quan hệ.',
   },
   translate: {
     title: 'Dịch thuật',
-    subtitle: 'Chạy dịch hàng loạt qua API hoặc lấy gói Prompt dịch qua Web theo đúng ngữ cảnh.',
+    subtitle: 'Dịch hàng loạt tự động hoặc tạo gói ngữ cảnh để dịch qua Web.',
   },
   proofread: {
     title: 'Hiệu đính',
-    subtitle: 'Đối chiếu song song Bản gốc và Bản dịch, biên tập chi tiết và xuất DOCX / EPUB.',
+    subtitle: 'Đối chiếu song song Bản gốc – Bản dịch, biên tập và xuất bản.',
   },
   guide: {
     title: 'Hướng dẫn',
-    subtitle: 'Tài liệu quy trình dịch, phím tắt biên tập và giải thích các chế độ trong LN-Studio.',
+    subtitle: 'Hướng dẫn quy trình dịch, phím tắt và giải thích các chế độ.',
   },
   settings: {
     title: 'Cài đặt',
-    subtitle: 'Quản lý Model & API, phân bổ theo tác vụ, điện thoại qua LAN, giao diện và Prompt mẫu.',
+    subtitle: 'Thiết lập giao diện, Model & API, Prompt mẫu và tài liệu tham chiếu.',
   },
 }
 

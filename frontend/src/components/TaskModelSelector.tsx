@@ -59,6 +59,9 @@ export function TaskModelSelector({
   const [displayNames, setDisplayNames] = useState<Record<string, string>>(
     () => cachedTaskModels?.display_names ?? {},
   )
+  const [thinkingSupport, setThinkingSupport] = useState<
+    Record<string, ThinkingLevel[]>
+  >(() => cachedTaskModels?.model_thinking_support ?? {})
   const [options, setOptions] = useState<string[]>(() =>
     cachedTaskModels
       ? Array.from(
@@ -90,33 +93,43 @@ export function TaskModelSelector({
       if (data.display_names) {
         setDisplayNames(data.display_names)
       }
+      if (data.model_thinking_support) {
+        setThinkingSupport(data.model_thinking_support)
+      }
       const merged = Array.from(
         new Set([...(data.available_models ?? []), ...RECOMMENDED_MODEL_IDS]),
       )
       setOptions(merged)
     }
 
+    const loadFresh = () => {
+      fetchTaskModels()
+        .then((res) => {
+          setCached('task-models:all', res)
+          if (active) syncFromData(res)
+        })
+        .catch(() => {})
+    }
+
+    let active = true
     const cached = getCached<TaskModelsResponse>('task-models:all')
     if (cached) {
       syncFromData(cached)
-      return
+    } else {
+      loadFresh()
     }
-    let active = true
-    fetchTaskModels()
-      .then((res) => {
-        setCached('task-models:all', res)
-        if (active) syncFromData(res)
-      })
-      .catch(() => {})
+    const onModelsUpdated = () => loadFresh()
+    window.addEventListener('ln-studio-task-models-updated', onModelsUpdated)
     return () => {
       active = false
+      window.removeEventListener('ln-studio-task-models-updated', onModelsUpdated)
     }
   }, [taskKey])
 
   const effectiveModel = value || defaultModel || ''
   const supportedLevels = useMemo(
-    () => getSupportedThinkingLevels(effectiveModel),
-    [effectiveModel],
+    () => getSupportedThinkingLevels(effectiveModel, thinkingSupport),
+    [effectiveModel, thinkingSupport],
   )
   const effectiveThinking: ThinkingLevel = useMemo(() => {
     const raw = (thinkingLevel || defaultThinking || 'auto') as ThinkingLevel

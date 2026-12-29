@@ -6,6 +6,7 @@ import {
   Copy,
   Download,
   GitMerge,
+  HelpCircle,
   Loader2,
   Lock,
   MessageSquareQuote,
@@ -2771,19 +2772,45 @@ export function ContinuityTab({
                 </p>
               </div>
               <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 px-4 py-3 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    RTAS Analytics
-                  </span>
-                  <div className="flex items-center gap-3 text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-zinc-400">
+                      Phân tích mức gắn kết (RTAS)
+                    </span>
+                    <span className="relative group inline-flex items-center">
+                      <button
+                        type="button"
+                        data-rtas-help-btn="1"
+                        aria-label="Giải thích thang điểm RTAS"
+                        title="RTAS là thang điểm 1,0–5,0 đo mức độ thân thiết/căng thẳng giữa các nhân vật (1–2: xa cách/đối địch, 3: xã giao, 4–5: thân thiết/gắn bó). Biến động RTAS phản ánh xu hướng thay đổi quan hệ xuyên suốt tập."
+                        className="!min-h-0 p-0.5 rounded-full text-slate-400 hover:text-indigo-600 dark:hover:text-indigo-400 cursor-help"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                      <span
+                        role="tooltip"
+                        className="pointer-events-none opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity absolute left-0 top-full mt-1.5 z-40 w-72 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 p-2.5 text-[11px] font-normal normal-case tracking-normal text-slate-600 dark:text-zinc-300 shadow-xl leading-relaxed"
+                      >
+                        <strong className="text-slate-900 dark:text-zinc-100">
+                          Thang điểm gắn kết (RTAS 1,0–5,0)
+                        </strong>{' '}
+                        đo mức độ thân thiết hoặc căng thẳng giữa các nhân vật (1–2: đối địch/xa cách, 3: xã giao, 4–5: thân thiết/gắn bó).{' '}
+                        <strong className="text-slate-900 dark:text-zinc-100">
+                          Biến động quan hệ
+                        </strong>{' '}
+                        tóm tắt xu hướng thay đổi qua diễn biến tập này.
+                      </span>
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2.5 text-[11px] shrink-0">
                     <span className="text-slate-500 dark:text-zinc-400">
-                      Baseline:{' '}
+                      Mức nền:{' '}
                       <strong className="font-mono text-slate-900 dark:text-zinc-100">
                         {statusInfo.rtas_baseline.toFixed(1)}
                       </strong>
                     </span>
                     <span className="text-slate-500 dark:text-zinc-400">
-                      Avg:{' '}
+                      Trung bình:{' '}
                       <strong className="font-mono text-indigo-600 dark:text-indigo-400">
                         {statusInfo.rtas_current_avg.toFixed(1)}
                       </strong>
@@ -2794,7 +2821,8 @@ export function ContinuityTab({
                   data-xml-rtas-drift="1"
                   className="text-[13px] text-slate-700 dark:text-zinc-200 leading-relaxed max-h-32 overflow-y-auto pr-1"
                 >
-                  {statusInfo.rtas_drift || 'Chưa có phân tích RTAS Drift.'}
+                  {statusInfo.rtas_drift ||
+                    'Chưa có nhận xét biến động quan hệ của tập này.'}
                 </p>
               </div>
             </div>
@@ -2808,8 +2836,8 @@ export function ContinuityTab({
                   vol{selectedVolume.volume_number}_continuity_pack.xml
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  Render deterministic 100% từ SQLite — chỉ gồm thuật ngữ{' '}
-                  <code>approved</code> có mặt trong tập.
+                  Tự động tổng hợp từ dữ liệu đã lưu — chỉ gồm các thuật ngữ đã
+                  duyệt xuất hiện trong tập này.
                 </p>
               </div>
               <div className="flex items-center gap-2">

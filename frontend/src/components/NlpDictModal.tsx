@@ -122,6 +122,14 @@ export function NlpDictModal({
     }
   }
 
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !saving) onClose()
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [onClose, saving])
+
   return (
     <div
       className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
@@ -219,7 +227,7 @@ export function NlpDictModal({
                     value={headsText}
                     onChange={(e) => setHeadsText(e.target.value)}
                     placeholder="VD: 이어링, 허리띠, 쇼핑몰, 업..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                    className="w-full resize-y px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
                 <div className="space-y-1">
@@ -234,7 +242,7 @@ export function NlpDictModal({
                     value={stopsText}
                     onChange={(e) => setStopsText(e.target.value)}
                     placeholder="VD: từ nhiễu không muốn trích..."
-                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                    className="w-full resize-y px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-mono text-xs focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
               </div>

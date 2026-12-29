@@ -7,10 +7,12 @@ import {
   Copy,
   Download,
   ExternalLink,
+  Eye,
   Globe,
   HelpCircle,
   Image as ImageIcon,
   Languages,
+  Loader2,
   OctagonX,
   Pause,
   Play,
@@ -496,6 +498,34 @@ export function TranslateTab({
   const [webUpdateTitle, setWebUpdateTitle] = useState(true)
   const [webSaving, setWebSaving] = useState(false)
   const [webPreviewOpen, setWebPreviewOpen] = useState(false)
+
+  // Unified Escape key handler for TranslateTab floating modals
+  useEffect(() => {
+    if (!promptEditorOpen && !optionsOpen && !webPreviewOpen && !suggestModalOpen) {
+      return
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (suggestModalOpen) {
+        setSuggestModalOpen(false)
+      } else if (webPreviewOpen) {
+        setWebPreviewOpen(false)
+      } else if (optionsOpen) {
+        setOptionsOpen(false)
+      } else if (promptEditorOpen && !savingSeriesPrompt && !savingNewPreset) {
+        setPromptEditorOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [
+    promptEditorOpen,
+    optionsOpen,
+    webPreviewOpen,
+    suggestModalOpen,
+    savingSeriesPrompt,
+    savingNewPreset,
+  ])
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const webPromptSeqRef = useRef(0)
 
@@ -1966,431 +1996,7 @@ export function TranslateTab({
           </div>
         </div>
 
-        {/* Collapsible Panel 1: Chỉnh Prompt mẫu (Vai trò / Nhiệm vụ / Văn phong) */}
-        {promptEditorOpen && (
-          <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-slate-50/70 dark:bg-zinc-950/60 p-4 space-y-3.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-indigo-700 dark:text-indigo-300">
-                  Chỉnh Prompt mẫu (3 phần: Vai trò · Nhiệm vụ · Văn phong)
-                </h3>
-                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5">
-                  {activePresetObj?.description
-                    ? activePresetObj.description
-                    : 'Chọn nhanh từ danh sách Prompt mẫu hoặc chỉnh trực tiếp cho bộ truyện này.'}
-                </p>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label="Chọn nhanh từ Prompt mẫu"
-                  value={selectedPresetId}
-                  onChange={(e) => handleApplyPreset(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-800 dark:text-zinc-100 max-w-[260px]"
-                >
-                  <option value="">-- Nạp từ Prompt mẫu --</option>
-                  {presets.map((p) => (
-                    <option key={p.id} value={String(p.id)}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-
-                <button
-                  type="button"
-                  data-suggest-prompt-btn="1"
-                  onClick={() => setSuggestModalOpen(true)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold border border-violet-200 dark:border-violet-500/40 bg-violet-50/80 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 cursor-pointer"
-                >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  {suggestingPrompt
-                    ? 'Đang phân tích mẫu...'
-                    : suggestDraft
-                      ? 'Xem gợi ý Prompt'
-                      : 'Gợi ý từ chương mẫu'}
-                </button>
-
-                <button
-                  type="button"
-                  disabled={savingSeriesPrompt}
-                  onClick={() => void handleSavePromptToSeries()}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  {savingSeriesPrompt
-                    ? 'Đang lưu...'
-                    : activePresetObj
-                      ? 'Lưu cho bộ truyện & mẫu'
-                      : 'Lưu cho bộ truyện'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setSaveAsPresetOpen((v) => !v)}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <Plus className="w-3.5 h-3.5" />
-                  Lưu thành mẫu mới
-                </button>
-              </div>
-            </div>
-
-            {saveAsPresetOpen && (
-              <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-lg border border-indigo-200 dark:border-indigo-500/30 bg-white dark:bg-zinc-900">
-                <input
-                  type="text"
-                  value={newPresetName}
-                  onChange={(e) => setNewPresetName(e.target.value)}
-                  placeholder="Nhập tên Prompt mẫu mới..."
-                  className="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
-                />
-                <button
-                  type="button"
-                  disabled={savingNewPreset || !newPresetName.trim()}
-                  onClick={() => void handleSaveAsNewPreset()}
-                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white cursor-pointer"
-                >
-                  {savingNewPreset ? 'Đang lưu...' : 'Xác nhận lưu mẫu'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSaveAsPresetOpen(false)}
-                  className="px-2 py-1.5 text-xs text-slate-400 hover:text-slate-600 cursor-pointer"
-                >
-                  Hủy
-                </button>
-              </div>
-            )}
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                  1. Vai trò
-                </label>
-                <textarea
-                  rows={4}
-                  value={rolePrompt}
-                  onChange={(e) => setRolePrompt(e.target.value)}
-                  placeholder="Nhập vai trò dịch giả..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                  2. Nhiệm vụ
-                </label>
-                <textarea
-                  rows={4}
-                  value={taskPrompt}
-                  onChange={(e) => setTaskPrompt(e.target.value)}
-                  placeholder="Nhập nhiệm vụ dịch thuật..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
-              </div>
-              <div className="space-y-1">
-                <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
-                  3. Văn phong
-                </label>
-                <textarea
-                  rows={4}
-                  value={stylePrompt}
-                  onChange={(e) => setStylePrompt(e.target.value)}
-                  placeholder="Nhập yêu cầu văn phong..."
-                  className="w-full px-3 py-2 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-                />
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Collapsible Panel 2: Tùy chọn mở rộng (tighter vertical rhythm) */}
-        {optionsOpen && (
-          <div
-            data-translate-options-panel="1"
-            className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5 space-y-2 text-xs"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex flex-wrap items-center gap-4">
-                {execChannel === 'api' && (
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300">
-                    <input
-                      type="checkbox"
-                      checked={onlyUncompleted}
-                      onChange={(e) => setOnlyUncompleted(e.target.checked)}
-                      className="rounded border-slate-300 text-indigo-600"
-                    />
-                    Bỏ qua chương đã hoàn thành
-                  </label>
-                )}
-
-                <label
-                  className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300"
-                  title="Tự động áp dụng Kho từ nhạy cảm lên bản tạm trước khi gửi AI (bản gốc vẫn nguyên vẹn)"
-                >
-                  <input
-                    type="checkbox"
-                    checked={preMask}
-                    onChange={(e) => setPreMask(e.target.checked)}
-                    className="rounded border-slate-300 text-amber-600"
-                  />
-                  <span>Tự che từ nhạy cảm</span>
-                </label>
-
-                <label
-                  className="inline-flex items-center gap-1.5 cursor-pointer text-rose-700 dark:text-rose-300 font-medium"
-                  title="Nới lỏng bộ lọc an toàn kèm ngữ cảnh tác phẩm văn học cho nội dung trưởng thành"
-                >
-                  <input
-                    type="checkbox"
-                    checked={matureMode}
-                    onChange={(e) => setMatureMode(e.target.checked)}
-                    className="rounded border-rose-300 text-rose-600"
-                  />
-                  <span>Chế độ 18+</span>
-                </label>
-
-                {selectedSeries.source_lang === 'en' && (
-                  <label
-                    className="inline-flex items-center gap-1.5 cursor-pointer text-emerald-700 dark:text-emerald-300 font-medium"
-                    title="Ưu tiên dùng từ Hán-Việt chọn lọc cho danh hiệu, phép thuật, bảo vật và cảnh giới (Fantasy cổ điển / Dịch bắc cầu)"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(hybridCfg.en_han_viet_mode)}
-                      onChange={(e) =>
-                        void updateHybridConfig({
-                          ...hybridCfg,
-                          en_han_viet_mode: e.target.checked,
-                        })
-                      }
-                      className="rounded border-emerald-400 text-emerald-600"
-                    />
-                    <span>Ưu tiên Hán-Việt</span>
-                  </label>
-                )}
-              </div>
-
-              <div className="flex flex-wrap items-center gap-3">
-                {execChannel === 'api' && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-slate-500 dark:text-zinc-400">
-                      Temperature:
-                    </span>
-                    <input
-                      type="range"
-                      aria-label="Thanh trượt Temperature"
-                      min={0}
-                      max={1.5}
-                      step={0.01}
-                      value={temperature}
-                      onChange={(e) => {
-                        const v =
-                          Math.round(Number(e.target.value) * 100) / 100
-                        setTemperature(v)
-                        setTemperatureInput(v.toFixed(2))
-                      }}
-                      className="w-24 accent-indigo-600 cursor-pointer"
-                    />
-                    <input
-                      type="number"
-                      aria-label="Temperature"
-                      data-temperature-input="1"
-                      min={0}
-                      max={1.5}
-                      step={0.01}
-                      value={temperatureInput}
-                      onChange={(e) => {
-                        const raw = e.target.value
-                        setTemperatureInput(raw)
-                        const parsed = Number.parseFloat(raw)
-                        if (Number.isFinite(parsed)) {
-                          const clamped =
-                            Math.round(Math.max(0, Math.min(1.5, parsed)) * 100) /
-                            100
-                          setTemperature(clamped)
-                        }
-                      }}
-                      onBlur={() => {
-                        const parsed = Number.parseFloat(temperatureInput)
-                        const next = Number.isFinite(parsed)
-                          ? Math.round(
-                              Math.max(0, Math.min(1.5, parsed)) * 100,
-                            ) / 100
-                          : DEFAULT_TEMPERATURE
-                        setTemperature(next)
-                        setTemperatureInput(next.toFixed(2))
-                      }}
-                      className="w-16 px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400 text-center focus:outline-none focus:border-indigo-500"
-                    />
-                    <button
-                      type="button"
-                      data-temperature-reset="1"
-                      onClick={() => {
-                        setTemperature(DEFAULT_TEMPERATURE)
-                        setTemperatureInput(DEFAULT_TEMPERATURE.toFixed(2))
-                      }}
-                      disabled={Math.abs(temperature - DEFAULT_TEMPERATURE) < 0.001}
-                      title="Khôi phục mặc định (0.30)"
-                      aria-label="Khôi phục mặc định (0.30)"
-                      className="!min-h-0 p-1 rounded-md text-slate-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => setMasksDrawerOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
-                  Kho từ nhạy cảm
-                </button>
-              </div>
-            </div>
-
-            {(mode === 'freeform' || mode === 'hybrid') && (
-              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-200/70 dark:border-zinc-800">
-                <span className="font-semibold text-slate-600 dark:text-zinc-300">
-                  Khối ngữ cảnh gửi kèm:
-                </span>
-
-                <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={hybridCfg.use_glossary}
-                    onChange={(e) =>
-                      void updateHybridConfig({
-                        ...hybridCfg,
-                        use_glossary: e.target.checked,
-                      })
-                    }
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  Thuật ngữ
-                </label>
-
-                {mode === 'hybrid' && (
-                  <>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={hybridCfg.use_characters}
-                        onChange={(e) =>
-                          void updateHybridConfig({
-                            ...hybridCfg,
-                            use_characters: e.target.checked,
-                          })
-                        }
-                        className="rounded border-slate-300 text-indigo-600"
-                      />
-                      Nhân vật
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={hybridCfg.use_relationships}
-                        onChange={(e) =>
-                          void updateHybridConfig({
-                            ...hybridCfg,
-                            use_relationships: e.target.checked,
-                          })
-                        }
-                        className="rounded border-slate-300 text-indigo-600"
-                      />
-                      Xưng hô
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={hybridCfg.use_subarc}
-                        onChange={(e) =>
-                          void updateHybridConfig({
-                            ...hybridCfg,
-                            use_subarc: e.target.checked,
-                          })
-                        }
-                        className="rounded border-slate-300 text-indigo-600"
-                      />
-                      Diễn biến nhánh
-                    </label>
-                  </>
-                )}
-
-                <label
-                  className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300"
-                  title="Tự động bổ sung nhận định ngắn về sắc thái chương (hài hước / căng thẳng / lắng đọng) để AI bắt đúng nhịp câu"
-                >
-                  <input
-                    type="checkbox"
-                    data-use-chapter-tone-toggle="1"
-                    checked={Boolean(hybridCfg.use_chapter_tone)}
-                    onChange={(e) =>
-                      void updateHybridConfig({
-                        ...hybridCfg,
-                        use_chapter_tone: e.target.checked,
-                      })
-                    }
-                    className="rounded border-slate-300 text-indigo-600"
-                  />
-                  <span>Tự bắt nhịp sắc thái chương</span>
-                </label>
-
-                <label
-                  className="inline-flex items-center gap-1.5"
-                  title="Số câu cuối của bản dịch chương trước được gửi kèm cho AI để giữ liền mạch cốt truyện và văn phong"
-                >
-                  <span>Số dòng ngữ cảnh nối tiếp:</span>
-                  <HelpCircle className="w-3.5 h-3.5 text-slate-400 cursor-help" />
-                  <input
-                    type="number"
-                    min={0}
-                    max={50}
-                    value={hybridCfg.rolling_context_lines}
-                    onChange={(e) =>
-                      void updateHybridConfig(
-                        {
-                          ...hybridCfg,
-                          rolling_context_lines: Math.max(
-                            0,
-                            Math.min(50, Number(e.target.value) || 0),
-                          ),
-                        },
-                        350,
-                      )
-                    }
-                    className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-center"
-                  />
-                </label>
-              </div>
-            )}
-
-            {(mode === 'freeform' || mode === 'hybrid') && (
-              <div className="pt-2 border-t border-slate-200/70 dark:border-zinc-800 space-y-1">
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-400">
-                  Đoạn văn phong mẫu (200–300 từ, tùy chọn — dán đoạn bạn đã dịch ưng ý để AI giữ đúng nhịp văn)
-                </label>
-                <textarea
-                  rows={2}
-                  data-style-sample-input="1"
-                  value={hybridCfg.style_sample ?? ''}
-                  onChange={(e) =>
-                    void updateHybridConfig(
-                      {
-                        ...hybridCfg,
-                        style_sample: e.target.value,
-                      },
-                      500,
-                    )
-                  }
-                  placeholder="Dán đoạn mẫu thể hiện văn phong mong muốn..."
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-xs leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
-                />
-              </div>
-            )}
-          </div>
-        )}
+        {/* Prompt Editor & Extended Options now open as floating modals so workspace stays full height */}
       </div>
       )}
 
@@ -3129,15 +2735,13 @@ export function TranslateTab({
 
                     <button
                       type="button"
-                      onClick={() => setWebPreviewOpen((o) => !o)}
-                      title="Mở hoặc ẩn nội dung gói Prompt"
-                      className="!min-h-0 inline-flex items-center gap-1 px-2 py-1.5 rounded-xl text-xs text-slate-600 dark:text-zinc-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800 cursor-pointer whitespace-nowrap shrink-0 ml-auto"
+                      data-web-preview-btn="1"
+                      disabled={!webPrompt || webPromptLoading}
+                      onClick={() => setWebPreviewOpen(true)}
+                      title="Mở cửa sổ xem trước toàn bộ gói Prompt"
+                      className="!min-h-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/60 dark:hover:bg-zinc-800 disabled:opacity-45 cursor-pointer whitespace-nowrap shrink-0 ml-auto"
                     >
-                      {webPreviewOpen ? (
-                        <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                      ) : (
-                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                      )}
+                      <Eye className="w-3.5 h-3.5 shrink-0" />
                       <span className="hidden @[360px]:inline">Xem gói Prompt</span>
                     </button>
                   </div>
@@ -3149,12 +2753,6 @@ export function TranslateTab({
                         Gói Prompt dài ({webPrompt.combined_prompt.length.toLocaleString('vi-VN')} ký tự) — nên chọn <strong>Tải tệp prompt.md</strong> trong mục <em>Sao chép riêng / Tải tệp</em> để đính kèm vào AI Web rồi dán câu lệnh gửi tệp.
                       </div>
                     )}
-
-                  {webPreviewOpen && webPrompt && (
-                    <pre className="p-2.5 rounded-lg bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-[11px] font-mono max-h-40 overflow-y-auto whitespace-pre-wrap text-slate-700 dark:text-zinc-300">
-                      {webPrompt.combined_prompt}
-                    </pre>
-                  )}
                 </div>
 
                 {/* Step 2: Paste AI Output (shrink-0 + min-h-[240px] so expanding Step 1 NEVER overlaps Step 2!) */}
@@ -3370,7 +2968,7 @@ export function TranslateTab({
                           setSuggestDraft(next)
                           savePromptSuggestDraft(selectedSeries.id, next)
                         }}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                        className="w-full resize-y px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
                       />
                     </div>
                     <div>
@@ -3388,7 +2986,7 @@ export function TranslateTab({
                           setSuggestDraft(next)
                           savePromptSuggestDraft(selectedSeries.id, next)
                         }}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                        className="w-full resize-y px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
                       />
                     </div>
                     <div>
@@ -3406,7 +3004,7 @@ export function TranslateTab({
                           setSuggestDraft(next)
                           savePromptSuggestDraft(selectedSeries.id, next)
                         }}
-                        className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
+                        className="w-full resize-y px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 leading-relaxed"
                       />
                     </div>
                   </div>
@@ -3443,6 +3041,604 @@ export function TranslateTab({
                   </button>
                 </>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Modal 1: Chỉnh Prompt mẫu (3-tier fixed header/body/footer + icon-only action buttons) */}
+      {promptEditorOpen && (
+        <div
+          data-translate-prompt-modal="1"
+          onClick={() => {
+            if (!savingSeriesPrompt && !savingNewPreset) setPromptEditorOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <h3 className="text-sm font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                  <Sparkles className="w-4 h-4 shrink-0" />
+                  Chỉnh Prompt mẫu (Vai trò · Nhiệm vụ · Văn phong)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 truncate">
+                  {activePresetObj?.description
+                    ? activePresetObj.description
+                    : 'Chọn nhanh từ danh sách Prompt mẫu hoặc chỉnh trực tiếp cho bộ truyện này.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <select
+                  aria-label="Chọn nhanh từ Prompt mẫu"
+                  value={selectedPresetId}
+                  onChange={(e) => handleApplyPreset(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-slate-800 dark:text-zinc-100 max-w-[240px]"
+                >
+                  <option value="">-- Nạp từ Prompt mẫu --</option>
+                  {presets.map((p) => (
+                    <option key={p.id} value={String(p.id)}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+
+                <button
+                  type="button"
+                  data-suggest-prompt-btn="1"
+                  aria-label="Gợi ý Prompt từ chương mẫu"
+                  title={
+                    suggestingPrompt
+                      ? 'Đang phân tích chương mẫu...'
+                      : suggestDraft
+                        ? 'Xem gợi ý Prompt'
+                        : 'Gợi ý từ chương mẫu'
+                  }
+                  onClick={() => setSuggestModalOpen(true)}
+                  className="!min-h-0 p-2 rounded-lg border border-violet-200 dark:border-violet-500/40 bg-violet-50/80 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 cursor-pointer"
+                >
+                  {suggestingPrompt ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Wand2 className="w-4 h-4" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-save-series-prompt-btn="1"
+                  disabled={savingSeriesPrompt}
+                  aria-label={
+                    activePresetObj
+                      ? 'Lưu cho bộ truyện & mẫu'
+                      : 'Lưu cho bộ truyện'
+                  }
+                  title={
+                    savingSeriesPrompt
+                      ? 'Đang lưu...'
+                      : activePresetObj
+                        ? 'Lưu cho bộ truyện & mẫu'
+                        : 'Lưu cho bộ truyện'
+                  }
+                  onClick={() => void handleSavePromptToSeries()}
+                  className="!min-h-0 p-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  {savingSeriesPrompt ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Save className="w-4 h-4" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  data-save-as-preset-btn="1"
+                  aria-label="Lưu thành mẫu mới"
+                  title="Lưu thành mẫu mới"
+                  onClick={() => setSaveAsPresetOpen((v) => !v)}
+                  className={`!min-h-0 p-2 rounded-lg border cursor-pointer ${
+                    saveAsPresetOpen
+                      ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-500/20 text-indigo-700 dark:text-indigo-300'
+                      : 'border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <Plus className="w-4 h-4" />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setPromptEditorOpen(false)}
+                  aria-label="Đóng"
+                  className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4">
+              {saveAsPresetOpen && (
+                <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-xl border border-indigo-200 dark:border-indigo-500/30 bg-indigo-50/40 dark:bg-indigo-500/10">
+                  <input
+                    type="text"
+                    value={newPresetName}
+                    onChange={(e) => setNewPresetName(e.target.value)}
+                    placeholder="Nhập tên Prompt mẫu mới..."
+                    className="flex-1 min-w-[200px] px-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-950"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingNewPreset || !newPresetName.trim()}
+                    onClick={() => void handleSaveAsNewPreset()}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white cursor-pointer"
+                  >
+                    {savingNewPreset ? 'Đang lưu...' : 'Xác nhận lưu mẫu'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSaveAsPresetOpen(false)}
+                    className="px-2 py-1.5 text-xs text-slate-500 hover:text-slate-700 dark:hover:text-zinc-200 cursor-pointer"
+                  >
+                    Hủy
+                  </button>
+                </div>
+              )}
+
+              <div className="space-y-3.5">
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                    1. Vai trò
+                  </label>
+                  <textarea
+                    rows={4}
+                    value={rolePrompt}
+                    onChange={(e) => setRolePrompt(e.target.value)}
+                    placeholder="Nhập vai trò dịch giả..."
+                    className="w-full resize-y px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                    2. Nhiệm vụ
+                  </label>
+                  <textarea
+                    rows={5}
+                    value={taskPrompt}
+                    onChange={(e) => setTaskPrompt(e.target.value)}
+                    placeholder="Nhập nhiệm vụ dịch thuật..."
+                    className="w-full resize-y px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200">
+                    3. Văn phong
+                  </label>
+                  <textarea
+                    rows={6}
+                    value={stylePrompt}
+                    onChange={(e) => setStylePrompt(e.target.value)}
+                    placeholder="Nhập yêu cầu văn phong..."
+                    className="w-full resize-y px-3.5 py-2.5 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                  />
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-between gap-2 text-xs">
+              <span className="text-slate-500 dark:text-zinc-400">
+                {promptDirty
+                  ? 'Có thay đổi chưa lưu — bấm biểu tượng Lưu hoặc nút Lưu bên phải.'
+                  : 'Prompt đã đồng bộ với bộ truyện.'}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPromptEditorOpen(false)}
+                  className="px-4 py-1.5 rounded-xl font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  disabled={savingSeriesPrompt}
+                  onClick={() => void handleSavePromptToSeries()}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-xl font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  {savingSeriesPrompt ? 'Đang lưu...' : 'Lưu Prompt'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Modal 2: Tùy chọn mở rộng (3-tier fixed header/body/footer) */}
+      {optionsOpen && (
+        <div
+          data-translate-options-panel="1"
+          onClick={() => setOptionsOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-4 h-4 text-indigo-500" />
+                Tùy chọn mở rộng
+              </h3>
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                aria-label="Đóng"
+                className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-4 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                {execChannel === 'api' && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300">
+                    <input
+                      type="checkbox"
+                      checked={onlyUncompleted}
+                      onChange={(e) => setOnlyUncompleted(e.target.checked)}
+                      className="rounded border-slate-300 text-indigo-600"
+                    />
+                    Bỏ qua chương đã hoàn thành
+                  </label>
+                )}
+
+                <label
+                  className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300"
+                  title="Tự động áp dụng Kho từ nhạy cảm lên bản tạm trước khi gửi AI (bản gốc vẫn nguyên vẹn)"
+                >
+                  <input
+                    type="checkbox"
+                    checked={preMask}
+                    onChange={(e) => setPreMask(e.target.checked)}
+                    className="rounded border-slate-300 text-amber-600"
+                  />
+                  <span>Tự che từ nhạy cảm</span>
+                </label>
+
+                <label
+                  className="inline-flex items-center gap-1.5 cursor-pointer text-rose-700 dark:text-rose-300 font-medium"
+                  title="Nới lỏng bộ lọc an toàn kèm ngữ cảnh tác phẩm văn học cho nội dung trưởng thành"
+                >
+                  <input
+                    type="checkbox"
+                    checked={matureMode}
+                    onChange={(e) => setMatureMode(e.target.checked)}
+                    className="rounded border-rose-300 text-rose-600"
+                  />
+                  <span>Chế độ 18+</span>
+                </label>
+
+                {selectedSeries.source_lang === 'en' && (
+                  <label
+                    className="inline-flex items-center gap-1.5 cursor-pointer text-emerald-700 dark:text-emerald-300 font-medium"
+                    title="Ưu tiên dùng từ Hán-Việt chọn lọc cho danh hiệu, phép thuật, bảo vật và cảnh giới"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={Boolean(hybridCfg.en_han_viet_mode)}
+                      onChange={(e) =>
+                        void updateHybridConfig({
+                          ...hybridCfg,
+                          en_han_viet_mode: e.target.checked,
+                        })
+                      }
+                      className="rounded border-emerald-400 text-emerald-600"
+                    />
+                    <span>Ưu tiên Hán-Việt</span>
+                  </label>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-zinc-800">
+                {execChannel === 'api' && (
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-slate-500 dark:text-zinc-400">
+                      Temperature:
+                    </span>
+                    <input
+                      type="range"
+                      aria-label="Thanh trượt Temperature"
+                      min={0}
+                      max={1.5}
+                      step={0.01}
+                      value={temperature}
+                      onChange={(e) => {
+                        const v =
+                          Math.round(Number(e.target.value) * 100) / 100
+                        setTemperature(v)
+                        setTemperatureInput(v.toFixed(2))
+                      }}
+                      className="w-28 accent-indigo-600 cursor-pointer"
+                    />
+                    <input
+                      type="number"
+                      aria-label="Temperature"
+                      data-temperature-input="1"
+                      min={0}
+                      max={1.5}
+                      step={0.01}
+                      value={temperatureInput}
+                      onChange={(e) => {
+                        const raw = e.target.value
+                        setTemperatureInput(raw)
+                        const parsed = Number.parseFloat(raw)
+                        if (Number.isFinite(parsed)) {
+                          const clamped =
+                            Math.round(Math.max(0, Math.min(1.5, parsed)) * 100) /
+                            100
+                          setTemperature(clamped)
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = Number.parseFloat(temperatureInput)
+                        const next = Number.isFinite(parsed)
+                          ? Math.round(
+                              Math.max(0, Math.min(1.5, parsed)) * 100,
+                            ) / 100
+                          : DEFAULT_TEMPERATURE
+                        setTemperature(next)
+                        setTemperatureInput(next.toFixed(2))
+                      }}
+                      className="w-16 px-1.5 py-0.5 rounded-md border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-mono text-xs font-semibold text-indigo-600 dark:text-indigo-400 text-center focus:outline-none focus:border-indigo-500"
+                    />
+                    <button
+                      type="button"
+                      data-temperature-reset="1"
+                      onClick={() => {
+                        setTemperature(DEFAULT_TEMPERATURE)
+                        setTemperatureInput(DEFAULT_TEMPERATURE.toFixed(2))
+                      }}
+                      disabled={Math.abs(temperature - DEFAULT_TEMPERATURE) < 0.001}
+                      title="Khôi phục mặc định (0.30)"
+                      aria-label="Khôi phục mặc định (0.30)"
+                      className="!min-h-0 p-1 rounded-md text-slate-500 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-300 hover:bg-slate-200/70 dark:hover:bg-zinc-800 disabled:opacity-35 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsOpen(false)
+                    setMasksDrawerOpen(true)
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5 text-rose-500" />
+                  Kho từ nhạy cảm
+                </button>
+              </div>
+
+              {(mode === 'freeform' || mode === 'hybrid') && (
+                <div className="space-y-2.5 pt-3 border-t border-slate-100 dark:border-zinc-800">
+                  <div className="font-semibold text-slate-700 dark:text-zinc-200">
+                    Khối ngữ cảnh gửi kèm:
+                  </div>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={hybridCfg.use_glossary}
+                        onChange={(e) =>
+                          void updateHybridConfig({
+                            ...hybridCfg,
+                            use_glossary: e.target.checked,
+                          })
+                        }
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                      Thuật ngữ
+                    </label>
+
+                    {mode === 'hybrid' && (
+                      <>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hybridCfg.use_characters}
+                            onChange={(e) =>
+                              void updateHybridConfig({
+                                ...hybridCfg,
+                                use_characters: e.target.checked,
+                              })
+                            }
+                            className="rounded border-slate-300 text-indigo-600"
+                          />
+                          Nhân vật
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hybridCfg.use_relationships}
+                            onChange={(e) =>
+                              void updateHybridConfig({
+                                ...hybridCfg,
+                                use_relationships: e.target.checked,
+                              })
+                            }
+                            className="rounded border-slate-300 text-indigo-600"
+                          />
+                          Xưng hô
+                        </label>
+                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={hybridCfg.use_subarc}
+                            onChange={(e) =>
+                              void updateHybridConfig({
+                                ...hybridCfg,
+                                use_subarc: e.target.checked,
+                              })
+                            }
+                            className="rounded border-slate-300 text-indigo-600"
+                          />
+                          Diễn biến nhánh
+                        </label>
+                      </>
+                    )}
+
+                    <label
+                      className="inline-flex items-center gap-1.5 cursor-pointer text-slate-700 dark:text-zinc-300"
+                      title="Tự động bổ sung nhận định ngắn về sắc thái chương để AI bắt đúng nhịp câu"
+                    >
+                      <input
+                        type="checkbox"
+                        data-use-chapter-tone-toggle="1"
+                        checked={Boolean(hybridCfg.use_chapter_tone)}
+                        onChange={(e) =>
+                          void updateHybridConfig({
+                            ...hybridCfg,
+                            use_chapter_tone: e.target.checked,
+                          })
+                        }
+                        className="rounded border-slate-300 text-indigo-600"
+                      />
+                      <span>Tự bắt nhịp sắc thái chương</span>
+                    </label>
+                  </div>
+
+                  <label
+                    className="inline-flex items-center gap-1.5 pt-1"
+                    title="Số câu cuối của bản dịch chương trước được gửi kèm cho AI để giữ liền mạch cốt truyện và văn phong"
+                  >
+                    <span>Số dòng ngữ cảnh nối tiếp:</span>
+                    <HelpCircle className="w-3.5 h-3.5 text-slate-400 cursor-help" />
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      value={hybridCfg.rolling_context_lines}
+                      onChange={(e) =>
+                        void updateHybridConfig(
+                          {
+                            ...hybridCfg,
+                            rolling_context_lines: Math.max(
+                              0,
+                              Math.min(50, Number(e.target.value) || 0),
+                            ),
+                          },
+                          350,
+                        )
+                      }
+                      className="w-16 px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-center"
+                    />
+                  </label>
+                </div>
+              )}
+
+              {(mode === 'freeform' || mode === 'hybrid') && (
+                <div className="pt-3 border-t border-slate-100 dark:border-zinc-800 space-y-1.5">
+                  <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400">
+                    Đoạn văn phong mẫu (200–300 từ, tùy chọn — dán đoạn bạn đã dịch ưng ý để AI giữ đúng nhịp văn)
+                  </label>
+                  <textarea
+                    rows={4}
+                    data-style-sample-input="1"
+                    value={hybridCfg.style_sample ?? ''}
+                    onChange={(e) =>
+                      void updateHybridConfig(
+                        {
+                          ...hybridCfg,
+                          style_sample: e.target.value,
+                        },
+                        500,
+                      )
+                    }
+                    placeholder="Dán đoạn mẫu thể hiện văn phong mong muốn..."
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm leading-relaxed resize-y focus:outline-none focus:ring-2 focus:ring-indigo-500/35"
+                  />
+                </div>
+              )}
+            </div>
+
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setOptionsOpen(false)}
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+              >
+                Xong
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Floating Modal 3: Xem gói Prompt (Dịch qua Web) */}
+      {webPreviewOpen && webPrompt && (
+        <div
+          data-web-prompt-preview-modal="1"
+          onClick={() => setWebPreviewOpen(false)}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-4xl max-h-[88vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-slate-900 dark:text-zinc-100 truncate">
+                  Xem trước gói Prompt — Chương {webPrompt.chapter_index}
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-zinc-400">
+                  {webPrompt.combined_prompt.length.toLocaleString('vi-VN')} ký tự · ~
+                  {webPrompt.estimated_tokens.toLocaleString('vi-VN')} token
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void copyTextToClipboard(
+                      webPrompt.combined_prompt,
+                      'combined_modal',
+                      'toàn bộ gói Prompt',
+                    )
+                  }
+                  className="!min-h-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  Sao chép toàn bộ
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWebPreviewOpen(false)}
+                  aria-label="Đóng"
+                  className="!min-h-0 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto p-4 bg-slate-50 dark:bg-zinc-950">
+              <pre className="text-xs font-mono leading-relaxed whitespace-pre-wrap text-slate-800 dark:text-zinc-200">
+                {webPrompt.combined_prompt}
+              </pre>
+            </div>
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setWebPreviewOpen(false)}
+                className="px-4 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Đóng
+              </button>
             </div>
           </div>
         </div>

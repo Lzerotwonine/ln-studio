@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import threading
+import unicodedata
 import uuid
 import xml.etree.ElementTree as ET
 from abc import ABC, abstractmethod
@@ -240,6 +241,9 @@ class ChapterTranslationContext:
     source_lang: str
     series_mode: str
     series_system_prompt: str
+    translated_title: str = ""
+    is_continuation: bool = False
+    include_in_toc: bool = True
     series_role_prompt: str = ""
     series_task_prompt: str = ""
     series_style_prompt: str = ""
@@ -664,6 +668,9 @@ def _load_chapter_context(
         row = conn.execute(
             """
             SELECT c.id AS chapter_id, c.volume_id, c.chapter_index, c.title AS chapter_title,
+                   COALESCE(c.translated_title, '') AS translated_title,
+                   COALESCE(c.is_continuation, 0) AS is_continuation,
+                   COALESCE(c.include_in_toc, 1) AS include_in_toc,
                    c.raw_text, c.masked_raw_text, c.summary_json,
                    v.series_id, v.volume_number,
                    s.title AS series_title, s.source_lang, s.translation_mode,
@@ -709,6 +716,9 @@ def _load_chapter_context(
         series_id=int(row["series_id"]),
         chapter_index=int(row["chapter_index"]),
         chapter_title=str(row["chapter_title"] or ""),
+        translated_title=str(row["translated_title"] or ""),
+        is_continuation=bool(row["is_continuation"]),
+        include_in_toc=bool(row["include_in_toc"]),
         volume_number=int(row["volume_number"]),
         series_title=str(row["series_title"]),
         source_lang=str(row["source_lang"]),
@@ -976,6 +986,8 @@ def import_web_translation(
 ) -> dict[str, Any]:
     """Save a translation pasted from Gemini Web / AI Studio, parsing ===TITLE===/===CONTENT===/===END=== and restoring images."""
     extracted_title, cleaned_body, marker_parsed = parse_web_translation_markers(translated_text)
+    extracted_title = unicodedata.normalize("NFC", extracted_title) if extracted_title else ""
+    cleaned_body = unicodedata.normalize("NFC", cleaned_body) if cleaned_body else ""
     if not cleaned_body:
         raise ValueError("Bản dịch dán vào không được để trống.")
 
@@ -1175,10 +1187,35 @@ def translate_single_chapter(
         built = strategy.build_prompt(
             ctx, opts, fiction_retry=(fiction_retry or opts.mature_mode)
         )
+        should_translate_title = bool(
+            not ctx.is_continuation
+            and ctx.include_in_toc
+            and (ctx.chapter_title or "").strip()
+        )
+        user_prompt_to_send = built.user_prompt
+        if should_translate_title:
+            ch_title_clean = ctx.chapter_title.strip()
+            if "<CHAPTER_TITLE>" not in user_prompt_to_send:
+                if "<INPUT>\n<RAW_TEXT>" in user_prompt_to_send:
+                    user_prompt_to_send = user_prompt_to_send.replace(
+                        "<INPUT>\n<RAW_TEXT>",
+                        f"<INPUT>\n<CHAPTER_TITLE>{ch_title_clean}</CHAPTER_TITLE>\n<RAW_TEXT>",
+                        1,
+                    )
+                else:
+                    user_prompt_to_send = (
+                        f"<CHAPTER_TITLE>{ch_title_clean}</CHAPTER_TITLE>\n\n{user_prompt_to_send}"
+                    )
+            user_prompt_to_send = (
+                f"{user_prompt_to_send}\n\n"
+                "Hãy dịch cả tiêu đề trong <CHAPTER_TITLE> và trả về đúng định dạng:\n"
+                "===TITLE===\n<Tiêu đề chương tiếng Việt trên 1 dòng duy nhất>\n"
+                "===CONTENT===\n<Toàn bộ nội dung bản dịch chương>"
+            )
         try:
             if pool is not None:
                 resp = pool.generate_content(
-                    built.user_prompt,
+                    user_prompt_to_send,
                     system_instruction=built.system_instruction,
                     temperature=opts.temperature,
                     safety_settings=safety_cfg,
@@ -1188,7 +1225,7 @@ def translate_single_chapter(
                 )
             else:
                 resp = ai_router.generate_content(
-                    built.user_prompt,
+                    user_prompt_to_send,
                     system_instruction=built.system_instruction,
                     temperature=opts.temperature,
                     safety_settings=safety_cfg,
@@ -1200,7 +1237,17 @@ def translate_single_chapter(
                 )
             if _is_cancelled():
                 return _abort_chapter(ctx.chapter_index, prev_chapter_status)
-            translated = (resp.text or "").strip()
+            raw_ai_text = unicodedata.normalize("NFC", (resp.text or "").strip())
+            extracted_tr_title = ""
+            if should_translate_title:
+                parsed_t, parsed_b, has_markers = parse_web_translation_markers(raw_ai_text)
+                if has_markers and parsed_b:
+                    extracted_tr_title = unicodedata.normalize("NFC", parsed_t.strip().lstrip("#").strip())[:255]
+                    translated = unicodedata.normalize("NFC", parsed_b)
+                else:
+                    translated = raw_ai_text
+            else:
+                translated = raw_ai_text
             if ctx.protected_images and translated:
                 translated, dropped_imgs = restore_image_markers(
                     translated, ctx.protected_images
@@ -1216,19 +1263,35 @@ def translate_single_chapter(
 
             if translated and last_ratio >= min_ratio:
                 with db_session(db_path) as conn:
-                    conn.execute(
-                        """
-                        UPDATE chapters
-                        SET translated_text = ?,
-                            status = 'completed',
-                            used_slot = ?,
-                            char_ratio = ?,
-                            error_message = NULL,
-                            updated_at = CURRENT_TIMESTAMP
-                        WHERE id = ?
-                        """,
-                        (translated, resp.slot_id, last_ratio, chapter_id),
-                    )
+                    if should_translate_title and extracted_tr_title:
+                        conn.execute(
+                            """
+                            UPDATE chapters
+                            SET translated_text = ?,
+                                translated_title = ?,
+                                status = 'completed',
+                                used_slot = ?,
+                                char_ratio = ?,
+                                error_message = NULL,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = ?
+                            """,
+                            (translated, extracted_tr_title, resp.slot_id, last_ratio, chapter_id),
+                        )
+                    else:
+                        conn.execute(
+                            """
+                            UPDATE chapters
+                            SET translated_text = ?,
+                                status = 'completed',
+                                used_slot = ?,
+                                char_ratio = ?,
+                                error_message = NULL,
+                                updated_at = CURRENT_TIMESTAMP
+                            WHERE id = ?
+                            """,
+                            (translated, resp.slot_id, last_ratio, chapter_id),
+                        )
                 _log(
                     "success",
                     f"[Chương {ctx.chapter_index}] Hoàn thành via {resp.slot_id} "
@@ -2049,4 +2112,195 @@ def suggest_prompt_from_sample(
         "style_prompt": style_p,
         "used_slot": resp.slot_id,
         "sample_chapters_used": sample_chapters_used,
+    }
+
+
+_BATCH_TITLE_TRANSLATE_SYSTEM = """Bạn là biên tập viên Light Novel tiếng Việt chuyên nghiệp.
+Nhiệm vụ: Dịch danh sách tiêu đề chương sang tiếng Việt tự nhiên, ngắn gọn, chuẩn xuất bản và nhất quán với bảng thuật ngữ được cung cấp.
+QUY TẮC BẮT BUỘC:
+1. Chỉ trả về đúng JSON hợp lệ dạng: {"items": [{"chapter_id": 123, "translated_title": "..."}]}.
+2. Không bỏ sót chapter_id nào trong danh sách gửi lên.
+3. Không tự ý thêm tiền tố "Chương N:" nếu tiêu đề gốc không có đánh số tương ứng (hoặc giữ nhịp đánh số hợp lý như bản gốc, VD "1화 회귀 (1)" -> "Chương 1: Hồi quy (1)", "CHAPTER.1 大災害" -> "Chương 1: Đại Tai Họa", "プロローグ" -> "Mở đầu", "あとがき" -> "Lời bạt").
+4. Tuyệt đối không chèn markdown `#` hay giải thích thừa."""
+
+
+def translate_volume_chapter_titles(
+    volume_id: int,
+    *,
+    overwrite: bool = False,
+    model_override: str | None = None,
+    thinking_level: str | None = None,
+    provider_override: str | None = None,
+    pool: GeminiPool | None = None,
+    db_path: Path | str | None = None,
+) -> dict[str, Any]:
+    """Batch-translate missing `translated_title` for main TOC chapters in a volume without re-translating body text."""
+    with db_session(db_path) as conn:
+        vol_row = conn.execute(
+            """
+            SELECT v.id, v.series_id, v.volume_number, s.title AS series_title, s.source_lang
+            FROM volumes v
+            JOIN series s ON s.id = v.series_id
+            WHERE v.id = ?
+            """,
+            (volume_id,),
+        ).fetchone()
+        if vol_row is None:
+            raise LookupError("Không tìm thấy tập truyện.")
+
+        rows = conn.execute(
+            """
+            SELECT id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
+                   COALESCE(is_continuation, 0) AS is_continuation,
+                   COALESCE(include_in_toc, 1) AS include_in_toc
+            FROM chapters
+            WHERE volume_id = ?
+            ORDER BY chapter_index ASC
+            """,
+            (volume_id,),
+        ).fetchall()
+
+        glossary_rows = conn.execute(
+            """
+            SELECT source_term, vi_term
+            FROM glossary_terms
+            WHERE series_id = ? AND status = 'approved'
+            ORDER BY total_freq DESC
+            LIMIT 200
+            """,
+            (int(vol_row["series_id"]),),
+        ).fetchall()
+
+    targets: list[dict[str, Any]] = []
+    skipped = 0
+    for r in rows:
+        is_cont = bool(r["is_continuation"])
+        inc_toc = bool(r["include_in_toc"])
+        raw_t = str(r["title"] or "").strip()
+        cur_tr = str(r["translated_title"] or "").strip()
+        if is_cont or not inc_toc or not raw_t:
+            skipped += 1
+            continue
+        if cur_tr and not overwrite:
+            skipped += 1
+            continue
+        targets.append(
+            {
+                "chapter_id": int(r["id"]),
+                "chapter_index": int(r["chapter_index"]),
+                "title": raw_t,
+            }
+        )
+
+    if not targets:
+        return {
+            "volume_id": volume_id,
+            "updated_count": 0,
+            "skipped_count": skipped,
+            "used_slot": None,
+            "items": [],
+        }
+
+    all_titles_blob = "\n".join(t["title"] for t in targets)
+    matched_gl = [
+        f"- {g['source_term']} = {g['vi_term']}"
+        for g in glossary_rows
+        if g["source_term"] and str(g["source_term"]) in all_titles_blob
+    ][:60]
+    lang_label = {"ja": "Tiếng Nhật", "ko": "Tiếng Hàn", "zh": "Tiếng Trung", "en": "Tiếng Anh"}.get(
+        str(vol_row["source_lang"] or "ja").lower(), "Tiếng Nhật"
+    )
+    override_models = [model_override.strip()] if model_override and model_override.strip() else None
+
+    updated_items: list[dict[str, Any]] = []
+    last_slot: str | None = None
+    batch_size = 40
+
+    for i in range(0, len(targets), batch_size):
+        chunk = targets[i : i + batch_size]
+        lines_payload = json.dumps(chunk, ensure_ascii=False)
+        user_prompt = (
+            f"Bộ truyện: {vol_row['series_title']} ({lang_label}) — Tập {vol_row['volume_number']}\n"
+            + (
+                "Thuật ngữ đã duyệt liên quan:\n" + "\n".join(matched_gl) + "\n\n"
+                if matched_gl
+                else "\n"
+            )
+            + f"Danh sách tiêu đề chương cần dịch:\n{lines_payload}\n\n"
+            + 'Trả về JSON dạng {"items": [{"chapter_id": ..., "translated_title": "..."}]}.'
+        )
+        if pool is not None:
+            resp = pool.generate_content(
+                user_prompt,
+                system_instruction=_BATCH_TITLE_TRANSLATE_SYSTEM,
+                temperature=0.2,
+                response_mime_type="application/json",
+                task_type="glossary_translate",
+                models=override_models,
+                thinking_level=thinking_level,
+            )
+        else:
+            resp = ai_router.generate_content(
+                user_prompt,
+                system_instruction=_BATCH_TITLE_TRANSLATE_SYSTEM,
+                temperature=0.2,
+                response_mime_type="application/json",
+                task_type="glossary_translate",
+                models=override_models,
+                thinking_level=thinking_level,
+                provider_override=provider_override,
+                db_path=db_path,
+            )
+        last_slot = resp.slot_id
+        data = _extract_json_dict(resp.text)
+        raw_items = data.get("items") if isinstance(data, dict) else []
+        by_id = {int(c["chapter_id"]): c for c in chunk}
+        if isinstance(raw_items, list):
+            with db_session(db_path) as conn:
+                for entry in raw_items:
+                    if not isinstance(entry, dict):
+                        continue
+                    try:
+                        cid = int(entry.get("chapter_id"))
+                    except (TypeError, ValueError):
+                        continue
+                    if cid not in by_id:
+                        continue
+                    tr_t = unicodedata.normalize(
+                        "NFC",
+                        str(entry.get("translated_title") or "").strip().lstrip("#").strip(),
+                    )[:255]
+                    if not tr_t:
+                        continue
+                    conn.execute(
+                        """
+                        UPDATE chapters
+                        SET translated_title = ?,
+                            updated_at = CURRENT_TIMESTAMP
+                        WHERE id = ?
+                        """,
+                        (tr_t, cid),
+                    )
+                    updated_items.append(
+                        {
+                            "chapter_id": cid,
+                            "chapter_index": by_id[cid]["chapter_index"],
+                            "title": by_id[cid]["title"],
+                            "translated_title": tr_t,
+                        }
+                    )
+
+    if updated_items:
+        event_bus.publish(
+            "chapter_titles_translated",
+            {"volume_id": volume_id, "updated_count": len(updated_items)},
+        )
+
+    return {
+        "volume_id": volume_id,
+        "updated_count": len(updated_items),
+        "skipped_count": skipped,
+        "used_slot": last_slot,
+        "items": updated_items,
     }

@@ -16,7 +16,7 @@ import {
   Users,
   X,
 } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { ImportVolumeModal } from '../components/ImportVolumeModal'
 import {
   createSeries,
@@ -167,6 +167,21 @@ export function DashboardPage({
   const [volRtas, setVolRtas] = useState<number>(3.0)
   const [volStatus, setVolStatus] = useState<VolumeStatus>('imported')
   const [savingVolume, setSavingVolume] = useState(false)
+
+  // Unified Escape key handler for DashboardPage modals
+  useEffect(() => {
+    if (!seriesModalOpen && !volumeModalOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (volumeModalOpen && !savingVolume) {
+        setVolumeModalOpen(false)
+      } else if (seriesModalOpen && !savingSeries) {
+        setSeriesModalOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [seriesModalOpen, savingSeries, volumeModalOpen, savingVolume])
   const [importingVolume, setImportingVolume] = useState<Volume | null>(null)
 
   const notify = (msg: string) => {
@@ -901,24 +916,36 @@ export function DashboardPage({
         </section>
       </div>
 
-      {/* Create/Edit Series Modal (Clean & Focused — Prompt editor moved to TranslateTab) */}
+      {/* Create/Edit Series Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {seriesModalOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          onClick={() => {
+            if (!savingSeries) setSeriesModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveSeries}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingSeries ? 'Chỉnh sửa Bộ truyện' : 'Tạo Bộ truyện mới'}
               </h3>
               <button
                 type="button"
-                onClick={() => setSeriesModalOpen(false)}
+                onClick={() => {
+                  if (!savingSeries) setSeriesModalOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveSeries} className="p-6 space-y-5">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-5">
               <div>
                 <label className="block text-sm font-medium text-slate-700 dark:text-zinc-200 mb-1.5">
                   Tên bộ truyện *
@@ -1035,37 +1062,49 @@ export function DashboardPage({
                 phần <strong>Vai trò · Nhiệm vụ · Văn phong</strong> ngay tại
                 mục <strong>Dịch thuật</strong> trước khi chạy.
               </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setSeriesModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingSeries}
-                  className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
-                >
-                  {savingSeries
-                    ? 'Đang lưu...'
-                    : editingSeries
-                      ? 'Lưu thay đổi'
-                      : 'Tạo bộ truyện'}
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!savingSeries) setSeriesModalOpen(false)
+                }}
+                className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingSeries}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
+              >
+                {savingSeries
+                  ? 'Đang lưu...'
+                  : editingSeries
+                    ? 'Lưu thay đổi'
+                    : 'Tạo bộ truyện'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* Create/Edit Volume Modal */}
+      {/* Create/Edit Volume Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {volumeModalOpen && selectedSeries && (
-        <div className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          data-volume-modal="1"
+          onClick={() => {
+            if (!savingVolume) setVolumeModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handleSaveVolume}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
                 {editingVolume
                   ? 'Chỉnh sửa Tập / Quyển'
@@ -1073,14 +1112,17 @@ export function DashboardPage({
               </h3>
               <button
                 type="button"
-                onClick={() => setVolumeModalOpen(false)}
+                onClick={() => {
+                  if (!savingVolume) setVolumeModalOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <form onSubmit={handleSaveVolume} className="p-6 space-y-4">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
               <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
@@ -1181,29 +1223,31 @@ export function DashboardPage({
                   className="w-full min-h-[160px] resize-y px-3 py-2 text-sm leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
+            </div>
 
-              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100 dark:border-zinc-800">
-                <button
-                  type="button"
-                  onClick={() => setVolumeModalOpen(false)}
-                  className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                >
-                  Hủy
-                </button>
-                <button
-                  type="submit"
-                  disabled={savingVolume}
-                  className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
-                >
-                  {savingVolume
-                    ? 'Đang lưu...'
-                    : editingVolume
-                      ? 'Lưu tập'
-                      : 'Tạo tập'}
-                </button>
-              </div>
-            </form>
-          </div>
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (!savingVolume) setVolumeModalOpen(false)
+                }}
+                className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+              >
+                Hủy
+              </button>
+              <button
+                type="submit"
+                disabled={savingVolume}
+                className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
+              >
+                {savingVolume
+                  ? 'Đang lưu...'
+                  : editingVolume
+                    ? 'Lưu tập'
+                    : 'Tạo tập'}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

@@ -24,6 +24,7 @@ from app.core.database import (
     DEFAULT_TASK_MODELS,
     TASK_MODEL_KEYS,
     db_session,
+    get_merged_model_thinking_support,
     get_setting,
     resolve_thinking_level_for_model,
 )
@@ -619,6 +620,7 @@ class GeminiPool:
             effective_thinking_req = self._load_task_thinking_level(
                 conn, task_type, override_level=thinking_level
             )
+            thinking_support_map = get_merged_model_thinking_support(conn)
             ai_sources = get_setting(conn, "ai_sources", None) or {}
             configured_max_tokens = int(
                 ai_sources.get(
@@ -664,7 +666,9 @@ class GeminiPool:
             # Build per-model GenerateContentConfig so ThinkingConfig is ONLY attached to models that support it
             model_config_kwargs = dict(base_config_kwargs)
             sdk_thinking_level = resolve_thinking_level_for_model(
-                model_id, effective_thinking_req
+                model_id,
+                effective_thinking_req,
+                custom_support=thinking_support_map,
             )
             if sdk_thinking_level and hasattr(types, "ThinkingConfig"):
                 try:

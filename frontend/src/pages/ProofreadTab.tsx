@@ -64,6 +64,11 @@ import {
   transformQuotesBulk,
 } from '../lib/api'
 import {
+  compileGlossaryMatcher,
+  tokenizeTextWithMatcher,
+  type GlossaryTextSegment,
+} from '../lib/glossaryMatcher'
+import {
   getCached,
   invalidateCachePrefix,
   isDataEqual,
@@ -264,54 +269,222 @@ function transformQuotes(text: string, kind: QuoteTransformKind): string {
   }
 }
 
-interface RawSegment {
-  text: string
-  term: GlossaryHighlightItem | null
+type RawSegment = GlossaryTextSegment
+
+const RAW_IMG_DECO_RE =
+  /(!\[[^\]\n]*\])(\((?:images\/[^/\s)]+|\/api\/media\/vol_\d+\/[^/\s)]+|https?:\/\/[^\s)]+)\))/g
+
+interface RawLineSearchSpan {
+  start: number
+  end: number
+  matchIdx: number
 }
 
-function tokenizeRawWithGlossary(
-  rawText: string,
-  highlights: GlossaryHighlightItem[],
-  sourceLang?: string,
-): RawSegment[] {
-  if (!rawText || highlights.length === 0) {
-    return [{ text: rawText, term: null }]
+interface RawMarkdownLineData {
+  lineNumber: number
+  paraIdx: number | null
+  rawText: string
+  segments: RawSegment[]
+}
+
+interface RawMarkdownLineRowProps {
+  lineObj: RawMarkdownLineData
+  diffInfo?: { severity: 'warning' | 'error'; reason: string }
+  isJumpFlashed: boolean
+  searchSpans?: RawLineSearchSpan[]
+  activeSearchNorm: number
+  onHoverTerm: (term: GlossaryHighlightItem, rect: DOMRect, pinned?: boolean) => void
+  onLeaveTerm: () => void
+}
+
+const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
+  lineObj,
+  diffInfo,
+  isJumpFlashed,
+  searchSpans,
+  activeSearchNorm,
+  onHoverTerm,
+  onLeaveTerm,
+}: RawMarkdownLineRowProps) {
+  if (lineObj.segments.length === 0) {
+    return (
+      <div
+        data-raw-line={lineObj.lineNumber}
+        className="flex items-stretch h-[1.75em]"
+      >
+        <span
+          aria-hidden="true"
+          className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 select-none"
+        />
+        <div className="flex-1 min-w-0" />
+      </div>
+    )
   }
 
-  const isEnglish = (sourceLang || '').toLowerCase() === 'en'
-  const termMap = new Map<string, GlossaryHighlightItem>()
-  const uniqueTerms: string[] = []
-  const sorted = [...highlights].sort(
-    (a, b) => b.source_term.length - a.source_term.length,
-  )
-  for (const item of sorted) {
-    const key = item.source_term
-    if (!key) continue
-    const mapKey = isEnglish ? key.toLowerCase() : key
-    if (termMap.has(mapKey)) continue
-    termMap.set(mapKey, item)
-    uniqueTerms.push(escapeRegExp(key))
-    if (uniqueTerms.length >= 400) break
-  }
+  const diffCls = diffInfo
+    ? diffInfo.severity === 'error'
+      ? 'shadow-[inset_3px_0_0_rgba(244,63,94,0.85)] bg-rose-500/[0.08] rounded'
+      : 'shadow-[inset_3px_0_0_rgba(245,158,11,0.85)] bg-amber-500/[0.08] rounded'
+    : ''
 
-  if (uniqueTerms.length === 0) {
-    return [{ text: rawText, term: null }]
-  }
-
-  const regex = isEnglish
-    ? new RegExp(`(?<![A-Za-z0-9])(${uniqueTerms.join('|')})(?![A-Za-z0-9])`, 'gi')
-    : new RegExp(`(${uniqueTerms.join('|')})`, 'g')
-  const parts = rawText.split(regex)
-  return parts
-    .filter((p) => p.length > 0)
-    .map((p) => {
-      const hit = termMap.get(isEnglish ? p.toLowerCase() : p) ?? null
-      if (hit && isEnglish && hit.source_term.length <= 3 && p !== hit.source_term) {
-        return { text: p, term: null }
+  const fullText = lineObj.rawText
+  const imageSpans: Array<{ start: number; end: number; part: 'alt' | 'src' }> = []
+  if (fullText && fullText.includes('![')) {
+    RAW_IMG_DECO_RE.lastIndex = 0
+    let im: RegExpExecArray | null
+    while ((im = RAW_IMG_DECO_RE.exec(fullText)) !== null) {
+      const altStart = im.index
+      const altEnd = altStart + im[1].length
+      const srcEnd = altEnd + im[2].length
+      if (altEnd > altStart) {
+        imageSpans.push({ start: altStart, end: altEnd, part: 'alt' })
       }
-      return { text: p, term: hit }
-    })
-}
+      if (srcEnd > altEnd) {
+        imageSpans.push({ start: altEnd, end: srcEnd, part: 'src' })
+      }
+    }
+  }
+
+  const hasSearch = Boolean(searchSpans && searchSpans.length > 0)
+  let bodyContent: React.ReactNode
+  if (!hasSearch && imageSpans.length === 0) {
+    bodyContent = lineObj.segments.map((seg, idx) =>
+      seg.term ? (
+        <mark
+          key={idx}
+          data-glossary-term={seg.term.source_term}
+          onMouseEnter={(e) =>
+            onHoverTerm(seg.term!, e.currentTarget.getBoundingClientRect(), false)
+          }
+          onMouseLeave={onLeaveTerm}
+          onClick={(e) => {
+            e.stopPropagation()
+            onHoverTerm(seg.term!, e.currentTarget.getBoundingClientRect(), true)
+          }}
+          className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+        >
+          {seg.text}
+        </mark>
+      ) : (
+        <span key={idx}>{seg.text}</span>
+      ),
+    )
+  } else {
+    const glossarySpans: Array<{
+      start: number
+      end: number
+      term: GlossaryHighlightItem | null
+    }> = []
+    let pos = 0
+    for (const seg of lineObj.segments) {
+      const end = pos + seg.text.length
+      glossarySpans.push({ start: pos, end, term: seg.term ?? null })
+      pos = end
+    }
+    const cutSet = new Set<number>([0, fullText.length])
+    for (const g of glossarySpans) {
+      cutSet.add(g.start)
+      cutSet.add(g.end)
+    }
+    if (searchSpans) {
+      for (const s of searchSpans) {
+        cutSet.add(s.start)
+        cutSet.add(s.end)
+      }
+    }
+    for (const im of imageSpans) {
+      cutSet.add(im.start)
+      cutSet.add(im.end)
+    }
+    const cuts = Array.from(cutSet).sort((a, b) => a - b)
+    const nodes: React.ReactNode[] = []
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const s = cuts[i]
+      const e = cuts[i + 1]
+      if (e <= s) continue
+      const sliceText = fullText.slice(s, e)
+      const gSpan = glossarySpans.find((g) => g.start <= s && g.end >= e)
+      const mSpan = searchSpans?.find((m) => m.start <= s && m.end >= e)
+      const imSpan = imageSpans.find((im) => im.start <= s && im.end >= e)
+      let inner: React.ReactNode = sliceText
+      if (mSpan) {
+        const isFirstChunk = s === mSpan.start
+        const isActive = mSpan.matchIdx === activeSearchNorm
+        inner = (
+          <mark
+            data-raw-search-match={isFirstChunk ? mSpan.matchIdx : undefined}
+            className={`rounded px-0.5 ${
+              isActive
+                ? 'bg-orange-400 text-slate-950 ring-2 ring-orange-500'
+                : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
+            }`}
+          >
+            {sliceText}
+          </mark>
+        )
+      }
+      if (imSpan) {
+        nodes.push(
+          <span
+            key={`u-${i}`}
+            data-raw-img-part={imSpan.part}
+            className={
+              imSpan.part === 'alt'
+                ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                : 'text-orange-600 dark:text-orange-400 break-all'
+            }
+          >
+            {inner}
+          </span>,
+        )
+      } else if (gSpan?.term) {
+        const termObj = gSpan.term
+        nodes.push(
+          <mark
+            key={`u-${i}`}
+            data-glossary-term={termObj.source_term}
+            onMouseEnter={(ev) =>
+              onHoverTerm(termObj, ev.currentTarget.getBoundingClientRect(), false)
+            }
+            onMouseLeave={onLeaveTerm}
+            onClick={(ev) => {
+              ev.stopPropagation()
+              onHoverTerm(termObj, ev.currentTarget.getBoundingClientRect(), true)
+            }}
+            className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
+          >
+            {inner}
+          </mark>,
+        )
+      } else {
+        nodes.push(<React.Fragment key={`u-${i}`}>{inner}</React.Fragment>)
+      }
+    }
+    bodyContent = nodes
+  }
+
+  return (
+    <div
+      data-raw-line={lineObj.lineNumber}
+      data-raw-para-idx={lineObj.paraIdx ?? undefined}
+      data-para-idx={lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : undefined}
+      title={diffInfo?.reason}
+      className={`flex items-stretch transition-colors ${
+        isJumpFlashed ? 'bg-indigo-100/80 dark:bg-indigo-500/25 rounded' : ''
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 text-right font-mono text-[12px] leading-[1.75] text-slate-400 dark:text-zinc-500 select-none"
+      >
+        {lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : ''}
+      </span>
+      <div className={`flex-1 min-w-0 break-words ${diffCls}`}>
+        {bodyContent}
+      </div>
+    </div>
+  )
+})
 
 interface PopoverAnchorRect {
   left: number
@@ -934,10 +1107,20 @@ export function ProofreadTab({
   const [savedText, setSavedText] = useState(
     () => initialCachedChapterData?.translated_text ?? '',
   )
+  const [draftTitle, setDraftTitle] = useState(
+    () => initialCachedChapterData?.translated_title ?? '',
+  )
+  const [savedTitle, setSavedTitle] = useState(
+    () => initialCachedChapterData?.translated_title ?? '',
+  )
   const draftTextRef = useRef(draftText)
   draftTextRef.current = draftText
   const savedTextRef = useRef(savedText)
   savedTextRef.current = savedText
+  const draftTitleRef = useRef(draftTitle)
+  draftTitleRef.current = draftTitle
+  const savedTitleRef = useRef(savedTitle)
+  savedTitleRef.current = savedTitle
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
   const lastExecutedJumpTokenRef = useRef<number>(0)
@@ -1103,6 +1286,20 @@ export function ProofreadTab({
   const [retransLoading, setRetransLoading] = useState(false)
   const [retransResult, setRetransResult] = useState<string | null>(null)
   const [retransSlot, setRetransSlot] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!retransModalOpen && !imageShelfOpen) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (retransModalOpen && !retransLoading) {
+        setRetransModalOpen(false)
+      } else if (imageShelfOpen) {
+        setImageShelfOpen(false)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [retransModalOpen, retransLoading, imageShelfOpen])
 
   // Feedback
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -1530,6 +1727,8 @@ export function ProofreadTab({
         setChapterData((prev) => (isDataEqual(prev, cached) ? prev : cached))
         setDraftText(cached.translated_text)
         setSavedText(cached.translated_text)
+        setDraftTitle(cached.translated_title ?? '')
+        setSavedTitle(cached.translated_title ?? '')
         setSaveState('saved')
       }
       if (!silent) {
@@ -1560,7 +1759,8 @@ export function ProofreadTab({
         const userHasUnsavedEdits =
           (Boolean(cached) || silent) &&
           chapterData?.id === chapterId &&
-          draftTextRef.current !== savedTextRef.current
+          (draftTextRef.current !== savedTextRef.current ||
+            draftTitleRef.current !== savedTitleRef.current)
         setChapterData((prev) => (isDataEqual(prev, data) ? prev : data))
         if (!userHasUnsavedEdits) {
           setDraftText((prev) =>
@@ -1569,6 +1769,9 @@ export function ProofreadTab({
           setSavedText((prev) =>
             prev === data.translated_text ? prev : data.translated_text,
           )
+          const nextT = data.translated_title ?? ''
+          setDraftTitle((prev) => (prev === nextT ? prev : nextT))
+          setSavedTitle((prev) => (prev === nextT ? prev : nextT))
           setSaveState('saved')
         }
 
@@ -1619,19 +1822,33 @@ export function ProofreadTab({
     }
   }, [activeChapterId, loadChapterData])
 
-  // Persist helper
+  // Persist helper (saves translated_text & translated_title together)
   const commitSave = useCallback(
-    async (chapterId: number, textToSave: string) => {
+    async (
+      chapterId: number,
+      textToSave: string,
+      titleToSave?: string,
+    ) => {
+      const effectiveTitle =
+        titleToSave !== undefined ? titleToSave : draftTitleRef.current
       setSaveState('saving')
       try {
-        const res = await saveChapterTranslation(chapterId, textToSave)
+        const res = await saveChapterTranslation(
+          chapterId,
+          textToSave,
+          null,
+          effectiveTitle,
+        )
+        const persistedTitle = res.translated_title ?? effectiveTitle.trim()
         setSavedText(textToSave)
+        setSavedTitle(persistedTitle)
         setSaveState('saved')
         setChapterData((prev) => {
           if (!prev || prev.id !== chapterId) return prev
           const updated = {
             ...prev,
             translated_text: textToSave,
+            translated_title: persistedTitle,
             char_ratio: res.char_ratio,
             status: res.status as ChapterProofreadData['status'],
           }
@@ -1641,6 +1858,13 @@ export function ProofreadTab({
           setCached(`proofread:ch:${chapterId}:${suffix}`, updated)
           return updated
         })
+        setChapters((prev) =>
+          prev.map((ch) =>
+            ch.id === chapterId
+              ? { ...ch, translated_title: persistedTitle }
+              : ch,
+          ),
+        )
         if (volumeId) {
           invalidateCachePrefix(`translate:${volumeId}`)
           invalidateCachePrefix(`chapters:${volumeId}`)
@@ -1657,21 +1881,24 @@ export function ProofreadTab({
   // Debounced auto-save after 1.5s of idle typing
   useEffect(() => {
     if (activeChapterId === null) return
-    if (draftText === savedText) return
+    if (draftText === savedText && draftTitle === savedTitle) return
 
     setSaveState('dirty')
     const timer = window.setTimeout(() => {
-      void commitSave(activeChapterId, draftText)
+      void commitSave(activeChapterId, draftText, draftTitle)
     }, 1500)
 
     return () => window.clearTimeout(timer)
-  }, [draftText, savedText, activeChapterId, commitSave])
+  }, [draftText, savedText, draftTitle, savedTitle, activeChapterId, commitSave])
 
   // Sync save state to Global Save Indicator in TopHeader
   const manualSaveNowRef = useRef<() => void>(() => {})
   manualSaveNowRef.current = () => {
-    if (activeChapterId !== null && draftText !== savedText) {
-      void commitSave(activeChapterId, draftText)
+    if (
+      activeChapterId !== null &&
+      (draftText !== savedText || draftTitle !== savedTitle)
+    ) {
+      void commitSave(activeChapterId, draftText, draftTitle)
     }
   }
   useEffect(() => {
@@ -1699,9 +1926,12 @@ export function ProofreadTab({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
-        if (activeChapterId !== null && draftText !== savedText) {
+        if (
+          activeChapterId !== null &&
+          (draftText !== savedText || draftTitle !== savedTitle)
+        ) {
           e.preventDefault()
-          void commitSave(activeChapterId, draftText)
+          void commitSave(activeChapterId, draftText, draftTitle)
         }
         return
       }
@@ -1787,9 +2017,19 @@ export function ProofreadTab({
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [activeChapterId, draftText, savedText, commitSave, layoutMode])
+  }, [activeChapterId, draftText, savedText, draftTitle, savedTitle, commitSave, layoutMode])
 
-  const rawMarkdownLines = useMemo(() => {
+  // Compile unlimited prefix-Trie glossary matcher ONCE per (highlights, source_lang)
+  const compiledGlossaryMatcher = useMemo(
+    () =>
+      compileGlossaryMatcher(
+        chapterData?.glossary_highlights ?? [],
+        selectedSeries?.source_lang,
+      ),
+    [chapterData?.glossary_highlights, selectedSeries?.source_lang],
+  )
+
+  const rawMarkdownLines = useMemo<RawMarkdownLineData[]>(() => {
     if (!chapterData) return []
     const lines = (chapterData.raw_text || '')
       .replace(/\r\n/g, '\n')
@@ -1804,15 +2044,11 @@ export function ProofreadTab({
         paraIdx: currentParaIdx,
         rawText: line,
         segments: trimmed
-          ? tokenizeRawWithGlossary(
-              line,
-              chapterData.glossary_highlights,
-              selectedSeries?.source_lang,
-            )
+          ? tokenizeTextWithMatcher(line, compiledGlossaryMatcher)
           : [],
       }
     })
-  }, [chapterData, selectedSeries?.source_lang])
+  }, [chapterData?.raw_text, compiledGlossaryMatcher])
 
   // Real-time paragraph alignment & anomaly analysis (runs in Split mode)
   const diffAnalysis = useMemo(
@@ -2775,8 +3011,11 @@ export function ProofreadTab({
 
   const handleSwitchChapter = async (nextChapterId: number) => {
     if (nextChapterId === activeChapterId) return
-    if (activeChapterId !== null && draftText !== savedText) {
-      await commitSave(activeChapterId, draftText)
+    if (
+      activeChapterId !== null &&
+      (draftText !== savedText || draftTitle !== savedTitle)
+    ) {
+      await commitSave(activeChapterId, draftText, draftTitle)
     }
     // Switching to another chapter resets panes to top while preserving chosen reading/edit modes
     explicitChapterSwitchRef.current = true
@@ -3914,195 +4153,45 @@ export function ProofreadTab({
     )
   }
 
-  // Render Raw Markdown mode with Glossary highlights + Search highlights + Paragraph alignment spacers
-  const renderRawMarkdownWithSearch = () => {
-    const counter = { current: 0 }
+  // Precompute per-line Raw search spans ONCE when rawSearch changes (never on hover/typing!)
+  const rawSearchSpansByLine = useMemo(() => {
+    const map = new Map<number, RawLineSearchSpan[]>()
     const baseRe = rawSearchCompiled.re
-    const rawImgDecoRe =
-      /(!\[[^\]\n]*\])(\((?:images\/[^/\s)]+|\/api\/media\/vol_\d+\/[^/\s)]+|https?:\/\/[^\s)]+)\))/g
-    const renderUnifiedRawLine = (
-      lineObj: (typeof rawMarkdownLines)[number],
-    ): React.ReactNode => {
+    if (!rawSearchOpen || !baseRe) return map
+    let matchIdx = 0
+    for (let li = 0; li < rawMarkdownLines.length; li++) {
+      const lineObj = rawMarkdownLines[li]
       const fullText = lineObj.rawText
-      const searchSpans: Array<{ start: number; end: number; matchIdx: number }> =
-        []
-      if (rawSearchOpen && baseRe && fullText) {
-        const re = new RegExp(baseRe.source, baseRe.flags)
-        let m: RegExpExecArray | null
-        let step = 0
-        while ((m = re.exec(fullText)) !== null && step < 4000) {
-          step += 1
-          if (m[0].length === 0) {
-            re.lastIndex += 1
-            continue
-          }
-          searchSpans.push({
-            start: m.index,
-            end: m.index + m[0].length,
-            matchIdx: counter.current++,
-          })
+      if (!fullText) continue
+      const re = new RegExp(baseRe.source, baseRe.flags)
+      let m: RegExpExecArray | null
+      let step = 0
+      let list: RawLineSearchSpan[] | null = null
+      while ((m = re.exec(fullText)) !== null && step < 4000) {
+        step += 1
+        if (m[0].length === 0) {
+          re.lastIndex += 1
+          continue
         }
+        if (!list) list = []
+        list.push({
+          start: m.index,
+          end: m.index + m[0].length,
+          matchIdx: matchIdx++,
+        })
       }
-
-      const imageSpans: Array<{
-        start: number
-        end: number
-        part: 'alt' | 'src'
-      }> = []
-      if (fullText && fullText.includes('![')) {
-        rawImgDecoRe.lastIndex = 0
-        let im: RegExpExecArray | null
-        while ((im = rawImgDecoRe.exec(fullText)) !== null) {
-          const altStart = im.index
-          const altEnd = altStart + im[1].length
-          const srcEnd = altEnd + im[2].length
-          if (altEnd > altStart) {
-            imageSpans.push({ start: altStart, end: altEnd, part: 'alt' })
-          }
-          if (srcEnd > altEnd) {
-            imageSpans.push({ start: altEnd, end: srcEnd, part: 'src' })
-          }
-        }
-      }
-
-      if (searchSpans.length === 0 && imageSpans.length === 0) {
-        return lineObj.segments.map((seg, idx) =>
-          seg.term ? (
-            <mark
-              key={idx}
-              data-glossary-term={seg.term.source_term}
-              onMouseEnter={(e) =>
-                handleHoverTerm(
-                  seg.term!,
-                  e.currentTarget.getBoundingClientRect(),
-                  false,
-                )
-              }
-              onMouseLeave={handleLeaveTerm}
-              onClick={(e) => {
-                e.stopPropagation()
-                handleHoverTerm(
-                  seg.term!,
-                  e.currentTarget.getBoundingClientRect(),
-                  true,
-                )
-              }}
-              className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
-            >
-              {seg.text}
-            </mark>
-          ) : (
-            <span key={idx}>{seg.text}</span>
-          ),
-        )
-      }
-
-      // Build character-offset glossary spans aligned to fullText, then slice at unified boundaries
-      const glossarySpans: Array<{
-        start: number
-        end: number
-        term: GlossaryHighlightItem | null
-      }> = []
-      let pos = 0
-      for (const seg of lineObj.segments) {
-        const end = pos + seg.text.length
-        glossarySpans.push({ start: pos, end, term: seg.term ?? null })
-        pos = end
-      }
-      const cutSet = new Set<number>([0, fullText.length])
-      for (const g of glossarySpans) {
-        cutSet.add(g.start)
-        cutSet.add(g.end)
-      }
-      for (const s of searchSpans) {
-        cutSet.add(s.start)
-        cutSet.add(s.end)
-      }
-      for (const im of imageSpans) {
-        cutSet.add(im.start)
-        cutSet.add(im.end)
-      }
-      const cuts = Array.from(cutSet).sort((a, b) => a - b)
-      const activeSearchNorm =
-        rawMatchCount > 0
-          ? ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
-          : -1
-
-      const nodes: React.ReactNode[] = []
-      for (let i = 0; i < cuts.length - 1; i++) {
-        const s = cuts[i]
-        const e = cuts[i + 1]
-        if (e <= s) continue
-        const sliceText = fullText.slice(s, e)
-        const gSpan = glossarySpans.find((g) => g.start <= s && g.end >= e)
-        const mSpan = searchSpans.find((m) => m.start <= s && m.end >= e)
-        const imSpan = imageSpans.find((im) => im.start <= s && im.end >= e)
-        let inner: React.ReactNode = sliceText
-        if (mSpan) {
-          const isFirstChunk = s === mSpan.start
-          const isActive = mSpan.matchIdx === activeSearchNorm
-          inner = (
-            <mark
-              data-raw-search-match={isFirstChunk ? mSpan.matchIdx : undefined}
-              className={`rounded px-0.5 ${
-                isActive
-                  ? 'bg-orange-400 text-slate-950 ring-2 ring-orange-500'
-                  : 'bg-yellow-200 dark:bg-yellow-500/40 text-inherit'
-              }`}
-            >
-              {sliceText}
-            </mark>
-          )
-        }
-        if (imSpan) {
-          nodes.push(
-            <span
-              key={`u-${i}`}
-              data-raw-img-part={imSpan.part}
-              className={
-                imSpan.part === 'alt'
-                  ? 'text-sky-600 dark:text-sky-400 font-semibold'
-                  : 'text-orange-600 dark:text-orange-400 break-all'
-              }
-            >
-              {inner}
-            </span>,
-          )
-        } else if (gSpan?.term) {
-          const termObj = gSpan.term
-          nodes.push(
-            <mark
-              key={`u-${i}`}
-              data-glossary-term={termObj.source_term}
-              onMouseEnter={(ev) =>
-                handleHoverTerm(
-                  termObj,
-                  ev.currentTarget.getBoundingClientRect(),
-                  false,
-                )
-              }
-              onMouseLeave={handleLeaveTerm}
-              onClick={(ev) => {
-                ev.stopPropagation()
-                handleHoverTerm(
-                  termObj,
-                  ev.currentTarget.getBoundingClientRect(),
-                  true,
-                )
-              }}
-              className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
-            >
-              {inner}
-            </mark>,
-          )
-        } else {
-          nodes.push(<React.Fragment key={`u-${i}`}>{inner}</React.Fragment>)
-        }
-      }
-      return nodes
+      if (list) map.set(lineObj.lineNumber, list)
     }
+    return map
+  }, [rawSearchOpen, rawSearchCompiled.re, rawMarkdownLines])
 
+  // Render Raw Markdown mode with memoized rows + unlimited Trie Glossary highlights + Search + Spacers
+  const renderRawMarkdownWithSearch = () => {
     const activeDiff = showDiffMarkers && layoutMode === 'split'
+    const activeSearchNorm =
+      rawMatchCount > 0
+        ? ((rawSearchIdx % rawMatchCount) + rawMatchCount) % rawMatchCount
+        : -1
     return (
       <>
         {renderRawSpacerNodes(0)}
@@ -4110,55 +4199,17 @@ export function ProofreadTab({
           const diffInfo = activeDiff
             ? diffAnalysis.rawLineHighlights[lineObj.lineNumber]
             : undefined
-          const diffCls = diffInfo
-            ? diffInfo.severity === 'error'
-              ? 'shadow-[inset_3px_0_0_rgba(244,63,94,0.85)] bg-rose-500/[0.08] rounded'
-              : 'shadow-[inset_3px_0_0_rgba(245,158,11,0.85)] bg-amber-500/[0.08] rounded'
-            : ''
-
-          if (lineObj.segments.length === 0) {
-            return (
-              <React.Fragment key={lineObj.lineNumber}>
-                <div
-                  data-raw-line={lineObj.lineNumber}
-                  className="flex items-stretch h-[1.75em]"
-                >
-                  <span
-                    aria-hidden="true"
-                    className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 select-none"
-                  />
-                  <div className="flex-1 min-w-0" />
-                </div>
-                {renderRawSpacerNodes(lineObj.lineNumber)}
-              </React.Fragment>
-            )
-          }
-
           return (
             <React.Fragment key={lineObj.lineNumber}>
-              <div
-                data-raw-line={lineObj.lineNumber}
-                data-raw-para-idx={lineObj.paraIdx ?? undefined}
-                data-para-idx={
-                  lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : undefined
-                }
-                title={diffInfo?.reason}
-                className={`flex items-stretch transition-colors ${
-                  jumpFlashRawLine === lineObj.lineNumber
-                    ? 'bg-indigo-100/80 dark:bg-indigo-500/25 rounded'
-                    : ''
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  className="w-[44px] shrink-0 pr-2.5 mr-2.5 border-r border-slate-200/90 dark:border-zinc-800 text-right font-mono text-[12px] leading-[1.75] text-slate-400 dark:text-zinc-500 select-none"
-                >
-                  {lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : ''}
-                </span>
-                <div className={`flex-1 min-w-0 break-words ${diffCls}`}>
-                  {renderUnifiedRawLine(lineObj)}
-                </div>
-              </div>
+              <RawMarkdownLineRow
+                lineObj={lineObj}
+                diffInfo={diffInfo}
+                isJumpFlashed={jumpFlashRawLine === lineObj.lineNumber}
+                searchSpans={rawSearchSpansByLine.get(lineObj.lineNumber)}
+                activeSearchNorm={activeSearchNorm}
+                onHoverTerm={handleHoverTerm}
+                onLeaveTerm={handleLeaveTerm}
+              />
               {renderRawSpacerNodes(lineObj.lineNumber)}
             </React.Fragment>
           )
@@ -5202,10 +5253,9 @@ export function ProofreadTab({
                 }
                 const segments =
                   rawTextLine && chapterData
-                    ? tokenizeRawWithGlossary(
+                    ? tokenizeTextWithMatcher(
                         rawTextLine,
-                        chapterData.glossary_highlights,
-                        selectedSeries?.source_lang,
+                        compiledGlossaryMatcher,
                       )
                     : []
                 const cardKey =
@@ -5328,13 +5378,47 @@ export function ProofreadTab({
               : 'flex-1 min-h-0 p-3 flex flex-col overflow-hidden bg-slate-50/40 dark:bg-zinc-950/30'
           }
         >
-          {/* Fixed 2-column rounded card headers */}
+          {/* Fixed 2-column rounded card headers + matching fixed-height title strip (keeps Row #1 at exact Y=0) */}
           <div className="shrink-0 grid grid-cols-2 gap-3 pr-[10px]">
             <div className="rounded-t-2xl border border-b-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
               {rawHeaderBar}
+              {chapterData && (
+                <div className="h-9 px-3.5 border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/50 flex items-center gap-2 text-xs min-w-0">
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                    Tiêu đề gốc
+                  </span>
+                  <span
+                    title={chapterData.title || '(Trống)'}
+                    className="truncate text-slate-700 dark:text-zinc-300 font-medium"
+                  >
+                    {chapterData.title || '(Không có tiêu đề gốc)'}
+                  </span>
+                </div>
+              )}
             </div>
             <div className="rounded-t-2xl border border-b-0 border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs">
               {trHeaderBar}
+              {chapterData && (
+                <div className="h-9 px-3.5 border-b border-slate-200/80 dark:border-zinc-800 bg-emerald-50/35 dark:bg-zinc-950/50 flex items-center gap-2 text-xs min-w-0">
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-emerald-700/80 dark:text-emerald-400/90">
+                    Tiêu đề dịch
+                  </span>
+                  {chapterData.is_continuation ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-zinc-800 text-[11px] font-medium text-slate-600 dark:text-zinc-400 truncate">
+                      Đoạn nối tiếp · không tạo tiêu đề mục lục riêng
+                    </span>
+                  ) : (
+                    <input
+                      type="text"
+                      data-proofread-tr-title-input="1"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      placeholder="Nhập tiêu đề chương bản dịch (hiện ở mục lục xuất bản)..."
+                      className="flex-1 min-w-0 h-7 px-2 rounded-md border border-transparent hover:border-emerald-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-white/75 dark:bg-zinc-900 text-xs font-semibold text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                    />
+                  )}
+                </div>
+              )}
             </div>
           </div>
 
@@ -5453,6 +5537,19 @@ export function ProofreadTab({
               className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-900/75 overflow-hidden shadow-xs"
             >
               {rawHeaderBar}
+              {chapterData && (
+                <div className="shrink-0 h-9 px-3.5 border-b border-slate-200/80 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/50 flex items-center gap-2 text-xs min-w-0">
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-zinc-500">
+                    Tiêu đề gốc
+                  </span>
+                  <span
+                    title={chapterData.title || '(Trống)'}
+                    className="truncate text-slate-700 dark:text-zinc-300 font-medium"
+                  >
+                    {chapterData.title || '(Không có tiêu đề gốc)'}
+                  </span>
+                </div>
+              )}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
                 {rawSearchOverlay}
@@ -5522,6 +5619,27 @@ export function ProofreadTab({
               className="flex flex-col min-h-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden shadow-xs"
             >
               {trHeaderBar}
+              {chapterData && (
+                <div className="shrink-0 h-9 px-3.5 border-b border-slate-200/80 dark:border-zinc-800 bg-emerald-50/35 dark:bg-zinc-950/50 flex items-center gap-2 text-xs min-w-0">
+                  <span className="shrink-0 text-[10px] font-semibold uppercase tracking-wider text-emerald-700/80 dark:text-emerald-400/90">
+                    Tiêu đề dịch
+                  </span>
+                  {chapterData.is_continuation ? (
+                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-200/70 dark:bg-zinc-800 text-[11px] font-medium text-slate-600 dark:text-zinc-400 truncate">
+                      Đoạn nối tiếp · không tạo tiêu đề mục lục riêng
+                    </span>
+                  ) : (
+                    <input
+                      type="text"
+                      data-proofread-tr-title-input="1"
+                      value={draftTitle}
+                      onChange={(e) => setDraftTitle(e.target.value)}
+                      placeholder="Nhập tiêu đề chương bản dịch (hiện ở mục lục xuất bản)..."
+                      className="flex-1 min-w-0 h-7 px-2 rounded-md border border-transparent hover:border-emerald-200 dark:hover:border-zinc-700 focus:border-indigo-500 bg-white/75 dark:bg-zinc-900 text-xs font-semibold text-slate-900 dark:text-zinc-100 placeholder:text-slate-400 dark:placeholder:text-zinc-500 focus:outline-none"
+                    />
+                  )}
+                </div>
+              )}
 
               <div className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
                 {trSearchOverlay}
@@ -6240,11 +6358,19 @@ export function ProofreadTab({
           document.body,
         )}
 
-      {/* Retranslate Selection Modal */}
+      {/* Retranslate Selection Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {retransModalOpen && selectionInfo && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          onClick={() => {
+            if (!retransLoading) setRetransModalOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Sparkles className="w-5 h-5 text-indigo-500" />
                 <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
@@ -6253,14 +6379,17 @@ export function ProofreadTab({
               </div>
               <button
                 type="button"
-                onClick={() => setRetransModalOpen(false)}
+                onClick={() => {
+                  if (!retransLoading) setRetransModalOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
 
-            <div className="p-6 space-y-4 text-xs">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4 text-xs">
               <div>
                 <div className="font-semibold text-slate-500 mb-1">
                   Đoạn đang bôi đen (
@@ -6301,16 +6430,18 @@ export function ProofreadTab({
                     rows={5}
                     value={retransResult}
                     onChange={(e) => setRetransResult(e.target.value)}
-                    className="w-full p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-sm"
+                    className="w-full resize-y p-3 rounded-xl bg-emerald-50/40 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/30 text-sm leading-relaxed"
                   />
                 </div>
               )}
             </div>
 
-            <div className="px-6 py-4 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
+            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setRetransModalOpen(false)}
+                onClick={() => {
+                  if (!retransLoading) setRetransModalOpen(false)
+                }}
                 className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 Đóng

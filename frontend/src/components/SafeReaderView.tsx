@@ -1,5 +1,10 @@
 import { Image as ImageIcon, X } from 'lucide-react'
 import React, { useMemo, useState } from 'react'
+import {
+  compileGlossaryMatcher,
+  findGlossarySpans,
+  type CompiledGlossaryMatcher,
+} from '../lib/glossaryMatcher'
 import type { DiffHighlightInfo } from '../lib/paragraphDiff'
 import type { GlossaryHighlightItem } from '../types'
 import { resolveDisplayMediaUrl } from './MarkdownPreview'
@@ -26,44 +31,6 @@ const IMAGE_LINE_RE =
 
 function escapeRegExp(s: string): string {
   return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-interface CompiledGlossary {
-  regex: RegExp | null
-  map: Map<string, GlossaryHighlightItem>
-  isEnglish: boolean
-}
-
-function compileGlossary(
-  highlights: GlossaryHighlightItem[],
-  sourceLang?: string,
-): CompiledGlossary {
-  const isEnglish = (sourceLang || '').toLowerCase() === 'en'
-  const map = new Map<string, GlossaryHighlightItem>()
-  const patterns: string[] = []
-  const sorted = [...highlights].sort(
-    (a, b) => b.source_term.length - a.source_term.length,
-  )
-  for (const item of sorted) {
-    const key = item.source_term
-    if (!key) continue
-    const mapKey = isEnglish ? key.toLowerCase() : key
-    if (map.has(mapKey)) continue
-    map.set(mapKey, item)
-    patterns.push(escapeRegExp(key))
-    if (patterns.length >= 400) break
-  }
-  const regex =
-    patterns.length > 0
-      ? isEnglish
-        ? new RegExp(`(?<![A-Za-z0-9])(${patterns.join('|')})(?![A-Za-z0-9])`, 'gi')
-        : new RegExp(`(${patterns.join('|')})`, 'g')
-      : null
-  return {
-    regex,
-    map,
-    isEnglish,
-  }
 }
 
 function compileSearchPattern(
@@ -140,7 +107,7 @@ function renderSearchDecorated(
 
 function renderTextWithGlossaryAndSearch(
   text: string,
-  compiled: CompiledGlossary,
+  compiled: CompiledGlossaryMatcher,
   searchRe: RegExp | null,
   counter: { current: number },
   activeIndex: number,
@@ -149,7 +116,7 @@ function renderTextWithGlossaryAndSearch(
   keyPrefix: string,
 ): React.ReactNode {
   if (!text) return null
-  if (!compiled.regex) {
+  if (compiled.termCount === 0) {
     return renderSearchDecorated(
       text,
       searchRe,
@@ -179,40 +146,8 @@ function renderTextWithGlossaryAndSearch(
     }
   }
 
-  // Collect glossary spans on FULL text
-  const glossarySpans: Array<{
-    start: number
-    end: number
-    term: GlossaryHighlightItem
-  }> = []
-  const gRe = new RegExp(compiled.regex.source, compiled.regex.flags)
-  let gm: RegExpExecArray | null
-  let gGuard = 0
-  while ((gm = gRe.exec(text)) !== null && gGuard < 4000) {
-    gGuard += 1
-    if (gm[0].length === 0) {
-      gRe.lastIndex += 1
-      continue
-    }
-    const part = gm[0]
-    const rawMatch = compiled.map.get(
-      compiled.isEnglish ? part.toLowerCase() : part,
-    )
-    const term =
-      rawMatch &&
-      compiled.isEnglish &&
-      rawMatch.source_term.length <= 3 &&
-      part !== rawMatch.source_term
-        ? undefined
-        : rawMatch
-    if (term) {
-      glossarySpans.push({
-        start: gm.index,
-        end: gm.index + part.length,
-        term,
-      })
-    }
-  }
+  // Collect unlimited glossary spans via fast Trie prefix matcher
+  const glossarySpans = findGlossarySpans(text, compiled)
 
   if (searchSpans.length === 0 && glossarySpans.length === 0) return text
 
@@ -299,7 +234,7 @@ export function SafeReaderView({
   )
 
   const compiled = useMemo(
-    () => compileGlossary(glossaryHighlights, sourceLang),
+    () => compileGlossaryMatcher(glossaryHighlights, sourceLang),
     [glossaryHighlights, sourceLang],
   )
 

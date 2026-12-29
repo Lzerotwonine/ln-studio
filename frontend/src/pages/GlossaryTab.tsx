@@ -1589,14 +1589,19 @@ export function GlossaryTab({
       <div className="shrink-0 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-3 space-y-2.5 shadow-xs">
         <div
           data-glossary-unified-row="1"
-          className="@container flex flex-nowrap items-center justify-between gap-2 min-w-0 max-w-full overflow-hidden"
+          className="@container flex flex-wrap items-center justify-between gap-2 min-w-0 max-w-full"
         >
-          <div className="flex flex-nowrap items-center gap-1.5 min-w-0 flex-1 overflow-x-auto no-scrollbar">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1">
             {/* Scope switch */}
             <div className="inline-flex rounded-lg bg-slate-100 dark:bg-zinc-950 p-0.5 text-xs font-medium shrink-0">
               <button
                 type="button"
                 disabled={!selectedVolume}
+                title={
+                  selectedVolume
+                    ? `Chỉ hiển thị thuật ngữ trong ${formatVolumeLabel(selectedVolume)}`
+                    : 'Theo tập'
+                }
                 onClick={() => setScope('volume')}
                 className={`!min-h-0 px-2 py-1.5 rounded-md transition-colors cursor-pointer disabled:opacity-40 whitespace-nowrap ${
                   scope === 'volume'
@@ -1605,11 +1610,12 @@ export function GlossaryTab({
                 }`}
               >
                 {selectedVolume
-                  ? `Chỉ ${formatVolumeLabel(selectedVolume)}`
+                  ? `Chỉ Tập ${selectedVolume.volume_number}`
                   : 'Theo tập'}
               </button>
               <button
                 type="button"
+                title="Hiển thị toàn bộ thuật ngữ của bộ truyện"
                 onClick={() => setScope('series')}
                 className={`!min-h-0 px-2 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap ${
                   scope === 'series'
@@ -1617,12 +1623,12 @@ export function GlossaryTab({
                     : 'text-slate-500 dark:text-zinc-400'
                 }`}
               >
-                Toàn Series
+                Toàn truyện
               </button>
             </div>
 
             {/* Status filter pills */}
-            <div className="flex flex-nowrap items-center gap-1 text-xs shrink-0">
+            <div className="flex flex-wrap items-center gap-1 text-xs">
               <button
                 type="button"
                 onClick={() => setStatusFilter('all')}
@@ -1933,7 +1939,7 @@ export function GlossaryTab({
             ) : terms.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500 dark:text-zinc-400">
                 {effectiveVolumeId
-                  ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn Series”.'
+                  ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn truyện”.'
                   : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ” hoặc “Nhập / Xuất → Nhập tệp TSV / CSV”.'}
               </div>
             ) : (
@@ -2283,7 +2289,7 @@ export function GlossaryTab({
                     className="p-12 text-center text-sm text-slate-500 dark:text-zinc-400"
                   >
                     {effectiveVolumeId
-                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn Series”.'
+                      ? 'Không có thuật ngữ nào xuất hiện trong tập này khớp bộ lọc. Hãy bấm “Đếm từ” hoặc chuyển sang “Toàn truyện”.'
                       : 'Chưa có thuật ngữ nào khớp bộ lọc. Hãy bấm “Đếm từ” hoặc “Nhập / Xuất → Nhập tệp TSV / CSV”.'}
                   </td>
                 </tr>

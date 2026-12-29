@@ -42,7 +42,7 @@ interface IndexedParagraph {
 
 type ParaKind = 'image' | 'break' | 'dialogue' | 'text'
 
-const IMAGE_LINE_RE = /^!\[[^\]]*\]\([^)]+\)$/
+const IMAGE_LINE_RE = /^!\[[^\]\n]*\]\([^)\n]+\)$/
 const SCENE_BREAK_RE =
   /^(?:\*{3,}|-{3,}|_{3,}|[◇◆■□●○★☆※・\s]{2,}|─{3,}|＝{3,})$/
 const DIALOGUE_START_RE = /^[“"「『‘'—–\-]/
@@ -82,7 +82,8 @@ function pairScore(
   medianRatio: number,
 ): number {
   if (rawP.kind === 'image' && trP.kind === 'image') return 12
-  if (rawP.kind === 'image' || trP.kind === 'image') return -12
+  // Hard prohibition: an image-only line must NEVER pair with a text/dialogue/break line
+  if (rawP.kind === 'image' || trP.kind === 'image') return Number.NEGATIVE_INFINITY
   if (rawP.kind === 'break' && trP.kind === 'break') return 8
   if (rawP.kind === 'break' || trP.kind === 'break') return -8
 
@@ -187,73 +188,89 @@ export function computeParagraphDiff(
   const alignedPairs: Array<[IndexedParagraph | null, IndexedParagraph | null]> =
     []
 
-  if (n * m > 360000) {
-    const maxLen = Math.max(n, m)
-    for (let i = 0; i < maxLen; i++) {
-      alignedPairs.push([
-        i < n ? rawParas[i] : null,
-        i < m ? trParas[i] : null,
-      ])
-    }
-  } else {
-    const GAP_PENALTY = -1.6
-    const dp: Float64Array[] = Array.from(
-      { length: n + 1 },
-      () => new Float64Array(m + 1),
-    )
-    const trace: Uint8Array[] = Array.from(
-      { length: n + 1 },
-      () => new Uint8Array(m + 1),
-    )
+  // Banded Needleman-Wunsch DP: runs in O(n * bandWidth) so even 2000-paragraph chapters
+  // (e.g. Log Horizon Ch 3: 615x631, Ch 5: 708x722) NEVER fall back to blind 1:1 pairing.
+  const GAP_PENALTY = -1.6
+  const NEG_INF = -1e15
+  const halfBand = Math.max(96, Math.abs(n - m) + 64)
+  const bandWidth = halfBand * 2 + 1
 
-    for (let i = 1; i <= n; i++) {
-      dp[i][0] = i * GAP_PENALTY
-      trace[i][0] = 2
-    }
-    for (let j = 1; j <= m; j++) {
-      dp[0][j] = j * GAP_PENALTY
-      trace[0][j] = 3
-    }
+  const dp: Float64Array[] = Array.from({ length: n + 1 }, () => {
+    const row = new Float64Array(bandWidth)
+    row.fill(NEG_INF)
+    return row
+  })
+  const trace: Uint8Array[] = Array.from(
+    { length: n + 1 },
+    () => new Uint8Array(bandWidth),
+  )
 
-    for (let i = 1; i <= n; i++) {
-      for (let j = 1; j <= m; j++) {
-        const diag =
-          dp[i - 1][j - 1] +
-          pairScore(rawParas[i - 1], trParas[j - 1], medianRatio)
-        const up = dp[i - 1][j] + GAP_PENALTY
-        const left = dp[i][j - 1] + GAP_PENALTY
-
-        if (diag >= up && diag >= left) {
-          dp[i][j] = diag
-          trace[i][j] = 1
-        } else if (up >= left) {
-          dp[i][j] = up
-          trace[i][j] = 2
-        } else {
-          dp[i][j] = left
-          trace[i][j] = 3
-        }
-      }
+  const setCell = (i: number, j: number, val: number, tr: number) => {
+    const k = j - i + halfBand
+    if (k >= 0 && k < bandWidth) {
+      dp[i][k] = val
+      trace[i][k] = tr
     }
-
-    let i = n
-    let j = m
-    while (i > 0 || j > 0) {
-      const step = trace[i][j]
-      if (i > 0 && j > 0 && step === 1) {
-        alignedPairs.push([rawParas[i - 1], trParas[j - 1]])
-        i -= 1
-        j -= 1
-      } else if (i > 0 && (j === 0 || step === 2)) {
-        alignedPairs.push([rawParas[i - 1], null])
-        i -= 1
-      } else {
-        alignedPairs.push([null, trParas[j - 1]])
-        j -= 1
-      }
-    }
-    alignedPairs.reverse()
   }
+  const getCell = (i: number, j: number): number => {
+    const k = j - i + halfBand
+    if (k < 0 || k >= bandWidth) return NEG_INF
+    return dp[i][k]
+  }
+
+  setCell(0, 0, 0, 0)
+  for (let i = 1; i <= Math.min(n, halfBand); i++) {
+    setCell(i, 0, i * GAP_PENALTY, 2)
+  }
+  for (let j = 1; j <= Math.min(m, halfBand); j++) {
+    setCell(0, j, j * GAP_PENALTY, 3)
+  }
+
+  for (let i = 1; i <= n; i++) {
+    const jMin = Math.max(1, i - halfBand)
+    const jMax = Math.min(m, i + halfBand)
+    const rawP = rawParas[i - 1]
+    for (let j = jMin; j <= jMax; j++) {
+      const trP = trParas[j - 1]
+      const pScore = pairScore(rawP, trP, medianRatio)
+      const diagPrev = getCell(i - 1, j - 1)
+      const diag =
+        Number.isFinite(pScore) && diagPrev > NEG_INF / 2
+          ? diagPrev + pScore
+          : NEG_INF
+      const upPrev = getCell(i - 1, j)
+      const up = upPrev > NEG_INF / 2 ? upPrev + GAP_PENALTY : NEG_INF
+      const leftPrev = getCell(i, j - 1)
+      const left = leftPrev > NEG_INF / 2 ? leftPrev + GAP_PENALTY : NEG_INF
+
+      if (diag >= up && diag >= left && diag > NEG_INF / 2) {
+        setCell(i, j, diag, 1)
+      } else if (up >= left) {
+        setCell(i, j, up, 2)
+      } else {
+        setCell(i, j, left, 3)
+      }
+    }
+  }
+
+  let i = n
+  let j = m
+  while (i > 0 || j > 0) {
+    const k = j - i + halfBand
+    const step = k >= 0 && k < bandWidth ? trace[i][k] : 0
+    if (i > 0 && j > 0 && step === 1) {
+      alignedPairs.push([rawParas[i - 1], trParas[j - 1]])
+      i -= 1
+      j -= 1
+    } else if (i > 0 && (j === 0 || step === 2 || step === 0)) {
+      alignedPairs.push([rawParas[i - 1], null])
+      i -= 1
+    } else {
+      alignedPairs.push([null, trParas[j - 1]])
+      j -= 1
+    }
+  }
+  alignedPairs.reverse()
 
   for (const [rp, tp] of alignedPairs) {
     const issue = evaluatePair(rp, tp, medianRatio)

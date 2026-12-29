@@ -192,6 +192,16 @@ class ModelConfigResponse(BaseModel):
     models: list[str]
     model_limits: dict[str, ModelLimitItem]
     display_names: dict[str, str] = Field(default_factory=dict)
+    model_thinking_support: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class ModelThinkingOverridesPayload(BaseModel):
+    overrides: dict[str, list[str]] = Field(default_factory=dict)
+
+
+class ModelThinkingOverridesResponse(BaseModel):
+    overrides: dict[str, list[str]] = Field(default_factory=dict)
+    merged: dict[str, list[str]] = Field(default_factory=dict)
 
 
 TaskModelKey = Literal[
@@ -220,6 +230,7 @@ class TaskModelsResponse(BaseModel):
     tasks: dict[str, TaskModelAssignment]
     available_models: list[str] = Field(default_factory=list)
     display_names: dict[str, str] = Field(default_factory=dict)
+    model_thinking_support: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class TaskModelsUpdatePayload(BaseModel):
@@ -239,6 +250,7 @@ class TaskModelProfilesResponse(BaseModel):
     profiles: list[TaskModelProfileItem]
     available_models: list[str] = Field(default_factory=list)
     display_names: dict[str, str] = Field(default_factory=dict)
+    model_thinking_support: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class TaskModelProfileCreate(BaseModel):
@@ -478,6 +490,28 @@ class ChapterSplitResponse(BaseModel):
     first_chapter_index: int
     second_chapter_index: int
     total_chapters: int
+
+
+class TranslateTitlesRequest(BaseModel):
+    overwrite: bool = False
+    model_override: str | None = None
+    thinking_level: str | None = None
+    provider_override: str | None = None
+
+
+class TranslatedTitleItem(BaseModel):
+    chapter_id: int
+    chapter_index: int
+    title: str
+    translated_title: str
+
+
+class TranslateTitlesResponse(BaseModel):
+    volume_id: int
+    updated_count: int
+    skipped_count: int
+    used_slot: str | None = None
+    items: list[TranslatedTitleItem] = Field(default_factory=list)
 
 
 class ChapterDetailResponse(BaseModel):
@@ -1103,6 +1137,8 @@ class ChapterProofreadResponse(BaseModel):
     chapter_index: int
     title: str
     translated_title: str = ""
+    is_continuation: bool = False
+    include_in_toc: bool = True
     raw_text: str
     source_html: str = ""
     masked_raw_text: str | None = None

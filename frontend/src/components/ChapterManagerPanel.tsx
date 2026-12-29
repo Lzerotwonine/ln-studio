@@ -1,11 +1,16 @@
 import {
+  AlertTriangle,
   BookOpen,
+  Edit3,
   Eye,
   FilePlus2,
   FileText,
   FileUp,
+  Languages,
   Link2,
+  Loader2,
   Merge,
+  Save,
   Scissors,
   Trash2,
   X,
@@ -20,6 +25,7 @@ import {
   isRequestCanceled,
   mergeChapterNext,
   splitChapterAtOffset,
+  translateVolumeChapterTitles,
   updateChapter,
 } from '../lib/api'
 import {
@@ -128,6 +134,10 @@ export function ChapterManagerPanel({
     useState<boolean>(true)
   const [splitSecondTitle, setSplitSecondTitle] = useState('')
   const [splitting, setSplitting] = useState(false)
+  const [inspectMode, setInspectMode] = useState<'split' | 'edit_raw'>('split')
+  const [editRawDraft, setEditRawDraft] = useState('')
+  const [savingRawEdit, setSavingRawEdit] = useState(false)
+  const [translatingTitles, setTranslatingTitles] = useState(false)
   const splitTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const trSplitTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
@@ -170,7 +180,81 @@ export function ChapterManagerPanel({
     invalidateCachePrefix(`translate:${volume.id}`)
     invalidateCachePrefix(`proofread:`)
     invalidateCachePrefix(`continuity:${volume.id}`)
+    invalidateCachePrefix(`images:${volume.id}`)
   }, [volume.id])
+
+  // Unified Escape key handler for ChapterManagerPanel modals
+  useEffect(() => {
+    if (!pasteOpen && !inspectChapter) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      if (pasteOpen && !savingPaste) {
+        setPasteOpen(false)
+      } else if (inspectChapter && !splitting && !savingRawEdit) {
+        setInspectChapter(null)
+      }
+    }
+    document.addEventListener('keydown', onKey)
+    return () => document.removeEventListener('keydown', onKey)
+  }, [pasteOpen, savingPaste, inspectChapter, splitting, savingRawEdit])
+
+  const handleSaveRawEdit = async () => {
+    if (!inspectChapter) return
+    if (!editRawDraft.trim()) {
+      onError('Nội dung văn bản gốc không được để trống.')
+      return
+    }
+    setSavingRawEdit(true)
+    try {
+      const updated = await updateChapter(inspectChapter.id, {
+        raw_text: editRawDraft,
+      })
+      setInspectChapter((prev) =>
+        prev
+          ? {
+              ...prev,
+              raw_text: editRawDraft.replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim(),
+              source_html: '',
+              updated_at: updated.updated_at,
+            }
+          : prev,
+      )
+      setChapters((prev) => {
+        const next = prev.map((c) => (c.id === updated.id ? updated : c))
+        setCached(`chapters:${volume.id}`, next)
+        return next
+      })
+      invalidateChapterCaches()
+      onNotify(
+        `Đã lưu nội dung gốc #${inspectChapter.chapter_index} (bản dịch được giữ nguyên).`,
+      )
+      setInspectMode('split')
+    } catch (err) {
+      onError(extractErrorMessage(err))
+    } finally {
+      setSavingRawEdit(false)
+    }
+  }
+
+  const handleTranslateMissingTitles = async () => {
+    setTranslatingTitles(true)
+    try {
+      const res = await translateVolumeChapterTitles(volume.id)
+      invalidateChapterCaches()
+      await loadChapters()
+      if (res.updated_count > 0) {
+        onNotify(
+          `Đã dịch tự động ${res.updated_count} tiêu đề chương cho ${formatVolumeLabel(volume)}.`,
+        )
+      } else {
+        onNotify('Tất cả chương có mục lục trong tập này đã có tiêu đề bản dịch.')
+      }
+    } catch (err) {
+      onError(extractErrorMessage(err))
+    } finally {
+      setTranslatingTitles(false)
+    }
+  }
 
   const handlePatchChapter = async (
     ch: ChapterSummary,
@@ -289,6 +373,8 @@ export function ChapterManagerPanel({
   const openInspectAndSplit = async (ch: ChapterSummary) => {
     setLoadingInspect(true)
     setInspectChapter(null)
+    setInspectMode('split')
+    setEditRawDraft('')
     setSplitOffset(0)
     setTrSplitOffset(0)
     setTrSplitManual(false)
@@ -297,6 +383,7 @@ export function ChapterManagerPanel({
     try {
       const detail = await fetchChapterDetail(ch.id)
       setInspectChapter(detail)
+      setEditRawDraft(detail.raw_text)
       const midRaw = Math.floor(detail.raw_text.length / 2)
       setSplitOffset(midRaw)
       if (detail.translated_text && detail.translated_text.trim()) {
@@ -385,6 +472,14 @@ export function ChapterManagerPanel({
       Boolean((c.translated_title || c.title || '').trim()),
   ).length
 
+  const missingTitleCount = chapters.filter(
+    (c) =>
+      !c.is_continuation &&
+      c.include_in_toc !== false &&
+      Boolean((c.title || '').trim()) &&
+      !Boolean((c.translated_title || '').trim()),
+  ).length
+
   const hasInspectTr = Boolean(inspectChapter?.translated_text?.trim())
 
   return (
@@ -417,6 +512,26 @@ export function ChapterManagerPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {chapters.length > 0 && missingTitleCount > 0 && (
+            <button
+              type="button"
+              data-translate-titles-btn="1"
+              disabled={translatingTitles}
+              onClick={() => void handleTranslateMissingTitles()}
+              title="Dịch nhanh tiêu đề bản dịch còn trống cho các chương mục lục mà không dịch lại nội dung"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-violet-200 dark:border-violet-500/35 bg-violet-50/80 dark:bg-violet-500/15 text-violet-700 dark:text-violet-300 hover:bg-violet-100 dark:hover:bg-violet-500/25 disabled:opacity-60 cursor-pointer"
+            >
+              {translatingTitles ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Languages className="w-3.5 h-3.5" />
+              )}
+              {translatingTitles
+                ? 'Đang dịch tiêu đề...'
+                : `Dịch tiêu đề (${missingTitleCount})`}
+            </button>
+          )}
+
           {chapters.length > 0 && (
             <button
               type="button"
@@ -743,23 +858,35 @@ export function ChapterManagerPanel({
         </div>
       )}
 
-      {/* Paste New Chapter Modal */}
+      {/* Paste New Chapter Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {pasteOpen && (
-        <div className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-2xl rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl overflow-hidden">
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+        <div
+          onClick={() => {
+            if (!savingPaste) setPasteOpen(false)
+          }}
+          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <form
+            onSubmit={handlePasteSubmit}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-xl overflow-hidden"
+          >
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
                 Dán thêm chương mới — {formatVolumeLabel(volume)}
               </h3>
               <button
                 type="button"
-                onClick={() => setPasteOpen(false)}
+                onClick={() => {
+                  if (!savingPaste) setPasteOpen(false)
+                }}
+                aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <form onSubmit={handlePasteSubmit} className="p-6 space-y-4 text-sm">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4 text-sm">
               <div>
                 <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                   Tiêu đề chương (để trống nếu không cần tạo mục lục)
@@ -782,213 +909,324 @@ export function ChapterManagerPanel({
                   value={pasteRaw}
                   onChange={(e) => setPasteRaw(e.target.value)}
                   placeholder="Dán nội dung chương gốc vào đây..."
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-serif text-sm"
+                  className="w-full resize-y px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm leading-relaxed"
                 />
               </div>
-              <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-zinc-800">
-                <span className="text-xs text-slate-400 font-mono">
-                  {pasteRaw.trim().length.toLocaleString('vi-VN')} ký tự
-                </span>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setPasteOpen(false)}
-                    className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Hủy
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={savingPaste}
-                    className="px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
-                  >
-                    {savingPaste ? 'Đang lưu...' : 'Thêm chương'}
-                  </button>
-                </div>
+            </div>
+            <div className="shrink-0 px-6 py-3.5 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-between">
+              <span className="text-xs text-slate-400 font-mono">
+                {pasteRaw.trim().length.toLocaleString('vi-VN')} ký tự
+              </span>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!savingPaste) setPasteOpen(false)
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingPaste}
+                  className="px-5 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white cursor-pointer"
+                >
+                  {savingPaste ? 'Đang lưu...' : 'Thêm chương'}
+                </button>
               </div>
-            </form>
-          </div>
+            </div>
+          </form>
         </div>
       )}
 
-      {/* Preview & Split Modal (Raw + optional Translated synchronized split) */}
+      {/* Preview, Split & Edit Raw Modal (3-tier fixed header/body/footer + Esc/backdrop) */}
       {(loadingInspect || inspectChapter) && (
         <div
           data-chapter-split-modal="1"
+          onClick={() => {
+            if (!splitting && !savingRawEdit) setInspectChapter(null)
+          }}
           className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
         >
           <div
-            className={`w-full ${hasInspectTr ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden`}
+            onClick={(e) => e.stopPropagation()}
+            className={`w-full ${hasInspectTr && inspectMode === 'split' ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden`}
           >
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
-              <div className="min-w-0">
+            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
                 <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 truncate">
                   {inspectChapter
-                    ? `Xem trước & Tách #${inspectChapter.chapter_index}${inspectChapter.title ? `: ${inspectChapter.title}` : ''}`
+                    ? `#${inspectChapter.chapter_index}${inspectChapter.title ? `: ${inspectChapter.title}` : ''}`
                     : 'Đang tải nội dung chương...'}
                 </h3>
-                <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  {hasInspectTr
-                    ? 'Đặt con trỏ ở Bản gốc để tách — vị trí cắt Bản dịch được tự gợi ý theo tỷ lệ đoạn và có thể bấm chỉnh trực tiếp.'
-                    : 'Đặt con trỏ vào đúng vị trí muốn cắt trong văn bản gốc, rồi bấm “Tách tại vị trí con trỏ”.'}
+                <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
+                  {inspectMode === 'edit_raw'
+                    ? 'Chỉnh sửa trực tiếp văn bản gốc (Raw). Bản dịch hiện tại được giữ nguyên và hệ thống tự đồng bộ lại ảnh & tỷ lệ.'
+                    : hasInspectTr
+                      ? 'Đặt con trỏ ở Bản gốc để tách — vị trí cắt Bản dịch được tự gợi ý theo tỷ lệ đoạn và có thể bấm chỉnh trực tiếp.'
+                      : 'Đặt con trỏ vào đúng vị trí muốn cắt trong văn bản gốc, rồi bấm “Tách tại vị trí con trỏ”.'}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setInspectChapter(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" />
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {inspectChapter && (
+                  <div className="inline-flex rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-100/80 dark:bg-zinc-950 p-0.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setInspectMode('split')}
+                      className={`!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                        inspectMode === 'split'
+                          ? 'bg-white dark:bg-zinc-800 text-indigo-700 dark:text-indigo-300 shadow-xs'
+                          : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <Scissors className="w-3.5 h-3.5" />
+                      Xem & Tách
+                    </button>
+                    <button
+                      type="button"
+                      data-edit-raw-mode-btn="1"
+                      onClick={() => {
+                        setEditRawDraft(inspectChapter.raw_text)
+                        setInspectMode('edit_raw')
+                      }}
+                      className={`!min-h-0 inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-medium cursor-pointer transition-colors ${
+                        inspectMode === 'edit_raw'
+                          ? 'bg-white dark:bg-zinc-800 text-amber-700 dark:text-amber-300 shadow-xs'
+                          : 'text-slate-500 dark:text-zinc-400 hover:text-slate-800 dark:hover:text-zinc-200'
+                      }`}
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Sửa nội dung gốc
+                    </button>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!splitting && !savingRawEdit) setInspectChapter(null)
+                  }}
+                  aria-label="Đóng"
+                  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer shrink-0"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
 
             {inspectChapter ? (
-              <>
-                <div className="p-5 flex-1 overflow-y-auto space-y-4 text-xs">
-                  <div
-                    className={`grid gap-4 ${hasInspectTr ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
-                  >
+              inspectMode === 'edit_raw' ? (
+                <>
+                  <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3 text-xs">
+                    {(hasInspectTr ||
+                      inspectChapter.status === 'completed' ||
+                      inspectChapter.status === 'summarized') && (
+                      <div className="rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 px-3.5 py-2.5 flex items-start gap-2 text-amber-800 dark:text-amber-200">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                        <span>
+                          Chương này đã có bản dịch hoặc dữ liệu phân tích. Lưu
+                          nội dung gốc mới sẽ giữ nguyên bản dịch hiện tại và tự
+                          tính lại tỷ lệ ký tự, nhưng bạn nên kiểm tra lại đối
+                          chiếu trong Hiệu đính nếu thay đổi nhiều đoạn.
+                        </span>
+                      </div>
+                    )}
                     <div className="space-y-1.5">
                       <div className="flex items-center justify-between">
                         <span className="font-semibold text-slate-700 dark:text-zinc-200">
-                          Bản gốc (Raw)
+                          Nội dung văn bản gốc (Raw)
                         </span>
-                        <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
-                          Cắt #{splitOffset.toLocaleString('vi-VN')} (P1:{' '}
-                          {splitOffset.toLocaleString('vi-VN')} · P2:{' '}
-                          {Math.max(
-                            0,
-                            inspectChapter.raw_text.length - splitOffset,
-                          ).toLocaleString('vi-VN')}
-                          )
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                          {editRawDraft.trim().length.toLocaleString('vi-VN')} ký tự
                         </span>
                       </div>
                       <textarea
-                        ref={splitTextareaRef}
-                        readOnly
-                        value={inspectChapter.raw_text}
-                        onClick={captureSplitCursor}
-                        onKeyUp={captureSplitCursor}
-                        onSelect={captureSplitCursor}
-                        rows={13}
-                        className="w-full p-3.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 font-serif text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
+                        data-edit-raw-textarea="1"
+                        rows={16}
+                        value={editRawDraft}
+                        onChange={(e) => setEditRawDraft(e.target.value)}
+                        placeholder="Nhập nội dung bản gốc..."
+                        className="w-full resize-y p-3.5 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-zinc-950 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-amber-500/40"
                       />
                     </div>
-
-                    {hasInspectTr && (
+                  </div>
+                  <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      disabled={savingRawEdit}
+                      onClick={() => setInspectMode('split')}
+                      className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Hủy sửa
+                    </button>
+                    <button
+                      type="button"
+                      data-save-raw-edit-btn="1"
+                      disabled={
+                        savingRawEdit ||
+                        !editRawDraft.trim() ||
+                        editRawDraft === inspectChapter.raw_text
+                      }
+                      onClick={() => void handleSaveRawEdit()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-amber-600 hover:bg-amber-700 disabled:opacity-45 text-white cursor-pointer"
+                    >
+                      {savingRawEdit ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Save className="w-3.5 h-3.5" />
+                      )}
+                      {savingRawEdit ? 'Đang lưu...' : 'Lưu nội dung gốc'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <div className="p-5 flex-1 min-h-0 overflow-y-auto space-y-4 text-xs">
+                    <div
+                      className={`grid gap-4 ${hasInspectTr ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'}`}
+                    >
                       <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-300">
-                            Bản dịch tiếng Việt
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                            Bản gốc (Raw)
                           </span>
-                          <div className="flex items-center gap-2 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-                            <span>
-                              Cắt #{trSplitOffset.toLocaleString('vi-VN')} (P1:{' '}
-                              {trSplitOffset.toLocaleString('vi-VN')} · P2:{' '}
-                              {Math.max(
-                                0,
-                                inspectChapter.translated_text.length -
-                                  trSplitOffset,
-                              ).toLocaleString('vi-VN')}
-                              )
-                            </span>
-                            {trSplitManual && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setTrSplitManual(false)
-                                  setTrSplitOffset(
-                                    suggestTranslatedSplitOffset(
-                                      inspectChapter.raw_text,
-                                      splitOffset,
-                                      inspectChapter.translated_text,
-                                    ),
-                                  )
-                                }}
-                                className="underline text-indigo-600 dark:text-indigo-400 cursor-pointer font-sans"
-                              >
-                                Tự gợi ý
-                              </button>
-                            )}
-                          </div>
+                          <span className="font-mono text-[11px] text-indigo-600 dark:text-indigo-400">
+                            Cắt #{splitOffset.toLocaleString('vi-VN')} (P1:{' '}
+                            {splitOffset.toLocaleString('vi-VN')} · P2:{' '}
+                            {Math.max(
+                              0,
+                              inspectChapter.raw_text.length - splitOffset,
+                            ).toLocaleString('vi-VN')}
+                            )
+                          </span>
                         </div>
                         <textarea
-                          ref={trSplitTextareaRef}
-                          data-split-translated-textarea="1"
+                          ref={splitTextareaRef}
                           readOnly
-                          value={inspectChapter.translated_text}
-                          onClick={captureTrSplitCursor}
-                          onKeyUp={captureTrSplitCursor}
-                          onSelect={captureTrSplitCursor}
+                          value={inspectChapter.raw_text}
+                          onClick={captureSplitCursor}
+                          onKeyUp={captureSplitCursor}
+                          onSelect={captureSplitCursor}
                           rows={13}
-                          className="w-full p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/30 dark:bg-zinc-950 font-serif text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                          className="w-full resize-y p-3.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                         />
-                        <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-950 text-[11px] text-slate-600 dark:text-zinc-400 truncate">
-                          <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                            Đầu Phần 2 dịch:{' '}
-                          </span>
-                          {inspectChapter.translated_text
-                            .slice(trSplitOffset, trSplitOffset + 120)
-                            .trim()
-                            .replace(/\s+/g, ' ') || '(trống)'}
-                        </div>
                       </div>
-                    )}
-                  </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 p-3.5">
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-300 mb-1">
-                        Tiêu đề gốc cho Phần 2 (tùy chọn)
-                      </label>
-                      <input
-                        type="text"
-                        value={splitSecondTitle}
-                        onChange={(e) => setSplitSecondTitle(e.target.value)}
-                        placeholder="Để trống nếu không cần tiêu đề..."
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
-                      />
+                      {hasInspectTr && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              Bản dịch tiếng Việt
+                            </span>
+                            <div className="flex items-center gap-2 font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+                              <span>
+                                Cắt #{trSplitOffset.toLocaleString('vi-VN')} (P1:{' '}
+                                {trSplitOffset.toLocaleString('vi-VN')} · P2:{' '}
+                                {Math.max(
+                                  0,
+                                  inspectChapter.translated_text.length -
+                                    trSplitOffset,
+                                ).toLocaleString('vi-VN')}
+                                )
+                              </span>
+                              {trSplitManual && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setTrSplitManual(false)
+                                    setTrSplitOffset(
+                                      suggestTranslatedSplitOffset(
+                                        inspectChapter.raw_text,
+                                        splitOffset,
+                                        inspectChapter.translated_text,
+                                      ),
+                                    )
+                                  }}
+                                  className="underline text-indigo-600 dark:text-indigo-400 cursor-pointer font-sans"
+                                >
+                                  Tự gợi ý
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <textarea
+                            ref={trSplitTextareaRef}
+                            data-split-translated-textarea="1"
+                            readOnly
+                            value={inspectChapter.translated_text}
+                            onClick={captureTrSplitCursor}
+                            onKeyUp={captureTrSplitCursor}
+                            onSelect={captureTrSplitCursor}
+                            rows={13}
+                            className="w-full resize-y p-3.5 rounded-xl border border-emerald-200 dark:border-emerald-500/35 bg-emerald-50/30 dark:bg-zinc-950 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-emerald-500/40"
+                          />
+                          <div className="px-2.5 py-1.5 rounded-lg bg-slate-100 dark:bg-zinc-950 text-[11px] text-slate-600 dark:text-zinc-400 truncate">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                              Đầu Phần 2 dịch:{' '}
+                            </span>
+                            {inspectChapter.translated_text
+                              .slice(trSplitOffset, trSplitOffset + 120)
+                              .trim()
+                              .replace(/\s+/g, ' ') || '(trống)'}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <label className="inline-flex items-start gap-2 cursor-pointer text-slate-700 dark:text-zinc-200 pt-2 sm:pt-4">
-                      <input
-                        type="checkbox"
-                        checked={splitMarkContinuation}
-                        onChange={(e) =>
-                          setSplitMarkContinuation(e.target.checked)
-                        }
-                        className="mt-0.5 rounded border-slate-300 text-indigo-600 cursor-pointer"
-                      />
-                      <span>
-                        Đánh dấu Phần 2 là <strong>đoạn nối tiếp</strong> (nối
-                        liền khi xuất file, không tạo Mục lục riêng)
-                      </span>
-                    </label>
-                  </div>
-                </div>
 
-                <div className="px-6 py-4 border-t border-slate-200 dark:border-zinc-800 flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setInspectChapter(null)}
-                    className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
-                  >
-                    Đóng
-                  </button>
-                  <button
-                    type="button"
-                    disabled={
-                      splitting ||
-                      splitOffset <= 0 ||
-                      splitOffset >= inspectChapter.raw_text.length
-                    }
-                    onClick={() => void handleConfirmSplit()}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white cursor-pointer"
-                  >
-                    <Scissors className="w-3.5 h-3.5" />
-                    {splitting ? 'Đang tách...' : 'Tách tại vị trí con trỏ'}
-                  </button>
-                </div>
-              </>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center rounded-xl bg-indigo-50/60 dark:bg-indigo-500/10 border border-indigo-200 dark:border-indigo-500/30 p-3.5">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600 dark:text-zinc-300 mb-1">
+                          Tiêu đề gốc cho Phần 2 (tùy chọn)
+                        </label>
+                        <input
+                          type="text"
+                          value={splitSecondTitle}
+                          onChange={(e) => setSplitSecondTitle(e.target.value)}
+                          placeholder="Để trống nếu không cần tiêu đề..."
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900"
+                        />
+                      </div>
+                      <label className="inline-flex items-start gap-2 cursor-pointer text-slate-700 dark:text-zinc-200 pt-2 sm:pt-4">
+                        <input
+                          type="checkbox"
+                          checked={splitMarkContinuation}
+                          onChange={(e) =>
+                            setSplitMarkContinuation(e.target.checked)
+                          }
+                          className="mt-0.5 rounded border-slate-300 text-indigo-600 cursor-pointer"
+                        />
+                        <span>
+                          Đánh dấu Phần 2 là <strong>đoạn nối tiếp</strong> (nối
+                          liền khi xuất file, không tạo Mục lục riêng)
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setInspectChapter(null)}
+                      className="px-4 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                    >
+                      Đóng
+                    </button>
+                    <button
+                      type="button"
+                      disabled={
+                        splitting ||
+                        splitOffset <= 0 ||
+                        splitOffset >= inspectChapter.raw_text.length
+                      }
+                      onClick={() => void handleConfirmSplit()}
+                      className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-45 text-white cursor-pointer"
+                    >
+                      <Scissors className="w-3.5 h-3.5" />
+                      {splitting ? 'Đang tách...' : 'Tách tại vị trí con trỏ'}
+                    </button>
+                  </div>
+                </>
+              )
             ) : (
               <div className="p-10 text-center text-sm text-slate-400">
                 Đang tải...

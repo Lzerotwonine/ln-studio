@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import tempfile
+import unicodedata
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
@@ -963,7 +964,10 @@ def decode_text_bytes(file_bytes: bytes) -> str:
 
 def parse_txt_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
     """Parse a TXT file into sections using chapter heading heuristics, merging leading inline TOC blocks cleanly."""
-    raw = decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    raw = unicodedata.normalize(
+        "NFC",
+        decode_text_bytes(file_bytes).replace("\r\n", "\n").replace("\r", "\n"),
+    )
     lines = raw.split("\n")
 
     raw_sections: list[tuple[str, str]] = []
@@ -1039,7 +1043,7 @@ def parse_docx_bytes(file_bytes: bytes) -> list[tuple[str, str]]:
     current_paras: list[str] = []
 
     for para in doc.paragraphs:
-        text = para.text.strip()
+        text = unicodedata.normalize("NFC", para.text.strip())
         if not text:
             continue
         is_heading = _is_docx_heading_paragraph(para, text)
@@ -1366,10 +1370,10 @@ def import_book_to_volume(
                 (
                     volume_id,
                     ch_idx,
-                    ch.title,
+                    unicodedata.normalize("NFC", ch.title),
                     1 if ch.is_continuation else 0,
                     1 if ch.include_in_toc else 0,
-                    ch.raw_text,
+                    unicodedata.normalize("NFC", ch.raw_text),
                     ch.source_html,
                 ),
             )
@@ -1553,15 +1557,17 @@ def update_chapter_metadata(
     raw_text: str | None = None,
     db_path: Path | str | None = None,
 ) -> dict[str, Any]:
-    """Rename a chapter (allowing blank title), edit translated_title/TOC flags, or edit raw text."""
+    """Rename a chapter (allowing blank title), edit translated_title/TOC flags, or edit raw text safely."""
     updates: list[str] = []
     params: list[Any] = []
+    raw_changed = False
+    cleaned_raw = ""
     if title is not None:
         updates.append("title = ?")
-        params.append(title.strip()[:255])
+        params.append(unicodedata.normalize("NFC", title.strip())[:255])
     if translated_title is not None:
         updates.append("translated_title = ?")
-        params.append(translated_title.strip()[:255])
+        params.append(unicodedata.normalize("NFC", translated_title.strip())[:255])
     if is_continuation is not None:
         updates.append("is_continuation = ?")
         params.append(1 if is_continuation else 0)
@@ -1569,19 +1575,31 @@ def update_chapter_metadata(
         updates.append("include_in_toc = ?")
         params.append(1 if include_in_toc else 0)
     if raw_text is not None:
-        cleaned = raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
-        if not cleaned:
+        cleaned_raw = unicodedata.normalize(
+            "NFC", raw_text.replace("\r\n", "\n").replace("\r", "\n").strip()
+        )
+        if not cleaned_raw:
             raise ValueError("Nội dung văn bản gốc không được để trống.")
+        raw_changed = True
         updates.append("raw_text = ?")
-        params.append(cleaned)
+        params.append(cleaned_raw)
         updates.append("source_html = ''")
+        updates.append("masked_raw_text = NULL")
 
+    volume_id_val: int | None = None
     with db_session(db_path) as conn:
         existing = conn.execute(
-            "SELECT id, chapter_index FROM chapters WHERE id = ?", (chapter_id,)
+            "SELECT id, volume_id, chapter_index, translated_text FROM chapters WHERE id = ?",
+            (chapter_id,),
         ).fetchone()
         if existing is None:
             raise LookupError("Không tìm thấy chương.")
+        volume_id_val = int(existing["volume_id"])
+        if raw_changed:
+            tr_str = str(existing["translated_text"] or "").strip()
+            new_ratio = round(len(tr_str) / max(1, len(cleaned_raw)), 4) if tr_str else 0.0
+            updates.append("char_ratio = ?")
+            params.append(new_ratio)
         if updates:
             updates.append("updated_at = CURRENT_TIMESTAMP")
             params.append(chapter_id)
@@ -1604,6 +1622,15 @@ def update_chapter_metadata(
             """,
             (chapter_id,),
         ).fetchone()
+
+    if raw_changed and volume_id_val is not None:
+        try:
+            from app.services.media_service import sync_volume_images
+
+            sync_volume_images(volume_id_val, db_path=db_path)
+        except Exception:
+            pass
+
     item = dict(row)
     item["is_continuation"] = bool(item["is_continuation"])
     item["include_in_toc"] = bool(item["include_in_toc"])

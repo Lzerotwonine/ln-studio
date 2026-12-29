@@ -22,6 +22,7 @@ from app.core.database import (
     VALID_THINKING_LEVELS,
     build_default_task_model_profiles,
     db_session,
+    get_merged_model_thinking_support,
     get_setting,
     set_setting,
 )
@@ -54,6 +55,8 @@ from app.models.schemas import (
     ModelDiscoverRequest,
     ModelDiscoverResponse,
     ModelLimitItem,
+    ModelThinkingOverridesPayload,
+    ModelThinkingOverridesResponse,
     ModelTestRequest,
     ModelTestResponse,
     QuotaResetRequest,
@@ -224,6 +227,7 @@ def get_models_config() -> ModelConfigResponse:
         raw_models = get_setting(conn, "model_priority", DEFAULT_MODELS)
         raw_limits = get_setting(conn, "model_limits", DEFAULT_MODEL_LIMITS)
         display_names = _load_model_display_names(conn)
+        thinking_support = get_merged_model_thinking_support(conn)
 
     models = sanitize_models(raw_models if isinstance(raw_models, list) else DEFAULT_MODELS)
     limits_dict: dict[str, ModelLimitItem] = {}
@@ -240,7 +244,36 @@ def get_models_config() -> ModelConfigResponse:
         models=models,
         model_limits=limits_dict,
         display_names=display_names,
+        model_thinking_support=thinking_support,
     )
+
+
+@router.get("/model-thinking", response_model=ModelThinkingOverridesResponse)
+def get_model_thinking_overrides() -> ModelThinkingOverridesResponse:
+    with db_session() as conn:
+        raw = get_setting(conn, "model_thinking_overrides", {})
+        merged = get_merged_model_thinking_support(conn)
+    overrides = raw if isinstance(raw, dict) else {}
+    return ModelThinkingOverridesResponse(overrides=overrides, merged=merged)
+
+
+@router.put("/model-thinking", response_model=ModelThinkingOverridesResponse)
+def update_model_thinking_overrides(
+    payload: ModelThinkingOverridesPayload,
+) -> ModelThinkingOverridesResponse:
+    valid_non_auto = {"minimal", "low", "medium", "high", "xhigh"}
+    order = ["minimal", "low", "medium", "high", "xhigh"]
+    cleaned: dict[str, list[str]] = {}
+    for mk, lvls in (payload.overrides or {}).items():
+        key = str(mk or "").strip().lower()
+        if not key or not isinstance(lvls, list):
+            continue
+        chosen = {str(x).strip().lower() for x in lvls if str(x).strip().lower() in valid_non_auto}
+        cleaned[key] = [lvl for lvl in order if lvl in chosen]
+    with db_session(None) as conn:
+        set_setting(conn, "model_thinking_overrides", cleaned)
+        merged = get_merged_model_thinking_support(conn)
+    return ModelThinkingOverridesResponse(overrides=cleaned, merged=merged)
 
 
 @router.put("/models", response_model=ModelConfigResponse)
@@ -484,7 +517,11 @@ def _profiles_to_response(
     profiles: list[dict[str, Any]],
     available_models: list[str],
     display_names: dict[str, str] | None = None,
+    thinking_support: dict[str, list[str]] | None = None,
 ) -> TaskModelProfilesResponse:
+    if thinking_support is None:
+        with db_session() as conn:
+            thinking_support = get_merged_model_thinking_support(conn)
     return TaskModelProfilesResponse(
         active_profile_id=active_id,
         profiles=[
@@ -507,6 +544,7 @@ def _profiles_to_response(
         ],
         available_models=available_models,
         display_names=display_names or {},
+        model_thinking_support=thinking_support,
     )
 
 
@@ -516,6 +554,7 @@ def get_task_models_config() -> TaskModelsResponse:
         raw = get_setting(conn, "task_models", DEFAULT_TASK_MODELS)
         global_models = sanitize_models(get_setting(conn, "model_priority", DEFAULT_MODELS))
         display_names = _load_model_display_names(conn)
+        thinking_support = get_merged_model_thinking_support(conn)
 
     normalized = _normalize_task_map(raw if isinstance(raw, dict) else None)
     tasks: dict[str, TaskModelAssignment] = {}
@@ -534,6 +573,7 @@ def get_task_models_config() -> TaskModelsResponse:
         tasks=tasks,
         available_models=sanitize_models(all_available),
         display_names=display_names,
+        model_thinking_support=thinking_support,
     )
 
 

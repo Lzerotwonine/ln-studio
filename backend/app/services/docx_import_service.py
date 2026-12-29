@@ -7,6 +7,7 @@ import io
 import posixpath
 import re
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -997,9 +998,13 @@ def commit_docx_translations(
 
         for entry in items:
             ch_id = int(entry["chapter_id"])
-            text = str(entry.get("translated_text") or "").strip()
+            text = unicodedata.normalize(
+                "NFC", str(entry.get("translated_text") or "").strip()
+            )
             tr_title_provided = "translated_title" in entry and entry["translated_title"] is not None
-            tr_title = str(entry.get("translated_title") or "").strip()[:255]
+            tr_title = unicodedata.normalize(
+                "NFC", str(entry.get("translated_title") or "").strip()
+            )[:255]
             if not text:
                 skipped_empty += 1
                 continue
