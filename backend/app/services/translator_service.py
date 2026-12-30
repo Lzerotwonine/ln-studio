@@ -188,6 +188,7 @@ class HybridOptions:
     use_chapter_tone: bool = False
     style_sample: str = ""
     web_drift_reminder: bool = False
+    use_full_master_xml: bool = False
 
     @classmethod
     def from_json_or_dict(cls, raw: str | dict[str, Any] | None) -> "HybridOptions":
@@ -213,6 +214,7 @@ class HybridOptions:
             use_chapter_tone=bool(data.get("use_chapter_tone", False)),
             style_sample=str(data.get("style_sample") or "").strip()[:3000],
             web_drift_reminder=bool(data.get("web_drift_reminder", False)),
+            use_full_master_xml=bool(data.get("use_full_master_xml", False)),
         )
 
 
@@ -287,6 +289,23 @@ def _extract_rolling_context(prev_translated: str, num_lines: int) -> str:
     if not lines:
         return ""
     return "\n".join(lines[-num_lines:])
+
+
+def _resolve_ln_vn_master_filename(
+    master_prompt_file: str,
+    *,
+    use_full_master_xml: bool = False,
+) -> tuple[str, str]:
+    """Select compact LN-VN XML core (~2.5k tokens) by default, or full master_prompt_vn.xml (~42.9k tokens) when requested."""
+    cleaned = (master_prompt_file or "").strip()
+    if cleaned in ("", "master_prompt_vn.xml", "master_prompt_vn_compact.xml"):
+        if use_full_master_xml:
+            return "master_prompt_vn.xml", "full"
+        compact_candidate = PROMPTS_LN_VN_DIR / "master_prompt_vn_compact.xml"
+        if compact_candidate.is_file():
+            return "master_prompt_vn_compact.xml", "compact"
+        return "master_prompt_vn.xml", "full"
+    return cleaned, "custom"
 
 
 def _load_master_prompt_xml(filename: str) -> str:
@@ -436,16 +455,20 @@ class LnVnStrategy(BaseTranslationStrategy):
         *,
         fiction_retry: bool = False,
     ) -> BuiltPrompt:
+        hybrid = options.hybrid_config or ctx.series_hybrid_config
+        resolved_xml, _ = _resolve_ln_vn_master_filename(
+            ctx.master_prompt_file,
+            use_full_master_xml=bool(hybrid.use_full_master_xml),
+        )
         system_instruction = (
             options.system_prompt_override
             if options.system_prompt_override is not None and options.system_prompt_override.strip()
-            else _load_master_prompt_xml(ctx.master_prompt_file)
+            else _load_master_prompt_xml(resolved_xml)
         )
         if ctx.reference_block:
             system_instruction = f"{system_instruction}\n\n{ctx.reference_block}"
         if ctx.protected_images:
             system_instruction = f"{system_instruction}\n{_IMAGE_MARKER_RULE}"
-        hybrid = options.hybrid_config or ctx.series_hybrid_config
         rolling = _extract_rolling_context(
             ctx.previous_translated_text, hybrid.rolling_context_lines
         )
@@ -958,6 +981,37 @@ def build_chapter_web_prompt(
     )
     estimated_tokens = max(1, len(combined_prompt) // 3)
 
+    if built.mode == "ln_vn":
+        _, core_profile = (
+            ("", "override")
+            if (opts.system_prompt_override or "").strip()
+            else _resolve_ln_vn_master_filename(
+                ctx.master_prompt_file,
+                use_full_master_xml=bool(effective_cfg.use_full_master_xml),
+            )
+        )
+        ref_chars = len(ctx.reference_block) if ctx.reference_block else 0
+        ref_files_used = list(ctx.reference_files_used)
+    else:
+        core_profile = "override" if (opts.system_prompt_override or "").strip() else "structured"
+        ref_chars = 0
+        ref_files_used = []
+
+    core_chars = max(0, len(built.system_instruction) - ref_chars)
+    raw_input_wrap = f"<INPUT>\n{ch_title_tag}{split_note}\n<RAW_TEXT>\n{ctx.effective_source_text}\n</RAW_TEXT>\n</INPUT>"
+    chapter_chars = min(len(web_user_prompt), len(raw_input_wrap))
+    context_chars = max(0, len(web_user_prompt) - chapter_chars)
+
+    reference_tokens = ref_chars // 3
+    core_xml_tokens = core_chars // 3
+    book_context_tokens = context_chars // 3
+    chapter_tokens = max(1, chapter_chars // 3) if chapter_chars > 0 else 0
+    overhead_tokens = max(
+        0,
+        estimated_tokens
+        - (core_xml_tokens + reference_tokens + book_context_tokens + chapter_tokens),
+    )
+
     return {
         "chapter_id": ctx.chapter_id,
         "chapter_index": ctx.chapter_index,
@@ -973,6 +1027,15 @@ def build_chapter_web_prompt(
         "estimated_tokens": estimated_tokens,
         "split_part": active_split,
         "total_paragraphs": total_paras,
+        "token_breakdown": {
+            "core_xml_tokens": core_xml_tokens,
+            "reference_tokens": reference_tokens,
+            "book_context_tokens": book_context_tokens,
+            "chapter_tokens": chapter_tokens,
+            "overhead_tokens": overhead_tokens,
+            "reference_files_used": ref_files_used,
+            "core_profile": core_profile,
+        },
     }
 
 
@@ -1841,6 +1904,7 @@ class TranslationJobManager:
                 "volume_id": int(r["volume_id"]),
                 "chapter_index": int(r["chapter_index"]),
                 "title": str(r["title"] or ""),
+                "translated_title": str(r["translated_title"] or ""),
                 "raw_chars": int(r["raw_chars"] or 0),
                 "translated_chars": int(r["translated_chars"] or 0),
                 "has_mask": bool(r["has_mask"]),

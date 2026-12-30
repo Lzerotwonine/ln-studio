@@ -140,6 +140,8 @@ interface SettingsPageProps {
   selectedSeries?: Series | null
   appearance: AppearanceSettings
   onChangeAppearance: (next: AppearanceSettings) => void
+  resetToAppearanceToken?: number
+  onViewportLockChange?: (locked: boolean) => void
   onSaveStateChange?: (state: GlobalSaveState) => void
   onNotifySystem?: (
     item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
@@ -152,12 +154,28 @@ export function SettingsPage({
   selectedSeries = null,
   appearance,
   onChangeAppearance,
+  resetToAppearanceToken = 0,
+  onViewportLockChange,
   onNotifySystem,
 }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('appearance')
   const [aiSourceSubTab, setAiSourceSubTab] = useState<AiSourceSubTab>('gemini_api')
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [nlpDictOpen, setNlpDictOpen] = useState(false)
+
+  // Clicking "Cài đặt" in Sidebar / NavigationRail always returns to the first sub-tab (Giao diện hiển thị)
+  useEffect(() => {
+    setActiveTab('appearance')
+  }, [resetToAppearanceToken])
+
+  // Lock outer <main> viewport for Appearance (1-screen fit), Sensitive Masks, and Reference Packs
+  useEffect(() => {
+    const locked =
+      activeTab === 'appearance' ||
+      activeTab === 'masks' ||
+      activeTab === 'references'
+    onViewportLockChange?.(locked)
+  }, [activeTab, onViewportLockChange])
 
   // AI Sources state (Gemini API options + Antigravity CLI + Web Translate)
   const [aiSources, setAiSources] = useState<AiSourcesConfig>({
@@ -942,21 +960,22 @@ export function SettingsPage({
       { id: 'references', label: 'Tài liệu tham chiếu', icon: FileCode2 },
     ]
 
-  return (
-    <div className="max-w-7xl mx-auto p-4 sm:p-6 space-y-6">
-      <div>
-        <h2 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-zinc-100">
-          Cài đặt
-        </h2>
-        <p className="text-sm text-slate-500 dark:text-zinc-400 mt-0.5">
-          Tùy chỉnh giao diện đọc, khóa API, phân bổ Model AI, Prompt mẫu và tài
-          liệu tham chiếu.
-        </p>
-      </div>
+  const isLockedSubTab =
+    activeTab === 'appearance' ||
+    activeTab === 'masks' ||
+    activeTab === 'references'
 
+  return (
+    <div
+      className={
+        isLockedSubTab
+          ? 'w-full max-w-7xl mx-auto flex-1 min-h-0 flex flex-col px-4 sm:px-6 py-3.5 gap-3.5 overflow-hidden'
+          : 'w-full max-w-7xl mx-auto px-4 sm:px-6 py-4 space-y-5'
+      }
+    >
       {/* Banners */}
       {errorMsg && (
-        <div className="flex items-center justify-between gap-3 px-4 py-3 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-sm">
+        <div className="shrink-0 flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-500/10 text-rose-700 dark:text-rose-300 text-xs">
           <span>{errorMsg}</span>
           <button
             type="button"
@@ -968,55 +987,62 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800 pb-3">
-        <div className="flex flex-wrap gap-1.5">
-        {tabs.map((tab) => {
-          const Icon = tab.icon
-          const active = activeTab === tab.id
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setActiveTab(tab.id)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-medium transition-colors cursor-pointer ${
-                active
-                  ? 'bg-indigo-600 text-white shadow-xs'
-                  : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
-              }`}
-            >
-              <Icon className="w-4 h-4" />
-              {tab.label}
-              {tab.id === 'ai_sources' && quotaSummary.active > 0 && (
-                <span
-                  className={`text-[11px] px-1.5 py-0.5 rounded-full ${
-                    active
-                      ? 'bg-white/20 text-white'
-                      : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
-                  }`}
-                >
-                  {quotaSummary.ready}/{quotaSummary.active}
-                </span>
-              )}
-            </button>
-          )
-        })}
+      {/* 1-Row Sub-tabs + Từ điển NLP (7 items fit cleanly on 1 horizontal row at 100% even at 1280px with scrollbar) */}
+      <div
+        data-settings-tab-bar="1"
+        className="shrink-0 flex flex-nowrap items-center justify-between gap-1 border-b border-slate-200 dark:border-zinc-800 pb-2.5 overflow-x-auto no-scrollbar"
+      >
+        <div className="flex flex-nowrap items-center gap-1 shrink-0">
+          {tabs.map((tab) => {
+            const Icon = tab.icon
+            const active = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                data-settings-subtab={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`!min-h-0 inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 text-slate-600 dark:text-zinc-300 hover:bg-slate-50 dark:hover:bg-zinc-800'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span>{tab.label}</span>
+                {tab.id === 'ai_sources' && quotaSummary.active > 0 && (
+                  <span
+                    className={`text-[10px] px-1.5 py-0.2 rounded-full ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-slate-100 dark:bg-zinc-800 text-slate-600 dark:text-zinc-300'
+                    }`}
+                  >
+                    {quotaSummary.ready}/{quotaSummary.active}
+                  </span>
+                )}
+              </button>
+            )
+          })}
         </div>
         <button
           type="button"
           data-settings-nlp-dict-btn="1"
           onClick={() => setNlpDictOpen(true)}
           title="Chỉnh sửa danh sách hậu tố ưu tiên & từ dừng khi đếm từ thuật ngữ (có lưu phiên bản khôi phục)"
-          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-indigo-400 cursor-pointer"
+          className="!min-h-0 inline-flex items-center gap-1 px-2 xl:px-2.5 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 text-slate-700 dark:text-zinc-200 hover:border-indigo-400 cursor-pointer"
         >
-          <Brain className="w-3.5 h-3.5 text-indigo-500" />
-          Từ điển đếm từ (NLP)
+          <Brain className="w-3.5 h-3.5 text-indigo-500 shrink-0" />
+          <span>Từ điển NLP</span>
         </button>
       </div>
 
-      {/* TAB 0: APPEARANCE (GIAO DIỆN HIỂN THỊ — compact 2-column 1-screen Desktop layout) */}
+      {/* TAB 0: APPEARANCE (GIAO DIỆN HIỂN THỊ — compact 1-screen Desktop layout, zero outer scroll) */}
       {activeTab === 'appearance' && (
-        <div data-appearance-panel="1" className="space-y-4">
+        <div
+          data-appearance-panel="1"
+          className="flex-1 min-h-0 overflow-y-auto space-y-3.5"
+        >
           {/* Theme Presets */}
           <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-3 shadow-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1025,8 +1051,7 @@ export function SettingsPage({
                   Bộ màu nền
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400">
-                  Chọn bảng màu dịu mắt cho quá trình dịch và hiệu đính dài. Tự
-                  động lưu trên trình duyệt.
+                  Chọn bảng màu dịu mắt cho quá trình dịch và hiệu đính dài.
                 </p>
               </div>
               <button
@@ -1062,14 +1087,14 @@ export function SettingsPage({
                     }`}
                   >
                     <div
-                      className="h-9 rounded-lg border px-2 py-1 flex items-center justify-between"
+                      className="h-8 rounded-lg border px-2 py-1 flex items-center justify-between"
                       style={{
                         backgroundColor: preset.swatchBg,
                         borderColor: preset.isDark ? '#27272a' : '#cbd5e1',
                       }}
                     >
                       <div
-                        className="h-6 w-12 rounded-md px-1.5 flex items-center text-[10px] font-bold"
+                        className="h-5 w-11 rounded-md px-1.5 flex items-center text-[10px] font-bold"
                         style={{
                           backgroundColor: preset.swatchSurface,
                           color: preset.swatchText,
@@ -1078,7 +1103,7 @@ export function SettingsPage({
                         Aa
                       </div>
                       <span
-                        className="w-4 h-4 rounded-full"
+                        className="w-3.5 h-3.5 rounded-full"
                         style={{ backgroundColor: preset.swatchAccent }}
                       />
                     </div>
@@ -1096,68 +1121,53 @@ export function SettingsPage({
             </div>
           </div>
 
-          {/* 2-Column Balanced Grid: Left (Font + Live Preview) | Right (Scale + Density + Icons) */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
-            {/* Left: Font Presets + Live Preview */}
-            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-3 shadow-xs">
-              <div className="space-y-2.5">
-                <div>
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
-                    Phông chữ hiển thị
-                  </h3>
-                  <p className="text-xs text-slate-500 dark:text-zinc-400">
-                    Áp dụng ngay trên toàn ứng dụng và khung soạn thảo bản dịch.
-                  </p>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {FONT_PRESETS.map((fp) => {
-                    const active = appearance.fontPreset === fp.id
-                    return (
-                      <button
-                        key={fp.id}
-                        type="button"
-                        onClick={() =>
-                          onChangeAppearance({
-                            ...appearance,
-                            fontPreset: fp.id,
-                          })
-                        }
-                        className={`text-left p-2.5 rounded-xl border cursor-pointer transition-colors ${
-                          active
-                            ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-500/10'
-                            : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
-                        }`}
-                      >
-                        <div style={{ fontFamily: fp.previewFamily }}>
-                          <div className="text-xs font-bold text-slate-900 dark:text-zinc-100">
-                            {fp.label} — Tiếng Việt
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
-                            {fp.desc}
-                          </div>
-                        </div>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-
-              <div
-                data-appearance-live-preview="1"
-                className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 px-3.5 py-2.5 space-y-1"
-              >
-                <div className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
-                  Xem thử trực tiếp
-                </div>
-                <p className="text-sm text-slate-800 dark:text-zinc-200 leading-relaxed">
-                  “Bốn ngày đã trôi qua, ánh bình minh dần lan qua những mái
-                  ngói cổ kính, báo hiệu kết quả cho một chương mới.”
+          {/* 2-Column Balanced Grid: Left (Font Presets) | Right (Scale + Density + Icons) */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 items-stretch">
+            {/* Left: Font Presets */}
+            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 space-y-2.5 shadow-xs">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
+                  Phông chữ hiển thị
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-zinc-400">
+                  Áp dụng trên toàn ứng dụng và khung soạn thảo bản dịch.
                 </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {FONT_PRESETS.map((fp) => {
+                  const active = appearance.fontPreset === fp.id
+                  return (
+                    <button
+                      key={fp.id}
+                      type="button"
+                      onClick={() =>
+                        onChangeAppearance({
+                          ...appearance,
+                          fontPreset: fp.id,
+                        })
+                      }
+                      className={`text-left p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                        active
+                          ? 'border-indigo-600 bg-indigo-50/50 dark:bg-indigo-500/10'
+                          : 'border-slate-200 dark:border-zinc-700 hover:border-indigo-400'
+                      }`}
+                    >
+                      <div style={{ fontFamily: fp.previewFamily }}>
+                        <div className="text-xs font-bold text-slate-900 dark:text-zinc-100">
+                          {fp.label} — Tiếng Việt
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-zinc-400 mt-0.5 line-clamp-1">
+                          {fp.desc}
+                        </div>
+                      </div>
+                    </button>
+                  )
+                })}
               </div>
             </div>
 
             {/* Right: Scale + Density + Icons */}
-            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-4 shadow-xs">
+            <div className="lg:col-span-6 rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 flex flex-col justify-between gap-3.5 shadow-xs">
               <div className="space-y-2">
                 <div className="text-sm font-semibold text-slate-900 dark:text-zinc-100">
                   Cỡ chữ giao diện
@@ -1246,11 +1256,6 @@ export function SettingsPage({
                     ))}
                   </div>
                 </div>
-              </div>
-
-              <div className="rounded-xl border border-indigo-200/70 dark:border-indigo-500/25 bg-indigo-50/40 dark:bg-indigo-500/10 px-3.5 py-2.5 text-xs text-indigo-800 dark:text-indigo-200 leading-relaxed">
-                Mọi thay đổi được áp dụng tức thì và tự động ghi nhớ trên trình
-                duyệt hiện tại.
               </div>
             </div>
           </div>
@@ -2646,17 +2651,17 @@ export function SettingsPage({
         <LanSettingsPanel onNotify={notify} onError={setErrorMsg} />
       )}
 
-      {/* TAB 5: SENSITIVE MASKS */}
+      {/* TAB 5: SENSITIVE MASKS (viewport-locked so table stretches comfortably across screen) */}
       {activeTab === 'masks' && (
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xs">
-          <SensitiveMasksManager defaultSeries={selectedSeries} />
+        <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 sm:p-5 shadow-xs overflow-hidden">
+          <SensitiveMasksManager defaultSeries={selectedSeries} fillViewport />
         </div>
       )}
 
-      {/* TAB 6: LN-VN REFERENCE PACKS */}
+      {/* TAB 6: LN-VN REFERENCE PACKS (viewport-locked so table stretches comfortably across screen) */}
       {activeTab === 'references' && (
-        <div className="rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 shadow-xs">
-          <ReferencePacksManager />
+        <div className="flex-1 min-h-0 flex flex-col rounded-2xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-4 sm:p-5 shadow-xs overflow-hidden">
+          <ReferencePacksManager fillViewport />
         </div>
       )}
 
@@ -2747,7 +2752,7 @@ export function SettingsPage({
         </div>
       )}
 
-      {/* Preset Modal (max-w-4xl, 3-tier fixed header/body/footer + auto-grow Role/Task/Style + Esc/backdrop) */}
+      {/* Preset Modal (standard compact max-w-2xl, 3-4 row resize-y textareas, Esc/backdrop) */}
       {presetModalOpen && (
         <div
           data-preset-modal="1"
@@ -2759,10 +2764,10 @@ export function SettingsPage({
           <form
             onSubmit={handleSavePreset}
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
+            className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden"
           >
-            <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
-              <h3 className="text-lg font-bold text-slate-900 dark:text-zinc-100">
+            <div className="shrink-0 px-5 py-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100">
                 {editingPreset
                   ? 'Chỉnh sửa Prompt mẫu'
                   : 'Tạo Prompt mẫu mới'}
@@ -2775,13 +2780,13 @@ export function SettingsPage({
                 aria-label="Đóng"
                 className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex-1 min-h-0 overflow-y-auto p-6 space-y-4">
-              <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
-                <div className="md:col-span-6">
+            <div className="flex-1 min-h-0 overflow-y-auto p-5 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-6">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Tên Prompt mẫu *
                   </label>
@@ -2793,10 +2798,10 @@ export function SettingsPage({
                       setPresetForm({ ...presetForm, name: e.target.value })
                     }
                     placeholder="Nhập tên Prompt mẫu..."
-                    className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   />
                 </div>
-                <div className="md:col-span-3">
+                <div className="sm:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Ngôn ngữ
                   </label>
@@ -2808,7 +2813,7 @@ export function SettingsPage({
                         source_lang: e.target.value as PresetSourceLang,
                       })
                     }
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   >
                     <option value="ja">Tiếng Nhật</option>
                     <option value="zh">Tiếng Trung</option>
@@ -2817,7 +2822,7 @@ export function SettingsPage({
                     <option value="any">Đa ngôn ngữ</option>
                   </select>
                 </div>
-                <div className="md:col-span-3">
+                <div className="sm:col-span-3">
                   <label className="block text-xs font-medium text-slate-600 dark:text-zinc-400 mb-1">
                     Chế độ gợi ý
                   </label>
@@ -2829,7 +2834,7 @@ export function SettingsPage({
                         mode: e.target.value as TranslationMode,
                       })
                     }
-                    className="w-full px-3 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                    className="w-full px-2.5 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                   >
                     <option value="ln_vn">Chuẩn xuất bản</option>
                     <option value="freeform">Dịch tự do</option>
@@ -2852,67 +2857,79 @@ export function SettingsPage({
                     })
                   }
                   placeholder="Mô tả ngắn gọn về phong cách..."
-                  className="w-full px-3.5 py-2 text-sm rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
+                  className="w-full px-3 py-1.5 text-xs rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950"
                 />
               </div>
 
-              <div className="space-y-3.5">
+              <div className="space-y-3">
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     1. Vai trò
                   </label>
-                  <AutoGrowTextarea
-                    minRows={3}
+                  <textarea
+                    rows={3}
                     value={presetForm.role_prompt ?? ''}
-                    onChange={(val) =>
-                      setPresetForm({ ...presetForm, role_prompt: val })
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        role_prompt: e.target.value,
+                      })
                     }
                     placeholder="Nhập vai trò dịch giả..."
+                    className="w-full resize-y px-3 py-2 text-xs leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     2. Nhiệm vụ
                   </label>
-                  <AutoGrowTextarea
-                    minRows={4}
+                  <textarea
+                    rows={3}
                     value={presetForm.task_prompt ?? ''}
-                    onChange={(val) =>
-                      setPresetForm({ ...presetForm, task_prompt: val })
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        task_prompt: e.target.value,
+                      })
                     }
                     placeholder="Nhập nhiệm vụ dịch thuật..."
+                    className="w-full resize-y px-3 py-2 text-xs leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 dark:text-zinc-200 mb-1">
                     3. Văn phong
                   </label>
-                  <AutoGrowTextarea
-                    minRows={5}
+                  <textarea
+                    rows={4}
                     value={presetForm.style_prompt ?? ''}
-                    onChange={(val) =>
-                      setPresetForm({ ...presetForm, style_prompt: val })
+                    onChange={(e) =>
+                      setPresetForm({
+                        ...presetForm,
+                        style_prompt: e.target.value,
+                      })
                     }
                     placeholder="Nhập yêu cầu văn phong..."
+                    className="w-full resize-y px-3 py-2 text-xs leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
                   />
                 </div>
               </div>
             </div>
 
-            <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
+            <div className="shrink-0 px-5 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">
               <button
                 type="button"
                 onClick={() => {
                   if (!savingPreset) setPresetModalOpen(false)
                 }}
-                className="px-4 py-2 rounded-xl text-sm font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
+                className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-slate-600 dark:text-zinc-300 hover:bg-slate-100 dark:hover:bg-zinc-800 cursor-pointer"
               >
                 Hủy
               </button>
               <button
                 type="submit"
                 disabled={savingPreset}
-                className="px-5 py-2 rounded-xl text-sm font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
+                className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white cursor-pointer"
               >
                 {savingPreset ? 'Đang lưu...' : 'Lưu Prompt mẫu'}
               </button>
@@ -2932,36 +2949,5 @@ export function SettingsPage({
         />
       )}
     </div>
-  )
-}
-
-function AutoGrowTextarea({
-  value,
-  onChange,
-  placeholder,
-  minRows = 3,
-}: {
-  value: string
-  onChange: (next: string) => void
-  placeholder?: string
-  minRows?: number
-}) {
-  const ref = useRef<HTMLTextAreaElement | null>(null)
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    el.style.height = 'auto'
-    el.style.height = `${Math.max(el.scrollHeight + 2, minRows * 24)}px`
-  }, [value, minRows])
-
-  return (
-    <textarea
-      ref={ref}
-      rows={minRows}
-      value={value}
-      onChange={(e) => onChange(e.target.value)}
-      placeholder={placeholder}
-      className="w-full resize-y px-3.5 py-2.5 text-sm leading-relaxed rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50 dark:bg-zinc-950 focus:outline-none focus:ring-2 focus:ring-indigo-500/40"
-    />
   )
 }

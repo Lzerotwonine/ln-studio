@@ -2736,10 +2736,10 @@ export function GlossaryTab({
                 }
                 className="px-2 py-1 rounded-lg border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 font-medium text-xs"
               >
-                <option value={100}>100 / trang</option>
-                <option value={500}>500 / trang</option>
-                <option value={1000}>1.000 / trang</option>
-                <option value={0}>Tất cả (Virtual List)</option>
+                <option value={100}>100</option>
+                <option value={500}>500</option>
+                <option value={1000}>1000</option>
+                <option value={0}>Tất cả</option>
               </select>
             </div>
 

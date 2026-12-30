@@ -23,6 +23,7 @@ import {
   EditorView,
   GutterMarker,
   drawSelection,
+  dropCursor,
   gutter,
   keymap,
   placeholder as cmPlaceholder,
@@ -61,6 +62,12 @@ export interface EditorContentMetrics {
   width: number
   fontFamily: string
   lineHeight: string
+}
+
+export interface SourceLineViewportAnchor {
+  sourceLine: number
+  ratioInBlock: number
+  offsetInViewport: number
 }
 
 export interface TranslationCodeEditorHandle {
@@ -120,12 +127,20 @@ export interface TranslationCodeEditorHandle {
     container?: HTMLElement | null,
     opts?: { offsetInViewport?: number; center?: boolean },
   ) => boolean
+  getFirstVisibleSourceLineAnchor: (
+    container?: HTMLElement | null,
+  ) => SourceLineViewportAnchor | null
+  scrollToSourceLineAnchor: (
+    anchor: SourceLineViewportAnchor,
+    container?: HTMLElement | null,
+  ) => boolean
   getContentMetrics: () => EditorContentMetrics | null
   scrollToLine: (lineNumber: number) => void
 }
 
 interface TranslationCodeEditorProps {
   docKey?: string | number | null
+  externalRevision?: number
   value: string
   fontSize: number
   autoHeight?: boolean
@@ -134,6 +149,7 @@ interface TranslationCodeEditorProps {
   diffLineHighlights?: Record<number, DiffHighlightInfo>
   alignmentWidgets?: AlignmentWidgetSpec[]
   onChange: (nextValue: string) => void
+  onMultiLinePasteNearTop?: (startLine: number, insertedLines: number) => void
   onSelectionChange?: (sel: EditorSelectionRange | null) => void
   onRequestFind?: (withReplace: boolean) => void
   onRequestSave?: () => void
@@ -246,7 +262,10 @@ function buildParagraphAttrDecos(
   for (let ln = 1; ln <= state.doc.lines; ln++) {
     const line = state.doc.line(ln)
     const paraNum = paraMap.get(ln)
-    const attrs: Record<string, string> = { 'data-tr-line': String(ln) }
+    const attrs: Record<string, string> = {
+      'data-tr-line': String(ln),
+      'data-source-line': String(ln),
+    }
     if (paraNum !== undefined) {
       attrs['data-tr-para-idx'] = String(paraNum - 1)
     }
@@ -922,9 +941,14 @@ const baseEditorTheme = EditorView.theme({
     fontStyle: 'italic',
     fontFamily: 'system-ui, sans-serif',
   },
-  '.cm-cursor, .cm-dropCursor': {
+  '.cm-cursor': {
     borderLeftColor: '#4f46e5',
     borderLeftWidth: '2px',
+  },
+  '.cm-dropCursor': {
+    borderLeftColor: '#4f46e5',
+    borderLeftWidth: '2.5px',
+    boxShadow: '0 0 0 1px rgba(79, 70, 229, 0.28)',
   },
   '.cm-placeholder': {
     color: '#94a3b8',
@@ -949,6 +973,7 @@ export const TranslationCodeEditor = forwardRef<
 >(function TranslationCodeEditor(
   {
     docKey = null,
+    externalRevision = 0,
     value,
     fontSize,
     autoHeight = false,
@@ -957,6 +982,7 @@ export const TranslationCodeEditor = forwardRef<
     diffLineHighlights,
     alignmentWidgets,
     onChange,
+    onMultiLinePasteNearTop,
     onSelectionChange,
     onRequestFind,
     onRequestSave,
@@ -970,6 +996,9 @@ export const TranslationCodeEditor = forwardRef<
   const heightCompartmentRef = useRef<Compartment>(new Compartment())
   const isExternalSyncRef = useRef(false)
   const lastDocKeyRef = useRef<string | number | null>(docKey)
+  const lastExternalRevRef = useRef<number>(externalRevision)
+  const lastEmittedValueRef = useRef<string>(value)
+  const recentEmittedValuesRef = useRef<string[]>([value])
   const jumpFlashTimerRef = useRef<number | null>(null)
   const autoHeightRef = useRef(autoHeight)
   const placeholderRef = useRef(placeholder)
@@ -978,12 +1007,14 @@ export const TranslationCodeEditor = forwardRef<
 
   // Latest callback refs so CM6 extensions never go stale
   const onChangeRef = useRef(onChange)
+  const onMultiLinePasteNearTopRef = useRef(onMultiLinePasteNearTop)
   const onSelectionChangeRef = useRef(onSelectionChange)
   const onRequestFindRef = useRef(onRequestFind)
   const onRequestSaveRef = useRef(onRequestSave)
   const onScrollRef = useRef(onScroll)
   const onGeometryChangeRef = useRef(onGeometryChange)
   onChangeRef.current = onChange
+  onMultiLinePasteNearTopRef.current = onMultiLinePasteNearTop
   onSelectionChangeRef.current = onSelectionChange
   onRequestFindRef.current = onRequestFind
   onRequestSaveRef.current = onRequestSave
@@ -1039,7 +1070,25 @@ export const TranslationCodeEditor = forwardRef<
         EditorState.allowMultipleSelections.of(true),
         EditorView.lineWrapping,
         drawSelection(),
+        dropCursor(),
         history(),
+        // When pasting or inserting a multi-line block near the start of the document (e.g. before line 1 / ▼1),
+        // prevent CM6's default scrollIntoView from dragging the shared viewport down to line 31+.
+        EditorState.transactionFilter.of((tr) => {
+          if (!tr.docChanged || !tr.isUserEvent('input')) return tr
+          const startPos = tr.startState.selection.main.from
+          const startLine = tr.startState.doc.lineAt(startPos).number
+          const lineDelta = tr.newDoc.lines - tr.startState.doc.lines
+          if (startLine <= 3 && lineDelta >= 2) {
+            return [
+              tr,
+              {
+                scrollIntoView: false,
+              },
+            ]
+          }
+          return tr
+        }),
         highlightSelectionMatches({ minSelectionLength: 1, maxMatches: 300 }),
         imageMarkdownField,
         searchHighlightField,
@@ -1058,7 +1107,26 @@ export const TranslationCodeEditor = forwardRef<
         keymap.of([...historyKeymap, ...defaultKeymap]),
         EditorView.updateListener.of((update) => {
           if (update.docChanged && !isExternalSyncRef.current) {
-            onChangeRef.current(update.state.doc.toString())
+            for (const tr of update.transactions) {
+              if (tr.isUserEvent('input')) {
+                const startPos = tr.startState.selection.main.from
+                const startLine = tr.startState.doc.lineAt(startPos).number
+                const lineDelta = update.state.doc.lines - tr.startState.doc.lines
+                if (startLine <= 3 && lineDelta >= 2) {
+                  onMultiLinePasteNearTopRef.current?.(startLine, lineDelta)
+                }
+              }
+            }
+            const nextText = update.state.doc.toString()
+            lastEmittedValueRef.current = nextText
+            const ring = recentEmittedValuesRef.current
+            if (ring[ring.length - 1] !== nextText) {
+              ring.push(nextText)
+              if (ring.length > 16) {
+                ring.splice(0, ring.length - 16)
+              }
+            }
+            onChangeRef.current(nextText)
           }
           if (update.geometryChanged || update.viewportChanged) {
             onGeometryChangeRef.current?.()
@@ -1118,6 +1186,9 @@ export const TranslationCodeEditor = forwardRef<
     if (!view) return
     if (lastDocKeyRef.current === docKey) return
     lastDocKeyRef.current = docKey
+    lastExternalRevRef.current = externalRevision
+    lastEmittedValueRef.current = value
+    recentEmittedValuesRef.current = [value]
     isExternalSyncRef.current = true
     try {
       const freshState = buildFreshEditorStateRef.current(value)
@@ -1160,14 +1231,31 @@ export const TranslationCodeEditor = forwardRef<
   }, [fontSize])
 
   // Sync external value changes with Transaction.addToHistory.of(false) so initial loads/reloads
-  // NEVER pollute Ctrl+Z history (user edits use CM6 directly or replaceDocument({ addToHistory: true }))
+  // NEVER pollute Ctrl+Z history, and NEVER echo stale React values back into CM6 during Ctrl+X / Ctrl+Z / Ctrl+Y!
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
+    const forcedExternal = lastExternalRevRef.current !== externalRevision
+    if (forcedExternal) {
+      lastExternalRevRef.current = externalRevision
+      recentEmittedValuesRef.current = []
+    }
+    if (!forcedExternal && value === lastEmittedValueRef.current) {
+      return
+    }
     const current = view.state.doc.toString()
-    if (current === value) return
+    if (current === value) {
+      lastEmittedValueRef.current = value
+      return
+    }
+    if (!forcedExternal && recentEmittedValuesRef.current.includes(value)) {
+      // Lagging React render echo of an edit that CM6 already moved past (e.g. rapid Ctrl+X -> Ctrl+Z)
+      return
+    }
     isExternalSyncRef.current = true
     try {
+      lastEmittedValueRef.current = value
+      recentEmittedValuesRef.current = [value]
       // If hydrating from empty doc on first load, reset state completely so Undo stack starts 100% empty
       if (current.length === 0 && value.length > 0) {
         view.setState(buildFreshEditorStateRef.current(value))
@@ -1217,7 +1305,7 @@ export const TranslationCodeEditor = forwardRef<
       isExternalSyncRef.current = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [value])
+  }, [value, externalRevision])
 
   // Sync custom search highlights
   useEffect(() => {
@@ -1721,6 +1809,62 @@ export const TranslationCodeEditor = forwardRef<
             ? Math.max(130, Math.round(scroller.clientHeight * 0.45))
             : (opts?.offsetInViewport ?? 0)
           scroller.scrollTop = Math.max(0, Math.round(lineTop - desiredOffset))
+          view.requestMeasure()
+          return true
+        },
+        getFirstVisibleSourceLineAnchor: (container?: HTMLElement | null) => {
+          const view = viewRef.current
+          if (!view || view.state.doc.lines === 0) return null
+          const scroller = container ?? view.scrollDOM
+          const cRect = scroller.getBoundingClientRect()
+          const domLines =
+            view.contentDOM.querySelectorAll<HTMLElement>('[data-source-line]')
+          for (let i = 0; i < domLines.length; i++) {
+            const el = domLines[i]
+            const r = el.getBoundingClientRect()
+            if (r.bottom > cRect.top + 3) {
+              const ln = Number(el.dataset.sourceLine)
+              if (Number.isFinite(ln) && ln >= 1) {
+                const h = Math.max(1, r.height)
+                const scrolledPast = Math.max(0, cRect.top - r.top)
+                return {
+                  sourceLine: ln,
+                  ratioInBlock: Math.min(1, scrolledPast / h),
+                  offsetInViewport: r.top - cRect.top,
+                }
+              }
+            }
+          }
+          const contentRect = view.contentDOM.getBoundingClientRect()
+          const yInContent = Math.max(0, cRect.top - contentRect.top)
+          const blk = view.lineBlockAtHeight(yInContent)
+          const lineNum = view.state.doc.lineAt(blk.from).number
+          return {
+            sourceLine: Math.max(1, lineNum),
+            ratioInBlock: 0,
+            offsetInViewport: 0,
+          }
+        },
+        scrollToSourceLineAnchor: (
+          anchor: SourceLineViewportAnchor,
+          container?: HTMLElement | null,
+        ) => {
+          const view = viewRef.current
+          if (!view || view.state.doc.lines === 0) return false
+          const scroller = container ?? view.scrollDOM
+          const targetLine = Math.max(
+            1,
+            Math.min(view.state.doc.lines, Math.round(anchor.sourceLine)),
+          )
+          const lineTop = computeLineTopInContainer(targetLine, scroller)
+          if (lineTop === null) return false
+          const line = view.state.doc.line(targetLine)
+          const block = view.lineBlockAt(line.from)
+          const extra =
+            anchor.ratioInBlock > 0
+              ? Math.round(block.height * Math.min(1, anchor.ratioInBlock))
+              : -Math.max(0, Math.round(anchor.offsetInViewport))
+          scroller.scrollTop = Math.max(0, Math.round(lineTop + extra))
           view.requestMeasure()
           return true
         },

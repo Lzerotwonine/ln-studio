@@ -28,6 +28,7 @@ export interface HybridConfig {
   use_chapter_tone?: boolean
   style_sample?: string
   web_drift_reminder?: boolean
+  use_full_master_xml?: boolean
 }
 
 export interface Series {
@@ -454,28 +455,32 @@ export function formatVolumeLabel(vol: Volume): string {
   return label
 }
 
-const AUTO_GENERATED_TITLE_RE =
-  /^(?:phần\s*\d+\s*[—–\-:]|chương\s*\d+\s*$|chapter\s*\d+\s*$|ch\.?\s*\d+\s*$)/i
+export interface ChapterLabelInput {
+  chapter_index: number
+  title?: string | null
+  translated_title?: string | null
+}
 
 /**
- * UI-only standardized chapter title formatter (never mutates stored chapter data).
- * Returns "#1 Chương 1" when title is empty or auto-generated ("Phần 1 — ...", "Chương 1"),
- * or "#1 Chương 1 · <Custom Title>" when the chapter carries a distinct custom title.
+ * Unified chapter display label across Translate, Proofread, and Global Search.
+ * Always renders `#{chapter_index} {translated_title || title}` (or `#{chapter_index}` when both are empty),
+ * NEVER auto-prepending `Chương {chapter_index}`.
  */
+export function formatChapterDisplayLabel(ch: ChapterLabelInput): string {
+  const display = ((ch.translated_title ?? '') || (ch.title ?? '')).trim()
+  return display ? `#${ch.chapter_index} ${display}` : `#${ch.chapter_index}`
+}
+
 export function formatChapterDisplayTitle(
   chapterIndex: number,
   rawTitle?: string | null,
+  translatedTitle?: string | null,
 ): string {
-  const base = `#${chapterIndex} Chương ${chapterIndex}`
-  const cleaned = (rawTitle || '').trim()
-  if (!cleaned) return base
-  if (AUTO_GENERATED_TITLE_RE.test(cleaned)) return base
-  // Strip redundant leading "Chương N:" / "Chapter N:" if followed by a real subtitle
-  const stripped = cleaned
-    .replace(/^(?:chương|chapter|hồi)\s*\d+\s*[:：\-—–.]\s*/i, '')
-    .trim()
-  if (!stripped || AUTO_GENERATED_TITLE_RE.test(stripped)) return base
-  return `${base} · ${stripped}`
+  return formatChapterDisplayLabel({
+    chapter_index: chapterIndex,
+    title: rawTitle,
+    translated_title: translatedTitle,
+  })
 }
 
 export interface GlossaryTerm {
@@ -1186,6 +1191,16 @@ export interface ModelTestResponse {
   error: string | null
 }
 
+export interface WebPromptTokenBreakdown {
+  core_xml_tokens: number
+  reference_tokens: number
+  book_context_tokens: number
+  chapter_tokens: number
+  overhead_tokens: number
+  reference_files_used: string[]
+  core_profile: string
+}
+
 export interface WebPromptResponse {
   chapter_id: number
   chapter_index: number
@@ -1201,6 +1216,7 @@ export interface WebPromptResponse {
   estimated_tokens: number
   split_part?: string
   total_paragraphs?: number
+  token_breakdown?: WebPromptTokenBreakdown
 }
 
 export interface WebImportTranslationResponse {
@@ -1280,6 +1296,7 @@ export interface VolumeSearchChapterGroup {
   chapter_id: number
   chapter_index: number
   title: string
+  translated_title?: string
   match_count: number
   truncated: boolean
   matches: VolumeSearchMatch[]
@@ -1302,6 +1319,7 @@ export interface ProofreadJumpTarget {
   colEnd?: number
   matchStart: number
   matchEnd: number
+  imageFilename?: string
   token: number
 }
 

@@ -127,9 +127,15 @@ export function Sidebar({
       className="w-64 shrink-0 h-full border-r border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900/95 flex flex-col justify-between overflow-hidden select-none"
     >
       <div className="min-h-0 flex-1 flex flex-col overflow-hidden">
-        {/* Brand */}
+        {/* Brand (click to return to Quản lý truyện) */}
         <div className="h-14 shrink-0 px-4 flex items-center justify-between gap-2 border-b border-slate-200 dark:border-zinc-800">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <button
+            type="button"
+            data-sidebar-brand-home="1"
+            onClick={() => handleSelect('dashboard')}
+            title="Về trang Quản lý truyện"
+            className="!min-h-0 flex items-center gap-2.5 min-w-0 text-left rounded-xl py-1 pr-2 hover:opacity-90 transition-opacity cursor-pointer"
+          >
             <div className="w-8 h-8 rounded-xl bg-indigo-600 text-white flex items-center justify-center font-bold text-xs shadow-xs shrink-0">
               LN
             </div>
@@ -141,7 +147,7 @@ export function Sidebar({
                 Không gian dịch truyện
               </p>
             </div>
-          </div>
+          </button>
 
           <div className="flex items-center gap-1 shrink-0">
             {showPersistent && !mobileOpen && (

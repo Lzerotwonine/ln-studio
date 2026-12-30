@@ -21,7 +21,13 @@ import type { ReferenceFileDetail, ReferenceFileItem } from '../types'
 
 const LARGE_FILE_BYTES = 500 * 1024
 
-export function ReferencePacksManager() {
+interface ReferencePacksManagerProps {
+  fillViewport?: boolean
+}
+
+export function ReferencePacksManager({
+  fillViewport = false,
+}: ReferencePacksManagerProps = {}) {
   const [files, setFiles] = useState<ReferenceFileItem[]>([])
   const [loading, setLoading] = useState(false)
   const [syncing, setSyncing] = useState(false)
@@ -145,7 +151,14 @@ export function ReferencePacksManager() {
     .reduce((acc, f) => acc + f.estimated_tokens, 0)
 
   return (
-    <div className="space-y-4">
+    <div
+      data-reference-packs-manager={fillViewport ? 'locked' : 'inline'}
+      className={
+        fillViewport
+          ? 'flex-1 min-h-0 flex flex-col gap-3'
+          : 'space-y-4'
+      }
+    >
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
@@ -258,9 +271,22 @@ export function ReferencePacksManager() {
       </div>
 
       {/* List Table */}
-      <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
+      <div
+        className={
+          fillViewport
+            ? 'flex-1 min-h-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden'
+            : 'rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden'
+        }
+      >
+        <div
+          className={
+            fillViewport
+              ? 'flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]'
+              : 'overflow-x-auto'
+          }
+        >
         <table className="w-full text-left text-xs border-collapse">
-          <thead className="bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
+          <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
             <tr>
               <th className="px-3.5 py-2.5 font-semibold">Tệp / Gói</th>
               <th className="px-2.5 py-2.5 font-semibold text-right w-32">
@@ -392,6 +418,7 @@ export function ReferencePacksManager() {
             )}
           </tbody>
         </table>
+        </div>
       </div>
 
       {/* Preview Modal */}

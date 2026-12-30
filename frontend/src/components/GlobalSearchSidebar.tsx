@@ -28,7 +28,7 @@ import type {
   VolumeSearchMatch,
   VolumeSearchResponse,
 } from '../types'
-import { formatChapterDisplayTitle, formatVolumeLabel } from '../types'
+import { formatChapterDisplayLabel, formatVolumeLabel } from '../types'
 
 interface GlobalSearchSidebarProps {
   open: boolean
@@ -781,10 +781,7 @@ export function GlobalSearchSidebar({
             ) : (
               result?.chapters.map((group) => {
                 const isCollapsed = Boolean(collapsedChapters[group.chapter_id])
-                const chLabel = formatChapterDisplayTitle(
-                  group.chapter_index,
-                  group.title,
-                )
+                const chLabel = formatChapterDisplayLabel(group)
                 return (
                   <div key={group.chapter_id} className="text-xs">
                     <button

@@ -16,6 +16,7 @@ interface SafeReaderViewProps {
   volumeId?: number | null
   fontSize?: number
   glossaryHighlights: GlossaryHighlightItem[]
+  compiledMatcher?: CompiledGlossaryMatcher
   diffHighlights?: Record<number, DiffHighlightInfo>
   searchQuery?: string
   searchCaseSensitive?: boolean
@@ -220,6 +221,7 @@ export function SafeReaderView({
   volumeId = null,
   fontSize = 15,
   glossaryHighlights,
+  compiledMatcher,
   diffHighlights,
   searchQuery = '',
   searchCaseSensitive = false,
@@ -233,10 +235,35 @@ export function SafeReaderView({
     null,
   )
 
-  const compiled = useMemo(
-    () => compileGlossaryMatcher(glossaryHighlights, sourceLang),
-    [glossaryHighlights, sourceLang],
+  const fallbackCompiled = useMemo(
+    () =>
+      compiledMatcher
+        ? null
+        : compileGlossaryMatcher(glossaryHighlights, sourceLang),
+    [compiledMatcher, glossaryHighlights, sourceLang],
   )
+  const compiled = compiledMatcher ?? fallbackCompiled!
+
+  // Pre-index non-empty lines of rawText so sourceHtml blocks carry exact 1-based data-source-line
+  const rawLineIndex = useMemo(() => {
+    const lines = (rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+    const out: Array<{
+      lineNumber: number
+      compact: string
+      imgFile: string | null
+    }> = []
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim()
+      if (!trimmed) continue
+      const im = trimmed.match(IMAGE_LINE_RE)
+      const imgPath = im ? im[2] : null
+      const imgFile = imgPath ? imgPath.split('/').pop() ?? imgPath : null
+      const noRuby = trimmed.replace(/[（(《][^()（）《》\n]{1,24}[）)》]/g, '')
+      const compact = noRuby.replace(/\s+/g, '').slice(0, 36)
+      out.push({ lineNumber: i + 1, compact, imgFile })
+    }
+    return out
+  }, [rawText])
 
   const searchRe = useMemo(
     () =>
@@ -262,6 +289,66 @@ export function SafeReaderView({
 
   const matchCounter = { current: 0 }
   const paraCounter = { current: 0 }
+  const lineMatchCursor = { idx: 0, lastLine: 1 }
+
+  const resolveHtmlBlockSourceLine = (
+    el: Element,
+    imgFilename?: string | null,
+  ): number => {
+    if (rawLineIndex.length === 0) return 1
+    const start = lineMatchCursor.idx
+    const windowEnd = Math.min(rawLineIndex.length, start + 14)
+
+    if (imgFilename) {
+      for (let i = start; i < windowEnd; i++) {
+        if (rawLineIndex[i].imgFile === imgFilename) {
+          lineMatchCursor.idx = i + 1
+          lineMatchCursor.lastLine = rawLineIndex[i].lineNumber
+          return lineMatchCursor.lastLine
+        }
+      }
+    } else {
+      // Clone text excluding <rt>/<rp> ruby readings so kanji matches rawText accurately
+      let probeText = ''
+      const walkText = (n: Node) => {
+        if (probeText.length >= 48) return
+        if (n.nodeType === Node.TEXT_NODE) {
+          probeText += n.textContent ?? ''
+        } else if (n.nodeType === Node.ELEMENT_NODE) {
+          const t = (n as Element).tagName.toLowerCase()
+          if (t === 'rt' || t === 'rp' || t === 'rtc') return
+          n.childNodes.forEach(walkText)
+        }
+      }
+      walkText(el)
+      const compactProbe = probeText
+        .replace(/[（(《][^()（）《》\n]{1,24}[）)》]/g, '')
+        .replace(/\s+/g, '')
+        .slice(0, 18)
+      if (compactProbe.length >= 2) {
+        for (let i = start; i < windowEnd; i++) {
+          const cand = rawLineIndex[i].compact
+          if (
+            cand &&
+            (cand.startsWith(compactProbe.slice(0, 8)) ||
+              compactProbe.startsWith(cand.slice(0, 8)))
+          ) {
+            lineMatchCursor.idx = i + 1
+            lineMatchCursor.lastLine = rawLineIndex[i].lineNumber
+            return lineMatchCursor.lastLine
+          }
+        }
+      }
+    }
+
+    if (start < rawLineIndex.length) {
+      const picked = rawLineIndex[start].lineNumber
+      lineMatchCursor.idx = start + 1
+      lineMatchCursor.lastLine = picked
+      return picked
+    }
+    return lineMatchCursor.lastLine
+  }
 
   const getDiffDecoration = (paraIdx: number) => {
     const info = diffHighlights?.[paraIdx]
@@ -307,10 +394,17 @@ export function SafeReaderView({
       const src = resolveDisplayMediaUrl(rawSrc, volumeId)
       if (!src) return null
       const alt = el.getAttribute('alt') || 'Minh họa'
+      const fname = rawSrc.split('/').pop() ?? null
+      const parentTag = el.parentElement?.tagName.toLowerCase() ?? ''
+      const isStandaloneImg = parentTag !== 'p' && parentTag !== 'figure'
+      const srcLine = isStandaloneImg
+        ? resolveHtmlBlockSourceLine(el, fname)
+        : undefined
       return (
         <button
           key={key}
           type="button"
+          data-source-line={srcLine}
           onClick={() => setZoomImg({ src, alt })}
           className="my-4 mx-auto block rounded-xl overflow-hidden border border-slate-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xs cursor-zoom-in"
         >
@@ -338,12 +432,14 @@ export function SafeReaderView({
       case 'h1': {
         const hasText = Boolean((el.textContent || '').trim())
         const pIdx = hasText ? paraCounter.current++ : -1
+        const srcLine = hasText ? resolveHtmlBlockSourceLine(el) : undefined
         const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <h1
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
             data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
+            data-source-line={srcLine}
             title={diff.title}
             className={`text-xl font-bold text-center py-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -354,12 +450,14 @@ export function SafeReaderView({
       case 'h2': {
         const hasText = Boolean((el.textContent || '').trim())
         const pIdx = hasText ? paraCounter.current++ : -1
+        const srcLine = hasText ? resolveHtmlBlockSourceLine(el) : undefined
         const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <h2
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
             data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
+            data-source-line={srcLine}
             title={diff.title}
             className={`text-lg font-bold pt-3 pb-1 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -373,12 +471,14 @@ export function SafeReaderView({
       case 'h6': {
         const hasText = Boolean((el.textContent || '').trim())
         const pIdx = hasText ? paraCounter.current++ : -1
+        const srcLine = hasText ? resolveHtmlBlockSourceLine(el) : undefined
         const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <h3
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
             data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
+            data-source-line={srcLine}
             title={diff.title}
             className={`text-base font-bold pt-2 text-slate-900 dark:text-zinc-100 ${diff.cls}`}
           >
@@ -387,14 +487,24 @@ export function SafeReaderView({
         )
       }
       case 'p': {
-        const hasContent = Boolean((el.textContent || '').trim() || el.querySelector('img'))
+        const imgChild = el.querySelector('img')
+        const hasText = Boolean((el.textContent || '').trim())
+        const hasContent = Boolean(hasText || imgChild)
         const pIdx = hasContent ? paraCounter.current++ : -1
+        const imgFname =
+          !hasText && imgChild
+            ? (imgChild.getAttribute('src') || '').split('/').pop() ?? null
+            : null
+        const srcLine = hasContent
+          ? resolveHtmlBlockSourceLine(el, imgFname)
+          : undefined
         const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <p
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
             data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
+            data-source-line={srcLine}
             title={diff.title}
             className={`my-2.5 leading-[1.9] ${diff.cls}`}
           >
@@ -405,12 +515,14 @@ export function SafeReaderView({
       case 'blockquote': {
         const hasText = Boolean((el.textContent || '').trim())
         const pIdx = hasText ? paraCounter.current++ : -1
+        const srcLine = hasText ? resolveHtmlBlockSourceLine(el) : undefined
         const diff = pIdx >= 0 ? getDiffDecoration(pIdx) : { cls: '', title: undefined }
         return (
           <blockquote
             key={key}
             data-raw-para-idx={pIdx >= 0 ? pIdx : undefined}
             data-para-idx={pIdx >= 0 ? pIdx + 1 : undefined}
+            data-source-line={srcLine}
             title={diff.title}
             className={`my-3 pl-4 border-l-3 border-indigo-400/70 italic text-slate-700 dark:text-zinc-300 ${diff.cls}`}
           >
@@ -418,12 +530,24 @@ export function SafeReaderView({
           </blockquote>
         )
       }
-      case 'figure':
+      case 'figure': {
+        const imgChild = el.querySelector('img')
+        const imgFname = imgChild
+          ? (imgChild.getAttribute('src') || '').split('/').pop() ?? null
+          : null
+        const srcLine = imgChild
+          ? resolveHtmlBlockSourceLine(el, imgFname)
+          : undefined
         return (
-          <figure key={key} className="my-4 flex flex-col items-center gap-1.5">
+          <figure
+            key={key}
+            data-source-line={srcLine}
+            className="my-4 flex flex-col items-center gap-1.5"
+          >
             {children}
           </figure>
         )
+      }
       case 'figcaption':
         return (
           <figcaption key={key} className="text-[11px] font-sans text-slate-400">
@@ -540,11 +664,12 @@ export function SafeReaderView({
 
   // Fallback: render Markdown / plain rawText as EPUB-style reader blocks with images + glossary + search
   const renderMarkdownFallback = () => {
-    const lines = (rawText || '').replace(/\r\n/g, '\n').split('\n')
+    const lines = (rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
     let pIdx = 0
     return lines.map((rawLine, idx) => {
       const line = rawLine.trim()
       if (!line) return null
+      const sourceLine = idx + 1
       const curParaIdx = pIdx++
       const diff = getDiffDecoration(curParaIdx)
       const imgMatch = line.match(IMAGE_LINE_RE)
@@ -556,6 +681,7 @@ export function SafeReaderView({
             key={idx}
             data-raw-para-idx={curParaIdx}
             data-para-idx={curParaIdx + 1}
+            data-source-line={sourceLine}
             title={diff.title}
             className={`my-4 flex flex-col items-center gap-1.5 ${diff.cls}`}
           >
@@ -584,6 +710,7 @@ export function SafeReaderView({
             key={idx}
             data-raw-para-idx={curParaIdx}
             data-para-idx={curParaIdx + 1}
+            data-source-line={sourceLine}
             className="my-5 border-slate-300 dark:border-zinc-700"
           />
         )
@@ -603,6 +730,7 @@ export function SafeReaderView({
           key={idx}
           data-raw-para-idx={curParaIdx}
           data-para-idx={curParaIdx + 1}
+          data-source-line={sourceLine}
           title={diff.title}
           className={`my-2.5 first:mt-0 leading-[1.75] ${diff.cls}`}
         >

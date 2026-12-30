@@ -951,7 +951,7 @@ export function ChapterManagerPanel({
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className={`w-full ${hasInspectTr && inspectMode === 'split' ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden`}
+            className={`w-full ${hasInspectTr ? 'max-w-5xl' : 'max-w-3xl'} max-h-[90vh] flex flex-col rounded-2xl bg-white dark:bg-zinc-900 border border-slate-200 dark:border-zinc-800 shadow-2xl overflow-hidden`}
           >
             <div className="shrink-0 px-6 py-4 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -962,10 +962,8 @@ export function ChapterManagerPanel({
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-zinc-400 mt-0.5">
                   {inspectMode === 'edit_raw'
-                    ? 'Chỉnh sửa trực tiếp văn bản gốc (Raw). Bản dịch hiện tại được giữ nguyên và hệ thống tự đồng bộ lại ảnh & tỷ lệ.'
-                    : hasInspectTr
-                      ? 'Đặt con trỏ ở Bản gốc để tách — vị trí cắt Bản dịch được tự gợi ý theo tỷ lệ đoạn và có thể bấm chỉnh trực tiếp.'
-                      : 'Đặt con trỏ vào đúng vị trí muốn cắt trong văn bản gốc, rồi bấm “Tách tại vị trí con trỏ”.'}
+                    ? 'Chỉnh sửa văn bản gốc (bản dịch giữ nguyên, ảnh và tỷ lệ tự cập nhật).'
+                    : 'Đặt con trỏ ở Bản gốc để chọn vị trí tách; vị trí cắt bên Bản dịch được gợi ý tương ứng và có thể chỉnh lại trực tiếp.'}
                 </p>
               </div>
               <div className="flex items-center gap-2 shrink-0">
@@ -1024,30 +1022,58 @@ export function ChapterManagerPanel({
                       <div className="rounded-xl border border-amber-200 dark:border-amber-500/35 bg-amber-50/80 dark:bg-amber-500/10 px-3.5 py-2.5 flex items-start gap-2 text-amber-800 dark:text-amber-200">
                         <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
                         <span>
-                          Chương này đã có bản dịch hoặc dữ liệu phân tích. Lưu
-                          nội dung gốc mới sẽ giữ nguyên bản dịch hiện tại và tự
-                          tính lại tỷ lệ ký tự, nhưng bạn nên kiểm tra lại đối
-                          chiếu trong Hiệu đính nếu thay đổi nhiều đoạn.
+                          Chương này đã có bản dịch hoặc dữ liệu phân tích. Sau
+                          khi lưu, hãy kiểm tra lại đối chiếu trong Hiệu đính
+                          nếu bạn thay đổi số đoạn.
                         </span>
                       </div>
                     )}
-                    <div className="space-y-1.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-slate-700 dark:text-zinc-200">
-                          Nội dung văn bản gốc (Raw)
-                        </span>
-                        <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
-                          {editRawDraft.trim().length.toLocaleString('vi-VN')} ký tự
-                        </span>
+                    <div
+                      className={`grid gap-4 ${
+                        hasInspectTr ? 'grid-cols-1 lg:grid-cols-2' : 'grid-cols-1'
+                      }`}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-slate-700 dark:text-zinc-200">
+                            Bản gốc
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                            {editRawDraft.trim().length.toLocaleString('vi-VN')} ký tự
+                          </span>
+                        </div>
+                        <textarea
+                          data-edit-raw-textarea="1"
+                          rows={14}
+                          value={editRawDraft}
+                          onChange={(e) => setEditRawDraft(e.target.value)}
+                          placeholder="Nhập nội dung bản gốc..."
+                          className="w-full resize-y p-3.5 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-zinc-950 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                        />
                       </div>
-                      <textarea
-                        data-edit-raw-textarea="1"
-                        rows={16}
-                        value={editRawDraft}
-                        onChange={(e) => setEditRawDraft(e.target.value)}
-                        placeholder="Nhập nội dung bản gốc..."
-                        className="w-full resize-y p-3.5 rounded-xl border border-amber-300 dark:border-amber-500/40 bg-white dark:bg-zinc-950 text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-amber-500/40"
-                      />
+
+                      {hasInspectTr && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between">
+                            <span className="font-semibold text-emerald-700 dark:text-emerald-300">
+                              Bản dịch tiếng Việt
+                            </span>
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-zinc-400">
+                              {inspectChapter.translated_text
+                                .trim()
+                                .length.toLocaleString('vi-VN')}{' '}
+                              ký tự · Chỉ xem
+                            </span>
+                          </div>
+                          <textarea
+                            data-edit-raw-readonly-tr="1"
+                            readOnly
+                            rows={14}
+                            value={inspectChapter.translated_text}
+                            className="w-full resize-y p-3.5 rounded-xl border border-slate-200 dark:border-zinc-700 bg-slate-50/80 dark:bg-zinc-950/70 text-sm leading-relaxed text-slate-700 dark:text-zinc-300 focus:outline-none"
+                          />
+                        </div>
+                      )}
                     </div>
                   </div>
                   <div className="shrink-0 px-6 py-4 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-zinc-950/60 flex items-center justify-end gap-2">

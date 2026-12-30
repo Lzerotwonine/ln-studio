@@ -31,6 +31,7 @@ import type { MaskSourceLang, SensitiveMaskItem, Series } from '../types'
 
 interface SensitiveMasksManagerProps {
   defaultSeries?: Series | null
+  fillViewport?: boolean
 }
 
 type SortKey = 'raw_phrase' | 'safe_replacement' | 'source_lang' | 'scope'
@@ -54,6 +55,7 @@ const LANG_SHORT: Record<string, string> = {
 
 export function SensitiveMasksManager({
   defaultSeries = null,
+  fillViewport = false,
 }: SensitiveMasksManagerProps) {
   const [seriesList, setSeriesList] = useState<Series[]>([])
   const [scopeFilter, setScopeFilter] = useState<'all' | 'global' | 'series'>(
@@ -422,7 +424,14 @@ export function SensitiveMasksManager({
     'Truyện hiện tại'
 
   return (
-    <div className="space-y-4 pb-16">
+    <div
+      data-sensitive-masks-manager={fillViewport ? 'locked' : 'inline'}
+      className={
+        fillViewport
+          ? 'flex-1 min-h-0 flex flex-col gap-3'
+          : 'space-y-4 pb-16'
+      }
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="text-base font-bold text-slate-900 dark:text-zinc-100 flex items-center gap-2">
@@ -610,8 +619,20 @@ export function SensitiveMasksManager({
       </div>
 
       {/* Sortable Multi-Select Table */}
-      <div className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden">
-        <div className="max-h-[430px] overflow-y-auto">
+      <div
+        className={
+          fillViewport
+            ? 'flex-1 min-h-0 flex flex-col rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden'
+            : 'rounded-xl border border-slate-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 overflow-hidden'
+        }
+      >
+        <div
+          className={
+            fillViewport
+              ? 'flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]'
+              : 'max-h-[430px] overflow-y-auto'
+          }
+        >
           <table className="w-full text-left text-xs border-collapse select-none">
             <thead className="sticky top-0 z-10 bg-slate-50 dark:bg-zinc-950 text-slate-500 dark:text-zinc-400 uppercase text-[11px] border-b border-slate-200 dark:border-zinc-800">
               <tr>

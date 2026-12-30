@@ -4,7 +4,12 @@ import { ChapterManagerPanel } from '../components/ChapterManagerPanel'
 import { ImageShelfPanel } from '../components/ImageShelfPanel'
 import { fetchVolumeImages } from '../lib/api'
 import { useViewportLayout } from '../lib/useViewportLayout'
-import type { AppNotification, Series, Volume } from '../types'
+import type {
+  AppNotification,
+  Series,
+  Volume,
+  VolumeImageItem,
+} from '../types'
 
 interface ChaptersPageProps {
   selectedSeries: Series | null
@@ -14,6 +19,7 @@ interface ChaptersPageProps {
     seriesId: number | null,
     preferredVolumeId?: number | null,
   ) => Promise<void>
+  onOpenImageChapter?: (item: VolumeImageItem) => void
   onNotifySystem?: (
     item: Omit<AppNotification, 'id' | 'createdAt' | 'read'> & {
       dedupeKey?: string
@@ -26,6 +32,7 @@ export function ChaptersPage({
   selectedVolume,
   onBackToDashboard,
   onRefreshVolumes,
+  onOpenImageChapter,
   onNotifySystem,
 }: ChaptersPageProps) {
   const viewport = useViewportLayout()
@@ -156,6 +163,7 @@ export function ChaptersPage({
         <ImageShelfPanel
           volume={selectedVolume}
           variant="page"
+          onOpenChapter={onOpenImageChapter}
           onNotify={notify}
           onError={setErrorMsg}
           onCountChange={setImageCount}

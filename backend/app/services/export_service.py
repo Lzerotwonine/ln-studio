@@ -7,6 +7,7 @@ import io
 import json
 import re
 import tempfile
+import threading
 import unicodedata
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,7 @@ from app.services.epub_service import get_volume_media_dir
 from app.services.languages.base import (
     glossary_term_matches_text,
     normalize_term_key,
+    strip_furigana_brackets,
     strip_horizontal_spaces,
 )
 
@@ -709,11 +711,13 @@ def _search_chapter_row(
 
     if ch_total == 0:
         return None, 0
+    tr_title = str(r["translated_title"] or "") if "translated_title" in r.keys() else ""
     return (
         {
             "chapter_id": int(r["id"]),
             "chapter_index": int(r["chapter_index"]),
             "title": str(r["title"] or ""),
+            "translated_title": tr_title,
             "match_count": ch_total,
             "truncated": truncated,
             "matches": ch_matches,
@@ -748,7 +752,9 @@ def search_single_chapter(
     with db_session(db_path) as conn:
         row = conn.execute(
             """
-            SELECT id, chapter_index, title, raw_text, translated_text
+            SELECT id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
+                   raw_text, translated_text
             FROM chapters
             WHERE id = ?
             """,
@@ -764,6 +770,7 @@ def search_single_chapter(
         "chapter_id": int(row["id"]),
         "chapter_index": int(row["chapter_index"]),
         "title": str(row["title"] or ""),
+        "translated_title": str(row["translated_title"] or ""),
         "match_count": 0,
         "truncated": False,
         "matches": [],
@@ -803,7 +810,9 @@ def search_volume_chapters(
 
         rows = conn.execute(
             """
-            SELECT id, chapter_index, title, raw_text, translated_text
+            SELECT id, chapter_index, title,
+                   COALESCE(translated_title, '') AS translated_title,
+                   raw_text, translated_text
             FROM chapters
             WHERE volume_id = ?
             ORDER BY chapter_index ASC
@@ -1072,7 +1081,189 @@ def undo_replace_history(
     }
 
 
-# ---------- 4. Proofread Data, Auto-Save & Selection Retranslation ----------
+# ---------- 4. Proofread Data, Cached Prefix-Trie Matcher, Auto-Save & Selection Retranslation ----------
+
+_TRIE_HIT_KEY = "\x00"
+_PROOFREAD_TRIE_LOCK = threading.RLock()
+_GLOSSARY_VERSION_BY_SERIES: dict[int, int] = {}
+_PROOFREAD_TRIE_CACHE: dict[tuple[Any, ...], "_CachedProofreadMatcher"] = {}
+_MAX_CACHED_MATCHERS = 24
+
+
+def invalidate_proofread_glossary_cache(series_id: int | None = None) -> None:
+    """Bump glossary cache version and evict cached proofread Trie matchers."""
+    with _PROOFREAD_TRIE_LOCK:
+        if series_id is None:
+            for sid in list(_GLOSSARY_VERSION_BY_SERIES.keys()):
+                _GLOSSARY_VERSION_BY_SERIES[sid] = _GLOSSARY_VERSION_BY_SERIES.get(sid, 0) + 1
+            _PROOFREAD_TRIE_CACHE.clear()
+        else:
+            sid_int = int(series_id)
+            _GLOSSARY_VERSION_BY_SERIES[sid_int] = _GLOSSARY_VERSION_BY_SERIES.get(sid_int, 0) + 1
+            stale = [k for k in _PROOFREAD_TRIE_CACHE if k[1] == sid_int]
+            for k in stale:
+                _PROOFREAD_TRIE_CACHE.pop(k, None)
+
+
+def _on_event_bus_publish(event_type: str, payload: dict[str, Any]) -> None:
+    if event_type == "glossary_updated":
+        sid = payload.get("series_id")
+        invalidate_proofread_glossary_cache(int(sid) if sid is not None else None)
+
+
+event_bus.register_hook(_on_event_bus_publish)
+
+
+def _is_ascii_alnum(ch: str) -> bool:
+    o = ord(ch)
+    return (48 <= o <= 57) or (65 <= o <= 90) or (97 <= o <= 122)
+
+
+def _insert_trie_pattern(root: dict[str, Any], pattern: str, term_idx: int) -> None:
+    if not pattern:
+        return
+    node = root
+    for ch in pattern:
+        nxt = node.get(ch)
+        if nxt is None:
+            nxt = {}
+            node[ch] = nxt
+        node = nxt
+    hits: list[int] | None = node.get(_TRIE_HIT_KEY)
+    if hits is None:
+        node[_TRIE_HIT_KEY] = [term_idx]
+    elif term_idx not in hits:
+        hits.append(term_idx)
+
+
+def _scan_trie_stream(
+    root: dict[str, Any],
+    text: str,
+    hit_indices: set[int],
+    *,
+    word_boundary: bool = False,
+) -> None:
+    if not root or not text:
+        return
+    n = len(text)
+    get_root = root.get
+    for i in range(n):
+        if word_boundary and i > 0 and _is_ascii_alnum(text[i - 1]):
+            continue
+        node = get_root(text[i])
+        if node is None:
+            continue
+        j = i
+        while node is not None:
+            hits = node.get(_TRIE_HIT_KEY)
+            if hits is not None:
+                if not word_boundary or j + 1 >= n or not _is_ascii_alnum(text[j + 1]):
+                    hit_indices.update(hits)
+            j += 1
+            if j >= n:
+                break
+            node = node.get(text[j])
+
+
+class _CachedProofreadMatcher:
+    """Compiled O(L_text) prefix-Trie matcher preserving exact glossary_term_matches_text semantics."""
+
+    __slots__ = (
+        "source_lang",
+        "ordered_terms",
+        "literal_trie",
+        "cf_trie",
+        "ko_nospace_trie",
+        "en_short_cs_trie",
+        "en_long_cf_trie",
+    )
+
+    def __init__(self, source_lang: str, rows: list[Any]) -> None:
+        lang = (source_lang or "ja").strip().lower()
+        self.source_lang = lang
+        self.ordered_terms: list[dict[str, Any]] = []
+        self.literal_trie: dict[str, Any] = {}
+        self.cf_trie: dict[str, Any] = {}
+        self.ko_nospace_trie: dict[str, Any] = {}
+        self.en_short_cs_trie: dict[str, Any] = {}
+        self.en_long_cf_trie: dict[str, Any] = {}
+
+        for g in rows:
+            src = str(g["source_term"] or "")
+            if not src:
+                continue
+            norm_key = str(g["normalized_key"] or "") if "normalized_key" in g.keys() else ""
+            term_idx = len(self.ordered_terms)
+            self.ordered_terms.append(
+                {
+                    "id": int(g["id"]),
+                    "source_term": src,
+                    "vi_term": str(g["vi_term"] or ""),
+                    "reading": str(g["reading"] or ""),
+                    "han_viet": str(g["han_viet"] or ""),
+                    "english_meaning": str(g["english_meaning"] or ""),
+                    "term_type": str(g["term_type"] or "Concept"),
+                    "status": str(g["status"]),
+                }
+            )
+            if lang == "en":
+                seen_en: set[str] = set()
+                for raw_cand in (src, norm_key):
+                    norm = normalize_term_key(raw_cand)
+                    if not norm or norm in seen_en:
+                        continue
+                    seen_en.add(norm)
+                    if len(norm) <= 3:
+                        _insert_trie_pattern(self.en_short_cs_trie, norm, term_idx)
+                    else:
+                        _insert_trie_pattern(self.en_long_cf_trie, norm.casefold(), term_idx)
+                continue
+
+            _insert_trie_pattern(self.literal_trie, src, term_idx)
+            seen_cf: set[str] = set()
+            for raw_cand in (src, norm_key):
+                norm = normalize_term_key(raw_cand)
+                if not norm:
+                    continue
+                cf = norm.casefold()
+                if cf in seen_cf:
+                    continue
+                seen_cf.add(cf)
+                _insert_trie_pattern(self.cf_trie, cf, term_idx)
+                if lang == "ko":
+                    compact = strip_horizontal_spaces(cf)
+                    if len(compact) >= 2:
+                        _insert_trie_pattern(self.ko_nospace_trie, compact, term_idx)
+
+    def match_text(self, raw_text: str) -> list[dict[str, Any]]:
+        if not raw_text or not self.ordered_terms:
+            return []
+        hit_indices: set[int] = set()
+        raw_nfkc = unicodedata.normalize("NFKC", raw_text)
+
+        if self.source_lang == "en":
+            _scan_trie_stream(
+                self.en_short_cs_trie, raw_nfkc, hit_indices, word_boundary=True
+            )
+            _scan_trie_stream(
+                self.en_long_cf_trie, raw_nfkc.casefold(), hit_indices, word_boundary=True
+            )
+            return [self.ordered_terms[i] for i in sorted(hit_indices)]
+
+        _scan_trie_stream(self.literal_trie, raw_text, hit_indices)
+        base_cf = raw_nfkc.casefold()
+        _scan_trie_stream(self.cf_trie, base_cf, hit_indices)
+        no_furi_cf = strip_furigana_brackets(base_cf)
+        if no_furi_cf != base_cf:
+            _scan_trie_stream(self.cf_trie, no_furi_cf, hit_indices)
+        if self.source_lang == "ko" and self.ko_nospace_trie:
+            _scan_trie_stream(
+                self.ko_nospace_trie,
+                strip_horizontal_spaces(no_furi_cf),
+                hit_indices,
+            )
+        return [self.ordered_terms[i] for i in sorted(hit_indices)]
+
 
 def get_chapter_proofread_data(
     chapter_id: int,
@@ -1083,7 +1274,15 @@ def get_chapter_proofread_data(
 
     By default only ``status = 'approved'`` terms are returned. Set ``include_unapproved=True`` to
     also include ``status = 'translated'`` (pending review) terms; ``new`` and ``ignored`` are always excluded.
+    Uses an in-memory prefix-Trie matcher keyed by (db_path, series_id, include_unapproved, glossary_version, db_sig).
     """
+    db_key = str(Path(db_path).resolve()) if db_path is not None else "__default__"
+    status_clause = (
+        "status IN ('approved', 'translated')"
+        if include_unapproved
+        else "status = 'approved'"
+    )
+
     with db_session(db_path) as conn:
         row = conn.execute(
             """
@@ -1099,46 +1298,69 @@ def get_chapter_proofread_data(
             raise LookupError("Không tìm thấy chương.")
 
         raw_text = str(row["raw_text"] or "")
-        raw_nfkc = unicodedata.normalize("NFKC", raw_text)
         series_id = int(row["series_id"])
         source_lang = str(row["source_lang"] or "ja").lower()
 
-        status_clause = (
-            "status IN ('approved', 'translated')"
-            if include_unapproved
-            else "status = 'approved'"
-        )
-        glossary_rows = conn.execute(
+        sig_row = conn.execute(
             f"""
-            SELECT id, source_term, vi_term, reading, han_viet, english_meaning, term_type, status
+            SELECT COUNT(*) AS cnt,
+                   COALESCE(MAX(id), 0) AS max_id,
+                   COALESCE(
+                       SUM(
+                           id * (
+                               LENGTH(source_term) * 31
+                               + LENGTH(COALESCE(vi_term, '')) * 17
+                               + UNICODE(COALESCE(NULLIF(vi_term, ''), ' ')) * 7
+                               + UNICODE(status)
+                           )
+                       ),
+                       0
+                   ) AS sig_sum
             FROM glossary_terms
             WHERE series_id = ? AND {status_clause}
-            ORDER BY LENGTH(source_term) DESC, total_freq DESC
             """,
             (series_id,),
-        ).fetchall()
+        ).fetchone()
+        db_sig = (
+            int(sig_row["cnt"] or 0),
+            int(sig_row["max_id"] or 0),
+            int(sig_row["sig_sum"] or 0),
+        )
 
-    raw_nospace = strip_horizontal_spaces(raw_nfkc) if source_lang == "ko" else None
-    matched_glossary: list[dict[str, Any]] = []
-    for g in glossary_rows:
-        src = str(g["source_term"] or "")
-        if not src:
-            continue
-        if src in raw_text or glossary_term_matches_text(
-            src, raw_nfkc, source_lang, text_nospace=raw_nospace
-        ):
-            matched_glossary.append(
-                {
-                    "id": int(g["id"]),
-                    "source_term": src,
-                    "vi_term": str(g["vi_term"] or ""),
-                    "reading": str(g["reading"] or ""),
-                    "han_viet": str(g["han_viet"] or ""),
-                    "english_meaning": str(g["english_meaning"] or ""),
-                    "term_type": str(g["term_type"] or "Concept"),
-                    "status": str(g["status"]),
-                }
+        with _PROOFREAD_TRIE_LOCK:
+            ver = _GLOSSARY_VERSION_BY_SERIES.get(series_id, 0)
+            cache_key = (
+                db_key,
+                series_id,
+                bool(include_unapproved),
+                source_lang,
+                ver,
+                db_sig,
             )
+            matcher = _PROOFREAD_TRIE_CACHE.get(cache_key)
+
+        if matcher is None:
+            glossary_rows = (
+                conn.execute(
+                    f"""
+                    SELECT id, source_term, normalized_key, vi_term, reading, han_viet, english_meaning, term_type, status
+                    FROM glossary_terms
+                    WHERE series_id = ? AND {status_clause}
+                    ORDER BY LENGTH(source_term) DESC, total_freq DESC
+                    """,
+                    (series_id,),
+                ).fetchall()
+                if db_sig[0] > 0
+                else []
+            )
+            matcher = _CachedProofreadMatcher(source_lang, glossary_rows)
+            with _PROOFREAD_TRIE_LOCK:
+                if len(_PROOFREAD_TRIE_CACHE) >= _MAX_CACHED_MATCHERS:
+                    oldest_key = next(iter(_PROOFREAD_TRIE_CACHE))
+                    _PROOFREAD_TRIE_CACHE.pop(oldest_key, None)
+                _PROOFREAD_TRIE_CACHE[cache_key] = matcher
+
+    matched_glossary = matcher.match_text(raw_text)
 
     return {
         "id": int(row["id"]),

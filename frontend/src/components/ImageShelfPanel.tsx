@@ -2,6 +2,7 @@ import {
   ArrowLeftRight,
   Check,
   Copy,
+  ExternalLink,
   Image as ImageIcon,
   ImagePlus,
   Loader2,
@@ -35,6 +36,7 @@ interface ImageShelfPanelProps {
   activeChapterId?: number | null
   onClose?: () => void
   onInsertMarkdown?: (markdownTag: string) => void
+  onOpenChapter?: (item: VolumeImageItem) => void
   onNotify?: (msg: string) => void
   onError?: (msg: string) => void
   onCountChange?: (total: number) => void
@@ -67,6 +69,7 @@ export function ImageShelfPanel({
   activeChapterId = null,
   onClose,
   onInsertMarkdown,
+  onOpenChapter,
   onNotify,
   onError,
   onCountChange,
@@ -92,6 +95,15 @@ export function ImageShelfPanel({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const abortRef = useRef<AbortController | null>(null)
+  const zoomClickTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (zoomClickTimerRef.current !== null) {
+        window.clearTimeout(zoomClickTimerRef.current)
+      }
+    }
+  }, [])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchInput), 200)
@@ -424,6 +436,11 @@ export function ImageShelfPanel({
             {items.map((item) => {
               const isCopied = copiedId === item.id
               const isInserted = insertedId === item.id
+              const hasTargetChapter = Boolean(
+                item.chapter_id !== null ||
+                  item.chapter_index !== null ||
+                  item.used_in_chapters.length > 0,
+              )
               const orientLabel =
                 item.orientation === 'landscape'
                   ? 'Ngang'
@@ -434,14 +451,51 @@ export function ImageShelfPanel({
                 <article
                   key={item.id}
                   data-image-shelf-card={item.id}
+                  onDoubleClick={(e) => {
+                    if (!onOpenChapter || !hasTargetChapter) return
+                    const target = e.target as HTMLElement
+                    if (
+                      target.tagName === 'INPUT' ||
+                      target.closest('[data-toggle-image-side]')
+                    ) {
+                      return
+                    }
+                    if (zoomClickTimerRef.current !== null) {
+                      window.clearTimeout(zoomClickTimerRef.current)
+                      zoomClickTimerRef.current = null
+                    }
+                    setZoomItem(null)
+                    onOpenChapter(item)
+                  }}
+                  title={
+                    onOpenChapter && hasTargetChapter
+                      ? 'Nhấp đúp để mở chương chứa ảnh trong Hiệu đính'
+                      : undefined
+                  }
                   className="rounded-xl border border-slate-200 dark:border-zinc-800 bg-slate-50/50 dark:bg-zinc-950/60 overflow-hidden flex flex-col"
                 >
                   {/* Thumbnail + Quick side toggle */}
                   <div className="relative h-40 w-full bg-slate-100 dark:bg-zinc-950 overflow-hidden group">
                     <button
                       type="button"
-                      onClick={() => setZoomItem(item)}
-                      title="Bấm để xem ảnh lớn"
+                      onClick={() => {
+                        if (onOpenChapter && hasTargetChapter) {
+                          if (zoomClickTimerRef.current !== null) {
+                            window.clearTimeout(zoomClickTimerRef.current)
+                          }
+                          zoomClickTimerRef.current = window.setTimeout(() => {
+                            zoomClickTimerRef.current = null
+                            setZoomItem(item)
+                          }, 210)
+                        } else {
+                          setZoomItem(item)
+                        }
+                      }}
+                      title={
+                        onOpenChapter && hasTargetChapter
+                          ? 'Bấm để xem ảnh lớn · Nhấp đúp để mở chương chứa ảnh'
+                          : 'Bấm để xem ảnh lớn'
+                      }
                       className="!min-h-0 h-full w-full flex items-center justify-center cursor-zoom-in"
                     >
                       <img
@@ -536,6 +590,19 @@ export function ImageShelfPanel({
                           {isCopied ? 'Đã sao chép' : 'Sao chép mã ảnh'}
                         </span>
                       </button>
+
+                      {onOpenChapter && hasTargetChapter && (
+                        <button
+                          type="button"
+                          data-open-image-chapter={item.id}
+                          onClick={() => onOpenChapter(item)}
+                          title="Mở chương chứa ảnh"
+                          aria-label="Mở chương chứa ảnh"
+                          className="!min-h-0 p-1.5 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-600 hover:text-indigo-700 dark:bg-zinc-800 dark:hover:bg-indigo-500/20 dark:text-zinc-300 dark:hover:text-indigo-300 transition-colors cursor-pointer shrink-0"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </button>
+                      )}
 
                       {onInsertMarkdown && (
                         <button

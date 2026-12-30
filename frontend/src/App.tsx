@@ -13,6 +13,7 @@ import {
   fetchHealth,
   fetchLanAuthStatus,
   fetchSeriesList,
+  fetchVolumeChapters,
   fetchVolumes,
   getGlobalEventsUrl,
   http,
@@ -45,6 +46,7 @@ import type {
   TaskModelKey,
   ThinkingLevel,
   Volume,
+  VolumeImageItem,
 } from './types'
 
 const WORKSPACE_STORAGE_KEY = 'ln-studio-workspace-state'
@@ -306,6 +308,8 @@ export function App() {
   const [appearance, setAppearance] = useState<AppearanceSettings>(() =>
     loadAppearanceSettings(),
   )
+  const [settingsResetToken, setSettingsResetToken] = useState(0)
+  const [settingsViewportLocked, setSettingsViewportLocked] = useState(true)
 
   const handleChangeModelOverride = useCallback(
     (taskKey: TaskModelKey, modelId: string) => {
@@ -496,6 +500,10 @@ export function App() {
   }, [])
 
   const navigateToSection = useCallback((next: NavSection) => {
+    if (next === 'settings') {
+      setSettingsResetToken((n) => n + 1)
+      setSettingsViewportLocked(true)
+    }
     setActiveSection(next)
     try {
       const targetHash = `#${next}`
@@ -984,13 +992,52 @@ export function App() {
     setProofreadJumpTarget(null)
   }, [])
 
+  const handleOpenImageChapter = useCallback(
+    async (item: VolumeImageItem) => {
+      let targetChId = item.chapter_id
+      if (!targetChId && selectedVolume) {
+        const chIdx = item.chapter_index ?? item.used_in_chapters[0] ?? null
+        if (chIdx !== null) {
+          try {
+            const list = await fetchVolumeChapters(selectedVolume.id)
+            targetChId =
+              list.find((c) => c.chapter_index === chIdx)?.id ?? null
+          } catch {
+            targetChId = null
+          }
+        }
+      }
+      if (!targetChId) return
+      if (selectedVolume) {
+        handleProofreadChapterChange(selectedVolume.id, targetChId)
+      }
+      const preferredSide: 'translated' | 'raw' =
+        item.side === 'translated' ||
+        (item.used_in_tr_chapters?.length ?? 0) > 0
+          ? 'translated'
+          : 'raw'
+      setProofreadJumpTarget({
+        chapterId: targetChId,
+        side: preferredSide,
+        lineNumber: 1,
+        matchStart: 0,
+        matchEnd: 0,
+        imageFilename: item.filename,
+        token: Date.now(),
+      })
+      navigateToSection('proofread')
+    },
+    [selectedVolume, handleProofreadChapterChange, navigateToSection],
+  )
+
   const isViewportLockedTab =
     !viewport.unlockViewportHeight &&
     (activeSection === 'chapters' ||
       activeSection === 'glossary' ||
       activeSection === 'characters' ||
       activeSection === 'translate' ||
-      activeSection === 'proofread')
+      activeSection === 'proofread' ||
+      (activeSection === 'settings' && settingsViewportLocked))
 
   if (lanRequiresPin) {
     return (
@@ -1136,6 +1183,7 @@ export function App() {
                 selectedVolume={selectedVolume}
                 onBackToDashboard={() => navigateToSection('dashboard')}
                 onRefreshVolumes={refreshVolumes}
+                onOpenImageChapter={(img) => void handleOpenImageChapter(img)}
                 onNotifySystem={pushNotification}
               />
             )}
@@ -1227,6 +1275,8 @@ export function App() {
                 selectedSeries={selectedSeries}
                 appearance={appearance}
                 onChangeAppearance={setAppearance}
+                resetToAppearanceToken={settingsResetToken}
+                onViewportLockChange={setSettingsViewportLocked}
                 onSaveStateChange={setGlobalSaveState}
                 onNotifySystem={pushNotification}
               />

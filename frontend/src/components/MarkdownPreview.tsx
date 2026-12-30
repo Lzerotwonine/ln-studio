@@ -172,14 +172,14 @@ export function MarkdownPreview({
     null,
   )
 
-  const trimmed = (content || '').trim()
-  if (!trimmed) {
+  const rawNormalized = (content || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  if (!rawNormalized.trim()) {
     return (
       <div className="p-6 text-sm text-slate-400 italic">{emptyPlaceholder}</div>
     )
   }
 
-  const lines = trimmed.replace(/\r\n/g, '\n').split('\n')
+  const lines = rawNormalized.split('\n')
   const matchCounter = { current: 0 }
   let paraCounter = 0
   const searchRe = compilePreviewSearch(
@@ -200,6 +200,7 @@ export function MarkdownPreview({
           if (!line) return null
           const curParaIdx = ++paraCounter
 
+          const sourceLine = idx + 1
           const imgMatch = line.match(IMAGE_LINE_RE)
           if (imgMatch) {
             const alt = imgMatch[1] || 'Minh họa'
@@ -208,6 +209,7 @@ export function MarkdownPreview({
               <figure
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="my-5 flex flex-col items-center gap-1.5"
               >
                 <button
@@ -235,6 +237,7 @@ export function MarkdownPreview({
               <p
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="text-center tracking-[0.35em] text-slate-400 dark:text-zinc-500 my-4 select-none"
               >
                 {line}
@@ -247,6 +250,7 @@ export function MarkdownPreview({
               <hr
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="my-5 border-slate-200 dark:border-zinc-800"
               />
             )
@@ -257,6 +261,7 @@ export function MarkdownPreview({
               <h3
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="text-lg font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
                 {renderInlineMarkdown(line.slice(4), searchRe, matchCounter, activeSearchIndex, idx)}
@@ -269,6 +274,7 @@ export function MarkdownPreview({
               <h2
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="text-xl font-bold text-slate-900 dark:text-zinc-100 pt-2"
               >
                 {renderInlineMarkdown(line.slice(3), searchRe, matchCounter, activeSearchIndex, idx)}
@@ -281,6 +287,7 @@ export function MarkdownPreview({
               <h1
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="text-2xl font-bold text-center text-slate-900 dark:text-zinc-100 py-2"
               >
                 {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
@@ -293,6 +300,7 @@ export function MarkdownPreview({
               <blockquote
                 key={idx}
                 data-para-idx={curParaIdx}
+                data-source-line={sourceLine}
                 className="pl-4 border-l-3 border-indigo-400/70 italic text-slate-600 dark:text-zinc-300"
               >
                 {renderInlineMarkdown(line.slice(2), searchRe, matchCounter, activeSearchIndex, idx)}
@@ -301,7 +309,12 @@ export function MarkdownPreview({
           }
 
           return (
-            <p key={idx} data-para-idx={curParaIdx} className="indent-6 text-justify">
+            <p
+              key={idx}
+              data-para-idx={curParaIdx}
+              data-source-line={sourceLine}
+              className="indent-6 text-justify"
+            >
               {renderInlineMarkdown(line, searchRe, matchCounter, activeSearchIndex, idx)}
             </p>
           )

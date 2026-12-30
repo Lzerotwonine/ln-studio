@@ -47,6 +47,7 @@ import { TableLoadingBar } from '../components/TableLoadingBar'
 import {
   type AlignmentWidgetSpec,
   type EditorSelectionRange,
+  type SourceLineViewportAnchor,
   TranslationCodeEditor,
   type TranslationCodeEditorHandle,
 } from '../components/TranslationCodeEditor'
@@ -98,11 +99,12 @@ import type {
   ProofreadSearchSnapshot,
   Series,
   Volume,
+  VolumeImageItem,
 } from '../types'
 import {
   GLOSSARY_STATUS_META,
   TERM_TYPES,
-  formatChapterDisplayTitle,
+  formatChapterDisplayLabel,
 } from '../types'
 
 interface ProofreadTabProps {
@@ -293,8 +295,6 @@ interface RawMarkdownLineRowProps {
   isJumpFlashed: boolean
   searchSpans?: RawLineSearchSpan[]
   activeSearchNorm: number
-  onHoverTerm: (term: GlossaryHighlightItem, rect: DOMRect, pinned?: boolean) => void
-  onLeaveTerm: () => void
 }
 
 const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
@@ -303,13 +303,12 @@ const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
   isJumpFlashed,
   searchSpans,
   activeSearchNorm,
-  onHoverTerm,
-  onLeaveTerm,
 }: RawMarkdownLineRowProps) {
   if (lineObj.segments.length === 0) {
     return (
       <div
         data-raw-line={lineObj.lineNumber}
+        data-source-line={lineObj.lineNumber}
         className="flex items-stretch h-[1.75em]"
       >
         <span
@@ -353,14 +352,7 @@ const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
         <mark
           key={idx}
           data-glossary-term={seg.term.source_term}
-          onMouseEnter={(e) =>
-            onHoverTerm(seg.term!, e.currentTarget.getBoundingClientRect(), false)
-          }
-          onMouseLeave={onLeaveTerm}
-          onClick={(e) => {
-            e.stopPropagation()
-            onHoverTerm(seg.term!, e.currentTarget.getBoundingClientRect(), true)
-          }}
+          data-glossary-id={seg.term.id}
           className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
         >
           {seg.text}
@@ -443,14 +435,7 @@ const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
           <mark
             key={`u-${i}`}
             data-glossary-term={termObj.source_term}
-            onMouseEnter={(ev) =>
-              onHoverTerm(termObj, ev.currentTarget.getBoundingClientRect(), false)
-            }
-            onMouseLeave={onLeaveTerm}
-            onClick={(ev) => {
-              ev.stopPropagation()
-              onHoverTerm(termObj, ev.currentTarget.getBoundingClientRect(), true)
-            }}
+            data-glossary-id={termObj.id}
             className="rounded px-0.5 bg-amber-200/60 dark:bg-amber-500/25 text-inherit border-b border-amber-500/70 cursor-pointer transition-colors hover:bg-amber-300/80 dark:hover:bg-amber-500/40"
           >
             {inner}
@@ -466,6 +451,7 @@ const RawMarkdownLineRow = React.memo(function RawMarkdownLineRow({
   return (
     <div
       data-raw-line={lineObj.lineNumber}
+      data-source-line={lineObj.lineNumber}
       data-raw-para-idx={lineObj.paraIdx ?? undefined}
       data-para-idx={lineObj.paraIdx !== null ? lineObj.paraIdx + 1 : undefined}
       title={diffInfo?.reason}
@@ -864,6 +850,72 @@ function scrollDomContainerToParaIdx(
   return true
 }
 
+function captureDomSourceLineAnchor(
+  container: HTMLElement | null,
+  root?: HTMLElement | null,
+): SourceLineViewportAnchor | null {
+  if (!container) return null
+  const host = root ?? container
+  const cRect = container.getBoundingClientRect()
+  const nodes = host.querySelectorAll<HTMLElement>('[data-source-line]')
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i]
+    const r = el.getBoundingClientRect()
+    if (r.bottom > cRect.top + 3) {
+      const ln = Number(el.dataset.sourceLine)
+      if (Number.isFinite(ln) && ln >= 1) {
+        const h = Math.max(1, r.height)
+        const scrolledPast = Math.max(0, cRect.top - r.top)
+        return {
+          sourceLine: ln,
+          ratioInBlock: Math.min(1, scrolledPast / h),
+          offsetInViewport: r.top - cRect.top,
+        }
+      }
+    }
+  }
+  return null
+}
+
+function scrollDomContainerToSourceLineAnchor(
+  container: HTMLElement | null,
+  anchor: SourceLineViewportAnchor,
+  root?: HTMLElement | null,
+): boolean {
+  if (!container) return false
+  const host = root ?? container
+  const targetLine = Math.max(1, Math.round(anchor.sourceLine))
+  let target = host.querySelector<HTMLElement>(
+    `[data-source-line="${targetLine}"]`,
+  )
+  if (!target) {
+    const all = host.querySelectorAll<HTMLElement>('[data-source-line]')
+    let best: HTMLElement | null = null
+    let bestDist = Infinity
+    all.forEach((el) => {
+      const ln = Number(el.dataset.sourceLine)
+      if (Number.isFinite(ln)) {
+        const d = Math.abs(ln - targetLine)
+        if (d < bestDist) {
+          bestDist = d
+          best = el
+        }
+      }
+    })
+    target = best
+  }
+  if (!target) return false
+  const cRect = container.getBoundingClientRect()
+  const elRect = target.getBoundingClientRect()
+  const extra =
+    anchor.ratioInBlock > 0
+      ? Math.round(elRect.height * Math.min(1, anchor.ratioInBlock))
+      : -Math.max(0, Math.round(anchor.offsetInViewport))
+  const nextTop = container.scrollTop + (elRect.top - cRect.top) + extra
+  container.scrollTop = Math.max(0, Math.round(nextTop))
+  return true
+}
+
 function getActiveSearchWidgetClearance(
   container: HTMLElement | null,
   side?: 'raw' | 'translated',
@@ -949,11 +1001,18 @@ export function ProofreadTab({
   const [activeChapterId, setActiveChapterId] = useState<number | null>(
     () => resolvedInitialChapterId,
   )
+  const activeChapterIdRef = useRef<number | null>(resolvedInitialChapterId)
+  activeChapterIdRef.current = activeChapterId
   const initialChapterIdRef = useRef<number | null>(initialChapterId)
   initialChapterIdRef.current = initialChapterId
   const [chapterData, setChapterData] = useState<ChapterProofreadData | null>(
     () => initialCachedChapterData ?? null,
   )
+  const chapterDataIdRef = useRef<number | null>(
+    initialCachedChapterData?.id ?? null,
+  )
+  chapterDataIdRef.current = chapterData?.id ?? null
+  const [externalDocRev, setExternalDocRev] = useState(0)
   const [loadingChapter, setLoadingChapter] = useState(false)
   const chapterLoadSeqRef = useRef(0)
   const chapterAbortRef = useRef<AbortController | null>(null)
@@ -1038,6 +1097,10 @@ export function ProofreadTab({
   const trTopPadRef = useRef(0)
   const rawSpacersRef = useRef<Record<number, RawAlignmentSpacer[]>>({})
   const trWidgetsRef = useRef<AlignmentWidgetSpec[]>([])
+  const rawMeasuredCacheRef = useRef<{
+    sig: string
+    heights: Record<number, number>
+  }>({ sig: '', heights: {} })
   const trMeasuredCacheRef = useRef<{
     sig: string
     heights: Record<number, number>
@@ -1071,19 +1134,50 @@ export function ProofreadTab({
     trScrollTop: number
     anchorParaIdx?: number | null
     anchorOffsetPx?: number
+    rawSourceAnchor?: SourceLineViewportAnchor | null
+    trSourceAnchor?: SourceLineViewportAnchor | null
     target?: 'both' | 'raw' | 'tr'
   } | null>(
-    restoreContext
-      ? {
+    (() => {
+      if (restoreContext) {
+        return {
           chapterId: restoreContext.chapterId,
           rawScrollTop: restoreContext.rawScrollTop,
           trScrollTop: restoreContext.trScrollTop,
           anchorParaIdx: restoreContext.anchorParaIdx ?? null,
           anchorOffsetPx: restoreContext.anchorOffsetPx ?? 0,
-          target: 'both',
+          target: 'both' as const,
         }
-      : null,
+      }
+      const savedInit = loadChapterScrollPositions(
+        resolvedInitialChapterId,
+        selectedVolume?.id ?? null,
+      )
+      if (
+        savedInit &&
+        (savedInit.rawScrollTop > 0 ||
+          savedInit.trScrollTop > 0 ||
+          (savedInit.anchorParaIdx ?? 1) > 1)
+      ) {
+        return {
+          chapterId: resolvedInitialChapterId,
+          rawScrollTop: savedInit.rawScrollTop,
+          trScrollTop: savedInit.trScrollTop,
+          anchorParaIdx: savedInit.anchorParaIdx ?? null,
+          anchorOffsetPx: savedInit.anchorOffsetPx ?? 0,
+          target: 'both' as const,
+        }
+      }
+      return null
+    })(),
   )
+  const userInteractedRef = useRef(false)
+  const autoSaveTimerRef = useRef<number | null>(null)
+  const saveSeqRef = useRef(0)
+  const lastSelfSaveRef = useRef<{ chapterId: number | null; at: number }>({
+    chapterId: null,
+    at: 0,
+  })
   const explicitChapterSwitchRef = useRef(false)
   const [jumpFlashRawLine, setJumpFlashRawLine] = useState<number | null>(null)
   const jumpFlashTimerRef = useRef<number | null>(null)
@@ -1123,6 +1217,7 @@ export function ProofreadTab({
   savedTitleRef.current = savedTitle
   const [saveState, setSaveState] = useState<SaveState>('saved')
   const pendingJumpRef = useRef<ProofreadJumpTarget | null>(null)
+  const [localJumpNonce, setLocalJumpNonce] = useState(0)
   const lastExecutedJumpTokenRef = useRef<number>(0)
   const activeJumpCancelRef = useRef<(() => void) | null>(null)
   const prevSilentReloadRef = useRef<number>(silentReloadToken)
@@ -1601,6 +1696,9 @@ export function ProofreadTab({
       if (jumpFlashTimerRef.current) {
         window.clearTimeout(jumpFlashTimerRef.current)
       }
+      if (autoSaveTimerRef.current) {
+        window.clearTimeout(autoSaveTimerRef.current)
+      }
       activeJumpCancelRef.current?.()
       activeJumpCancelRef.current = null
     }
@@ -1665,9 +1763,13 @@ export function ProofreadTab({
             `proofread:ch:${nextId}:${suffix}`,
           )
           if (cachedCh) {
+            chapterDataIdRef.current = cachedCh.id
             setChapterData(cachedCh)
             setDraftText(cachedCh.translated_text)
             setSavedText(cachedCh.translated_text)
+            setDraftTitle(cachedCh.translated_title ?? '')
+            setSavedTitle(cachedCh.translated_title ?? '')
+            setExternalDocRev((r) => r + 1)
             setSaveState('saved')
           }
         }
@@ -1722,16 +1824,36 @@ export function ProofreadTab({
       chapterAbortRef.current = ctrl
       const seq = ++chapterLoadSeqRef.current
       const chKey = `proofread:ch:${chapterId}:${useUnapproved ? 'with_translated' : 'approved'}`
+      const alreadyHydratedThisChapter =
+        chapterDataIdRef.current === chapterId
       const cached = !silent ? getCached<ChapterProofreadData>(chKey) : undefined
-      if (cached) {
-        setChapterData((prev) => (isDataEqual(prev, cached) ? prev : cached))
+      if (!silent) {
+        userInteractedRef.current = false
+      }
+      const isSameChapterPayload = (
+        a: ChapterProofreadData | null,
+        b: ChapterProofreadData,
+      ) =>
+        a !== null &&
+        a.id === b.id &&
+        a.updated_at === b.updated_at &&
+        a.raw_text === b.raw_text &&
+        a.translated_text === b.translated_text &&
+        a.translated_title === b.translated_title &&
+        a.glossary_highlights.length === b.glossary_highlights.length
+      if (cached && !alreadyHydratedThisChapter) {
+        chapterDataIdRef.current = cached.id
+        setChapterData((prev) =>
+          isSameChapterPayload(prev, cached) ? prev : cached,
+        )
         setDraftText(cached.translated_text)
         setSavedText(cached.translated_text)
         setDraftTitle(cached.translated_title ?? '')
         setSavedTitle(cached.translated_title ?? '')
+        setExternalDocRev((r) => r + 1)
         setSaveState('saved')
       }
-      if (!silent) {
+      if (!silent && !alreadyHydratedThisChapter && !cached) {
         setLoadingChapter(true)
         setSelectionInfo(null)
         setHoveredTerm(null)
@@ -1740,12 +1862,51 @@ export function ProofreadTab({
         trTopPadRef.current = 0
         setRawTopPadPx(0)
         setTrTopPadPx(0)
-        if (!cached) {
-          rawSpacersRef.current = {}
-          trWidgetsRef.current = []
-          trMeasuredCacheRef.current = { sig: '', heights: {} }
-          setRawSpacersByLine({})
-          setTrAlignmentWidgets([])
+        rawSpacersRef.current = {}
+        trWidgetsRef.current = []
+        trMeasuredCacheRef.current = { sig: '', heights: {} }
+        setRawSpacersByLine({})
+        setTrAlignmentWidgets([])
+      } else if (!silent) {
+        setLoadingChapter(true)
+        setSelectionInfo(null)
+        setHoveredTerm(null)
+        setRawSelPopover(null)
+        if (!alreadyHydratedThisChapter) {
+          rawTopPadRef.current = 0
+          trTopPadRef.current = 0
+          setRawTopPadPx(0)
+          setTrTopPadPx(0)
+        }
+      }
+      // If cached chapter data is present immediately, schedule synchronous scroll restore BEFORE network finishes
+      if (!silent && (cached || alreadyHydratedThisChapter) && !pendingJumpRef.current) {
+        if (explicitChapterSwitchRef.current) {
+          explicitChapterSwitchRef.current = false
+          pendingScrollRestoreRef.current = {
+            chapterId,
+            rawScrollTop: 0,
+            trScrollTop: 0,
+            anchorParaIdx: 1,
+            anchorOffsetPx: 0,
+            target: 'both',
+          }
+        } else if (
+          !pendingScrollRestoreRef.current ||
+          (pendingScrollRestoreRef.current.chapterId !== null &&
+            pendingScrollRestoreRef.current.chapterId !== chapterId)
+        ) {
+          const saved = loadChapterScrollPositions(chapterId, volumeId)
+          if (saved) {
+            pendingScrollRestoreRef.current = {
+              chapterId,
+              rawScrollTop: saved.rawScrollTop,
+              trScrollTop: saved.trScrollTop,
+              anchorParaIdx: saved.anchorParaIdx ?? null,
+              anchorOffsetPx: saved.anchorOffsetPx ?? 0,
+              target: 'both',
+            }
+          }
         }
       }
       setErrorMsg(null)
@@ -1756,13 +1917,17 @@ export function ProofreadTab({
         })
         if (seq !== chapterLoadSeqRef.current || ctrl.signal.aborted) return
         setCached(chKey, data)
+        const isSameLoadedChapter = chapterDataIdRef.current === chapterId
         const userHasUnsavedEdits =
-          (Boolean(cached) || silent) &&
-          chapterData?.id === chapterId &&
+          isSameLoadedChapter &&
           (draftTextRef.current !== savedTextRef.current ||
             draftTitleRef.current !== savedTitleRef.current)
-        setChapterData((prev) => (isDataEqual(prev, data) ? prev : data))
+        chapterDataIdRef.current = data.id
+        setChapterData((prev) =>
+          isSameChapterPayload(prev, data) ? prev : data,
+        )
         if (!userHasUnsavedEdits) {
+          const textChanged = draftTextRef.current !== data.translated_text
           setDraftText((prev) =>
             prev === data.translated_text ? prev : data.translated_text,
           )
@@ -1772,10 +1937,20 @@ export function ProofreadTab({
           const nextT = data.translated_title ?? ''
           setDraftTitle((prev) => (prev === nextT ? prev : nextT))
           setSavedTitle((prev) => (prev === nextT ? prev : nextT))
+          if (textChanged || !isSameLoadedChapter) {
+            setExternalDocRev((r) => r + 1)
+          }
           setSaveState('saved')
         }
 
-        if (!silent && !pendingJumpRef.current) {
+        // Only queue post-network scroll restore on true cold load (never yank scroll if already hydrated or user scrolled!)
+        if (
+          !silent &&
+          !cached &&
+          !alreadyHydratedThisChapter &&
+          !userInteractedRef.current &&
+          !pendingJumpRef.current
+        ) {
           if (explicitChapterSwitchRef.current) {
             explicitChapterSwitchRef.current = false
             pendingScrollRestoreRef.current = {
@@ -1822,15 +1997,21 @@ export function ProofreadTab({
     }
   }, [activeChapterId, loadChapterData])
 
-  // Persist helper (saves translated_text & translated_title together)
+  // Persist helper (saves translated_text & translated_title together, race-safe against concurrent edits)
   const commitSave = useCallback(
     async (
       chapterId: number,
       textToSave: string,
       titleToSave?: string,
     ) => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
       const effectiveTitle =
         titleToSave !== undefined ? titleToSave : draftTitleRef.current
+      const thisSeq = ++saveSeqRef.current
+      lastSelfSaveRef.current = { chapterId, at: Date.now() }
       setSaveState('saving')
       try {
         const res = await saveChapterTranslation(
@@ -1839,15 +2020,28 @@ export function ProofreadTab({
           null,
           effectiveTitle,
         )
+        lastSelfSaveRef.current = { chapterId, at: Date.now() }
         const persistedTitle = res.translated_title ?? effectiveTitle.trim()
-        setSavedText(textToSave)
-        setSavedTitle(persistedTitle)
-        setSaveState('saved')
+        if (activeChapterIdRef.current === chapterId) {
+          savedTextRef.current = textToSave
+          savedTitleRef.current = persistedTitle
+          setSavedText(textToSave)
+          setSavedTitle(persistedTitle)
+          const stillClean =
+            thisSeq === saveSeqRef.current &&
+            draftTextRef.current === textToSave &&
+            (draftTitleRef.current === effectiveTitle ||
+              draftTitleRef.current === persistedTitle)
+          setSaveState(stillClean ? 'saved' : 'dirty')
+        }
         setChapterData((prev) => {
           if (!prev || prev.id !== chapterId) return prev
           const updated = {
             ...prev,
-            translated_text: textToSave,
+            translated_text:
+              draftTextRef.current === textToSave
+                ? textToSave
+                : prev.translated_text,
             translated_title: persistedTitle,
             char_ratio: res.char_ratio,
             status: res.status as ChapterProofreadData['status'],
@@ -1855,7 +2049,10 @@ export function ProofreadTab({
           const suffix = includeUnapprovedRef.current
             ? 'with_translated'
             : 'approved'
-          setCached(`proofread:ch:${chapterId}:${suffix}`, updated)
+          setCached(
+            `proofread:ch:${chapterId}:${suffix}`,
+            { ...updated, translated_text: textToSave },
+          )
           return updated
         })
         setChapters((prev) =>
@@ -1871,36 +2068,62 @@ export function ProofreadTab({
         }
         onChapterSaved?.(chapterId)
       } catch (err) {
-        setSaveState('error')
-        setErrorMsg(extractErrorMessage(err))
+        if (thisSeq === saveSeqRef.current) {
+          setSaveState('error')
+          setErrorMsg(extractErrorMessage(err))
+        }
       }
     },
     [volumeId, onChapterSaved],
   )
 
-  // Debounced auto-save after 1.5s of idle typing
+  const flushSaveNow = useCallback(() => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current)
+      autoSaveTimerRef.current = null
+    }
+    const chId = activeChapterIdRef.current
+    if (chId === null) return
+    const curText = draftTextRef.current
+    const curTitle = draftTitleRef.current
+    if (
+      curText !== savedTextRef.current ||
+      curTitle !== savedTitleRef.current ||
+      saveState === 'dirty' ||
+      saveState === 'error'
+    ) {
+      void commitSave(chId, curText, curTitle)
+    }
+  }, [commitSave, saveState])
+
+  // Debounced auto-save after 1.5s of idle typing (stored in autoSaveTimerRef so Lưu ngay cancels it cleanly)
   useEffect(() => {
     if (activeChapterId === null) return
     if (draftText === savedText && draftTitle === savedTitle) return
 
     setSaveState('dirty')
-    const timer = window.setTimeout(() => {
-      void commitSave(activeChapterId, draftText, draftTitle)
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current)
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null
+      const chId = activeChapterIdRef.current
+      if (chId !== null) {
+        void commitSave(chId, draftTextRef.current, draftTitleRef.current)
+      }
     }, 1500)
 
-    return () => window.clearTimeout(timer)
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current)
+        autoSaveTimerRef.current = null
+      }
+    }
   }, [draftText, savedText, draftTitle, savedTitle, activeChapterId, commitSave])
 
-  // Sync save state to Global Save Indicator in TopHeader
+  // Sync save state to Global Save Indicator in TopHeader (always ref-fresh, zero stale closure)
   const manualSaveNowRef = useRef<() => void>(() => {})
-  manualSaveNowRef.current = () => {
-    if (
-      activeChapterId !== null &&
-      (draftText !== savedText || draftTitle !== savedTitle)
-    ) {
-      void commitSave(activeChapterId, draftText, draftTitle)
-    }
-  }
+  manualSaveNowRef.current = flushSaveNow
   useEffect(() => {
     if (!onSaveStateChange) return
     if (saveState === 'saving') {
@@ -1927,11 +2150,12 @@ export function ProofreadTab({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 's') {
         if (
-          activeChapterId !== null &&
-          (draftText !== savedText || draftTitle !== savedTitle)
+          activeChapterIdRef.current !== null &&
+          (draftTextRef.current !== savedTextRef.current ||
+            draftTitleRef.current !== savedTitleRef.current)
         ) {
           e.preventDefault()
-          void commitSave(activeChapterId, draftText, draftTitle)
+          manualSaveNowRef.current()
         }
         return
       }
@@ -2174,17 +2398,54 @@ export function ProofreadTab({
     const editor = editorRef.current
     if (!rawHost || !editor || rawHost.clientWidth < 100) return
 
-    // 1. Measure pure Raw line heights (spacers are siblings outside [data-raw-line], never included)
-    const rawLineHeights: Record<number, number> = {}
-    const rawLineEls =
-      rawHost.querySelectorAll<HTMLElement>('[data-raw-line]')
-    if (rawLineEls.length === 0) return
-    rawLineEls.forEach((el) => {
-      const ln = Number(el.dataset.rawLine)
-      if (Number.isFinite(ln) && ln >= 1) {
-        rawLineHeights[ln] = el.getBoundingClientRect().height
+    // 1. Measure pure Raw line heights via cached offscreen mirror + live in-viewport DOM overrides
+    //    (avoids 1,261 forced layout reflows on every chapter switch / scroll!)
+    const rawLines = rawMarkdownLines.map((l) => l.rawText)
+    if (rawLines.length === 0) return
+    const rawCS = window.getComputedStyle(rawHost)
+    const rawPadL = Number.parseFloat(rawCS.paddingLeft) || 4
+    const rawPadR = Number.parseFloat(rawCS.paddingRight) || 18
+    // 44px gutter + 10px mr-2.5 = 54px before text body
+    const rawTextWidth = Math.max(
+      120,
+      rawHost.getBoundingClientRect().width - rawPadL - rawPadR - 54,
+    )
+    const rawWidthBucket = Math.round(rawTextWidth)
+    const rawCacheSig = `${chapterData.id}|${fontSize}|${rawWidthBucket}|${rawLines.length}`
+    if (rawMeasuredCacheRef.current.sig !== rawCacheSig) {
+      rawMeasuredCacheRef.current = { sig: rawCacheSig, heights: {} }
+    }
+    const rawLineHeights: Record<number, number> = measureLinesOffscreen(
+      rawLines,
+      {
+        width: rawTextWidth,
+        fontFamily: rawCS.fontFamily,
+        fontSize,
+        lineHeight: rawCS.lineHeight || '1.75',
+      },
+    )
+    const rawCachedMap = rawMeasuredCacheRef.current.heights
+    for (const key of Object.keys(rawCachedMap)) {
+      rawLineHeights[Number(key)] = rawCachedMap[Number(key)]
+    }
+    // Override only visible viewport Raw lines from live DOM (~35 rows max -> < 1ms)
+    const scrollerForRaw = sharedScrollRef.current ?? rawScrollRef.current
+    if (scrollerForRaw) {
+      const cRect = scrollerForRaw.getBoundingClientRect()
+      const rawLineEls =
+        rawHost.querySelectorAll<HTMLElement>('[data-raw-line]')
+      for (let i = 0; i < rawLineEls.length; i++) {
+        const el = rawLineEls[i]
+        const r = el.getBoundingClientRect()
+        if (r.bottom < cRect.top - 120) continue
+        if (r.top > cRect.bottom + 120) break
+        const ln = Number(el.dataset.rawLine)
+        if (Number.isFinite(ln) && ln >= 1 && r.height > 1) {
+          rawLineHeights[ln] = r.height
+          rawCachedMap[ln] = r.height
+        }
       }
-    })
+    }
 
     // 2. Measure ALL Translated line heights using exact width-matched offscreen DOM mirror,
     //    then merge cached & live real CM6 DOM line heights so every visited line is 100% exact
@@ -3069,10 +3330,8 @@ export function ProofreadTab({
   }, [])
 
   const handleRequestEditorSave = useCallback(() => {
-    if (activeChapterId !== null && draftText !== savedText) {
-      void commitSave(activeChapterId, draftText)
-    }
-  }, [activeChapterId, draftText, savedText, commitSave])
+    manualSaveNowRef.current()
+  }, [])
 
   const getTranslatedScrollElement = useCallback((): HTMLElement | null => {
     if (unifiedScrollActive) return sharedScrollRef.current
@@ -3094,6 +3353,56 @@ export function ProofreadTab({
       }, releaseMs)
     },
     [],
+  )
+
+  // Keep viewport anchored at the start of the pasted/inserted block when inserting multi-line text near line 1 (e.g. before ▼1)
+  const handleMultiLinePasteNearTop = useCallback(
+    (startLine: number) => {
+      pendingAnchorRef.current = null
+      lastStableAnchorRef.current = null
+      jumpLockUntilRef.current = Date.now() + 360
+      if (rawTopPadRef.current !== 0 || trTopPadRef.current !== 0) {
+        rawTopPadRef.current = 0
+        trTopPadRef.current = 0
+        setRawTopPadPx(0)
+        setTrTopPadPx(0)
+      }
+      const targetAnchor: SourceLineViewportAnchor = {
+        sourceLine: Math.max(1, startLine),
+        ratioInBlock: 0,
+        offsetInViewport: 0,
+      }
+      const pinToPasteTop = () => {
+        lockScrollDriver('programmatic', 240)
+        if (unifiedScrollActive && sharedScrollRef.current) {
+          if (startLine <= 1) {
+            sharedScrollRef.current.scrollTop = 0
+          } else {
+            editorRef.current?.scrollToSourceLineAnchor(
+              targetAnchor,
+              sharedScrollRef.current,
+            )
+          }
+          editorRef.current?.requestMeasure()
+        } else if (startLine <= 1) {
+          editorRef.current?.setScrollTop(0)
+        } else {
+          editorRef.current?.scrollToSourceLineAnchor(targetAnchor)
+        }
+      }
+      pinToPasteTop()
+      window.requestAnimationFrame(() => {
+        pinToPasteTop()
+        window.requestAnimationFrame(() => {
+          computeAlignmentSpacersRef.current()
+          pinToPasteTop()
+        })
+      })
+      window.setTimeout(() => {
+        pinToPasteTop()
+      }, 180)
+    },
+    [unifiedScrollActive, lockScrollDriver],
   )
 
   const scheduleScrollPersist = useCallback(() => {
@@ -3249,11 +3558,24 @@ export function ProofreadTab({
     getTranslatedScrollElement,
   ])
 
-  // Switch Translated viewMode (Soạn thảo <-> Xem trước) while preserving exact paragraph position
+  // Switch Translated viewMode (Soạn thảo <-> Xem trước) while preserving exact data-source-line position
   const handleChangeViewMode = useCallback(
     (nextMode: 'edit' | 'preview') => {
       if (nextMode === viewMode) return
       const trEl = getTranslatedScrollElement()
+      const rawScroller = unifiedScrollActive
+        ? sharedScrollRef.current
+        : rawScrollRef.current
+      const trSourceAnchor =
+        viewMode === 'edit'
+          ? (editorRef.current?.getFirstVisibleSourceLineAnchor(
+              unifiedScrollActive ? sharedScrollRef.current : trEl,
+            ) ?? null)
+          : captureDomSourceLineAnchor(previewScrollRef.current)
+      const rawSourceAnchor = captureDomSourceLineAnchor(
+        rawScroller,
+        rawViewMode === 'markdown' ? rawContentRef.current : rawScroller,
+      )
       const anchor =
         viewMode === 'edit'
           ? (editorRef.current?.getFirstVisibleParaAnchor(
@@ -3266,26 +3588,40 @@ export function ProofreadTab({
       const trTop = unifiedScrollActive
         ? rawTop
         : (trEl?.scrollTop ?? 0)
+      userInteractedRef.current = false
       pendingScrollRestoreRef.current = {
         chapterId: activeChapterId,
         rawScrollTop: rawTop,
         trScrollTop: trTop,
         anchorParaIdx: anchor?.paraIdx ?? null,
         anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+        rawSourceAnchor,
+        trSourceAnchor,
         target: unifiedScrollActive || nextMode === 'edit' ? 'both' : 'tr',
       }
       setViewMode(nextMode)
     },
-    [viewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
+    [viewMode, rawViewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
   )
 
-  // Switch Raw viewMode (Markdown <-> Bản đọc) while preserving exact paragraph position
+  // Switch Raw viewMode (Markdown <-> Bản đọc) while preserving exact data-source-line position
   const handleChangeRawViewMode = useCallback(
     (nextMode: RawViewMode) => {
       if (nextMode === rawViewMode) return
       const rawScroller = unifiedScrollActive
         ? sharedScrollRef.current
         : rawScrollRef.current
+      const trEl = getTranslatedScrollElement()
+      const rawSourceAnchor = captureDomSourceLineAnchor(
+        rawScroller,
+        rawViewMode === 'markdown' ? rawContentRef.current : rawScroller,
+      )
+      const trSourceAnchor =
+        viewMode === 'edit'
+          ? (editorRef.current?.getFirstVisibleSourceLineAnchor(
+              unifiedScrollActive ? sharedScrollRef.current : trEl,
+            ) ?? null)
+          : captureDomSourceLineAnchor(previewScrollRef.current)
       const anchor = captureDomParaAnchor(
         rawScroller,
         rawViewMode === 'markdown' ? rawContentRef.current : rawScroller,
@@ -3293,38 +3629,54 @@ export function ProofreadTab({
       const rawTop = rawScroller?.scrollTop ?? 0
       const trTop = unifiedScrollActive
         ? rawTop
-        : (getTranslatedScrollElement()?.scrollTop ?? rawTop)
+        : (trEl?.scrollTop ?? rawTop)
+      userInteractedRef.current = false
       pendingScrollRestoreRef.current = {
         chapterId: activeChapterId,
         rawScrollTop: rawTop,
         trScrollTop: trTop,
         anchorParaIdx: anchor?.paraIdx ?? null,
         anchorOffsetPx: anchor?.offsetInViewport ?? 0,
+        rawSourceAnchor,
+        trSourceAnchor,
         target: unifiedScrollActive || nextMode === 'markdown' ? 'both' : 'raw',
       }
       setRawViewMode(nextMode)
     },
-    [rawViewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
+    [rawViewMode, viewMode, unifiedScrollActive, activeChapterId, getTranslatedScrollElement],
   )
 
-  // Apply pending scroll restoration once chapter content / scroll mode / view mode is rendered
-  useEffect(() => {
-    if (loadingChapter || !chapterData || pendingJumpRef.current) return
+  // Apply pending scroll restoration synchronously before paint (useLayoutEffect -> 0 flash at line 1!)
+  useLayoutEffect(() => {
+    if (!chapterData || pendingJumpRef.current) return
     const pending = pendingScrollRestoreRef.current
     if (!pending) return
     if (pending.chapterId !== null && pending.chapterId !== chapterData.id) {
       return
     }
     pendingScrollRestoreRef.current = null
+    userInteractedRef.current = false
 
     const apply = (triggerVerify: boolean) => {
-      if (pendingJumpRef.current) return
+      if (pendingJumpRef.current || userInteractedRef.current) return
       lockScrollDriver('programmatic', 220)
 
       if (unifiedScrollActive && sharedScrollRef.current) {
         const scroller = sharedScrollRef.current
         let positioned = false
-        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+        if (pending.rawSourceAnchor) {
+          positioned = scrollDomContainerToSourceLineAnchor(
+            scroller,
+            pending.rawSourceAnchor,
+            rawContentRef.current,
+          )
+        } else if (pending.trSourceAnchor && editorRef.current) {
+          positioned = editorRef.current.scrollToSourceLineAnchor(
+            pending.trSourceAnchor,
+            scroller,
+          )
+        }
+        if (!positioned && pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
           positioned = scrollDomContainerToParaIdx(
             scroller,
             pending.anchorParaIdx,
@@ -3350,16 +3702,22 @@ export function ProofreadTab({
       const applyTr = pending.target !== 'raw'
 
       if (applyRaw && rawScrollRef.current) {
+        const rawRoot =
+          rawViewMode === 'markdown' ? rawContentRef.current : rawScrollRef.current
         let positioned = false
-        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+        if (pending.rawSourceAnchor) {
+          positioned = scrollDomContainerToSourceLineAnchor(
+            rawScrollRef.current,
+            pending.rawSourceAnchor,
+            rawRoot,
+          )
+        }
+        if (!positioned && pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
           positioned = scrollDomContainerToParaIdx(
             rawScrollRef.current,
             pending.anchorParaIdx,
             {
-              root:
-                rawViewMode === 'markdown'
-                  ? rawContentRef.current
-                  : rawScrollRef.current,
+              root: rawRoot,
               offsetInViewport: pending.anchorOffsetPx ?? 0,
             },
           )
@@ -3372,7 +3730,20 @@ export function ProofreadTab({
       if (applyTr) {
         const trEl = getTranslatedScrollElement()
         let positioned = false
-        if (pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
+        if (pending.trSourceAnchor) {
+          if (viewMode === 'edit' && editorRef.current) {
+            positioned = editorRef.current.scrollToSourceLineAnchor(
+              pending.trSourceAnchor,
+              trEl,
+            )
+          } else if (viewMode === 'preview' && previewScrollRef.current) {
+            positioned = scrollDomContainerToSourceLineAnchor(
+              previewScrollRef.current,
+              pending.trSourceAnchor,
+            )
+          }
+        }
+        if (!positioned && pending.anchorParaIdx && pending.anchorParaIdx >= 1) {
           if (viewMode === 'edit' && editorRef.current) {
             positioned = editorRef.current.scrollToParaIdx(
               pending.anchorParaIdx,
@@ -3394,23 +3765,27 @@ export function ProofreadTab({
       }
     }
 
-    // Wait for alignment spacers in unified mode, then position and force CM6 measure
-    if (unifiedScrollActive) {
-      computeAlignmentSpacers()
+    // Apply scrollTop synchronously BEFORE browser paint (never block first paint with spacer computation!)
+    const isTopReset =
+      !pending.rawSourceAnchor &&
+      !pending.trSourceAnchor &&
+      pending.rawScrollTop <= 0 &&
+      pending.trScrollTop <= 0 &&
+      (pending.anchorParaIdx ?? 1) <= 1
+    apply(false)
+    if (isTopReset) {
+      return
     }
+
     const raf1 = window.requestAnimationFrame(() => {
-      apply(false)
-      window.requestAnimationFrame(() => {
-        apply(true)
-      })
+      apply(true)
     })
     const t1 = window.setTimeout(() => {
       apply(true)
-    }, 150)
+    }, 120)
     // Self-healing second pass: guarantee CM6 never stays blank after deep scroll restore
-    // (returning from Glossary or switching volumes back with SWR cache)
     const t2 = window.setTimeout(() => {
-      if (pendingJumpRef.current) return
+      if (pendingJumpRef.current || userInteractedRef.current) return
       if (unifiedScrollActive && sharedScrollRef.current && editorRef.current) {
         if (editorRef.current.getVisibleLineCount(sharedScrollRef.current) === 0) {
           computeAlignmentSpacers()
@@ -3418,35 +3793,48 @@ export function ProofreadTab({
           verifyAndCompensateAlignmentRef.current()
         }
       }
-    }, 320)
+    }, 280)
     return () => {
       window.cancelAnimationFrame(raf1)
       window.clearTimeout(t1)
       window.clearTimeout(t2)
     }
   }, [
-    loadingChapter,
     chapterData,
     unifiedScrollActive,
     rawViewMode,
     viewMode,
+    layoutMode,
     getTranslatedScrollElement,
     lockScrollDriver,
     computeAlignmentSpacers,
     scheduleDomAlignmentVerify,
   ])
 
+  const markUserInteracted = useCallback(() => {
+    userInteractedRef.current = true
+  }, [])
+
   const handleSharedPaneScroll = useCallback(() => {
+    if (scrollSyncDriverRef.current !== 'programmatic') {
+      userInteractedRef.current = true
+    }
     editorRef.current?.requestMeasure()
     scheduleScrollPersist()
     scheduleDomAlignmentVerify()
   }, [scheduleScrollPersist, scheduleDomAlignmentVerify])
 
-  // Silent reload when Global Search executes a volume-wide Replace
+  // Silent reload when Global Search / external LAN peer updates a chapter (skip our own recent save echo!)
   useEffect(() => {
     if (silentReloadToken === prevSilentReloadRef.current) return
     prevSilentReloadRef.current = silentReloadToken
     if (activeChapterId !== null) {
+      if (
+        lastSelfSaveRef.current.chapterId === activeChapterId &&
+        Date.now() - lastSelfSaveRef.current.at < 2500
+      ) {
+        return
+      }
       pendingAnchorRef.current = captureViewportAnchor()
       void loadChapterData(activeChapterId, { silent: true })
     }
@@ -3509,6 +3897,45 @@ export function ProofreadTab({
       pendingScrollRestoreRef.current = null
       onJumpConsumed?.()
 
+      // Resolve exact line & character range dynamically if jumping from Image Shelf by imageFilename
+      let resolvedSide = target.side
+      let resolvedLine = target.lineNumber
+      let resolvedStart = target.matchStart
+      let resolvedEnd = target.matchEnd
+      if (target.imageFilename) {
+        const fname = target.imageFilename
+        const findInText = (txt: string) => {
+          const idx = txt.indexOf(fname)
+          if (idx < 0) return null
+          const lineStart = txt.lastIndexOf('\n', idx) + 1
+          const nextNl = txt.indexOf('\n', idx)
+          const lineEnd = nextNl >= 0 ? nextNl : txt.length
+          let ln = 1
+          for (let i = 0; i < lineStart; i++) {
+            if (txt.charCodeAt(i) === 10) ln += 1
+          }
+          return { lineNumber: ln, matchStart: lineStart, matchEnd: lineEnd }
+        }
+        const trHit = findInText(draftTextRef.current)
+        const rawHit = findInText(chapterData.raw_text || '')
+        if (target.side === 'translated' && trHit) {
+          resolvedSide = 'translated'
+          resolvedLine = trHit.lineNumber
+          resolvedStart = trHit.matchStart
+          resolvedEnd = trHit.matchEnd
+        } else if (rawHit) {
+          resolvedSide = 'raw'
+          resolvedLine = rawHit.lineNumber
+          resolvedStart = rawHit.matchStart
+          resolvedEnd = rawHit.matchEnd
+        } else if (trHit) {
+          resolvedSide = 'translated'
+          resolvedLine = trHit.lineNumber
+          resolvedStart = trHit.matchStart
+          resolvedEnd = trHit.matchEnd
+        }
+      }
+
       // Lock out spontaneous alignment recomputes during the jump convergence window
       jumpLockUntilRef.current = Date.now() + 380
 
@@ -3521,13 +3948,13 @@ export function ProofreadTab({
         computeAlignmentSpacers()
       }
 
-      if (target.side === 'raw') {
+      if (resolvedSide === 'raw') {
         const scroller = unifiedScrollActive
           ? sharedScrollRef.current
           : rawScrollRef.current
         const lineEl = (
           rawContentRef.current ?? scroller
-        )?.querySelector<HTMLElement>(`[data-raw-line="${target.lineNumber}"]`)
+        )?.querySelector<HTMLElement>(`[data-raw-line="${resolvedLine}"]`)
         if (scroller && lineEl) {
           lockScrollDriver('programmatic', 280)
           const cRect = scroller.getBoundingClientRect()
@@ -3539,7 +3966,7 @@ export function ProofreadTab({
           )
           scroller.scrollTop = Math.max(0, Math.round(lineTop - centerOffset))
           editorRef.current?.requestMeasure()
-          setJumpFlashRawLine(target.lineNumber)
+          setJumpFlashRawLine(resolvedLine)
           if (jumpFlashTimerRef.current) {
             window.clearTimeout(jumpFlashTimerRef.current)
           }
@@ -3558,10 +3985,10 @@ export function ProofreadTab({
         return
       }
 
-      // target.side === 'translated'
+      // resolvedSide === 'translated'
       const textLen = draftTextRef.current.length
-      const from = Math.max(0, Math.min(target.matchStart, textLen))
-      const to = Math.max(from, Math.min(target.matchEnd, textLen))
+      const from = Math.max(0, Math.min(resolvedStart, textLen))
+      const to = Math.max(from, Math.min(resolvedEnd, textLen))
       const scroller = unifiedScrollActive
         ? sharedScrollRef.current
         : getTranslatedScrollElement()
@@ -3628,10 +4055,12 @@ export function ProofreadTab({
     scheduleDomAlignmentVerify,
     getTranslatedScrollElement,
     onJumpConsumed,
+    localJumpNonce,
   ])
 
   const handleRawPaneScroll = useCallback(() => {
     if (scrollSyncDriverRef.current === 'programmatic') return
+    userInteractedRef.current = true
     if (!unifiedScrollActive) {
       lastScrolledSideRef.current = 'raw'
     }
@@ -3666,6 +4095,7 @@ export function ProofreadTab({
   const handleTrPaneScroll = useCallback(
     (trEl: HTMLElement) => {
       if (scrollSyncDriverRef.current === 'programmatic') return
+      userInteractedRef.current = true
       if (!unifiedScrollActive) {
         lastScrolledSideRef.current = 'tr'
       }
@@ -4185,6 +4615,59 @@ export function ProofreadTab({
     return map
   }, [rawSearchOpen, rawSearchCompiled.re, rawMarkdownLines])
 
+  // Fast O(1) lookup map for event-delegated glossary tooltips on Raw pane (eliminates 12,000 per-mark closures!)
+  const glossaryTermById = useMemo(() => {
+    const map = new Map<number, GlossaryHighlightItem>()
+    for (const item of chapterData?.glossary_highlights ?? []) {
+      map.set(item.id, item)
+    }
+    return map
+  }, [chapterData?.glossary_highlights])
+
+  const handleRawContainerMouseOver = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const mark = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        'mark[data-glossary-id]',
+      )
+      if (!mark) return
+      const id = Number(mark.dataset.glossaryId)
+      const term = glossaryTermById.get(id)
+      if (term) {
+        handleHoverTerm(term, mark.getBoundingClientRect(), false)
+      }
+    },
+    [glossaryTermById, handleHoverTerm],
+  )
+
+  const handleRawContainerMouseOut = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const mark = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        'mark[data-glossary-id]',
+      )
+      if (!mark) return
+      const related = e.relatedTarget as HTMLElement | null
+      if (related && mark.contains(related)) return
+      handleLeaveTerm()
+    },
+    [handleLeaveTerm],
+  )
+
+  const handleRawContainerClick = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      const mark = (e.target as HTMLElement | null)?.closest<HTMLElement>(
+        'mark[data-glossary-id]',
+      )
+      if (!mark) return
+      const id = Number(mark.dataset.glossaryId)
+      const term = glossaryTermById.get(id)
+      if (term) {
+        e.stopPropagation()
+        handleHoverTerm(term, mark.getBoundingClientRect(), true)
+      }
+    },
+    [glossaryTermById, handleHoverTerm],
+  )
+
   // Render Raw Markdown mode with memoized rows + unlimited Trie Glossary highlights + Search + Spacers
   const renderRawMarkdownWithSearch = () => {
     const activeDiff = showDiffMarkers && layoutMode === 'split'
@@ -4207,8 +4690,6 @@ export function ProofreadTab({
                 isJumpFlashed={jumpFlashRawLine === lineObj.lineNumber}
                 searchSpans={rawSearchSpansByLine.get(lineObj.lineNumber)}
                 activeSearchNorm={activeSearchNorm}
-                onHoverTerm={handleHoverTerm}
-                onLeaveTerm={handleLeaveTerm}
               />
               {renderRawSpacerNodes(lineObj.lineNumber)}
             </React.Fragment>
@@ -4492,22 +4973,18 @@ export function ProofreadTab({
   const trHeaderBar = (
     <div className="@container h-11 shrink-0 px-2.5 @[420px]:px-3.5 border-b border-slate-200 dark:border-zinc-800 flex items-center justify-between gap-1.5 text-xs whitespace-nowrap bg-white dark:bg-zinc-900">
       <div className="min-w-0 flex items-center gap-1.5 overflow-hidden">
-        <span className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0">
-          <span className="hidden @[440px]:inline">Bản dịch tiếng Việt</span>
-          <span className="@[440px]:hidden">Bản dịch</span>
+        <span
+          data-proofread-tr-header-label="1"
+          className="font-semibold text-slate-700 dark:text-zinc-200 shrink-0"
+        >
+          Bản dịch
         </span>
-        {chapterData?.translated_title && (
-          <span
-            data-proofread-tr-title="1"
-            title={chapterData.translated_title}
-            className="hidden @[540px]:inline text-[11px] font-medium text-indigo-600 dark:text-indigo-400 truncate max-w-[180px]"
-          >
-            · {chapterData.translated_title}
-          </span>
-        )}
-        <span className="hidden @[480px]:inline font-mono font-normal text-slate-400 truncate text-[11px]">
-          {draftText.length.toLocaleString('vi-VN')} ký tự ·{' '}
-          {liveRatio.toFixed(2)}x
+        <span
+          data-proofread-tr-compact-stats="1"
+          title={`${draftText.length.toLocaleString('vi-VN')} ký tự · Tỷ lệ Dịch/Gốc: ${liveRatio.toFixed(2)}×`}
+          className="hidden @[280px]:inline font-mono font-normal text-slate-400 shrink-0 text-[11px]"
+        >
+          {draftText.length.toLocaleString('vi-VN')} · {liveRatio.toFixed(2)}×
         </span>
       </div>
 
@@ -4525,7 +5002,7 @@ export function ProofreadTab({
           }`}
         >
           <Search className="w-3 h-3" />
-          <span className="hidden @[560px]:inline">Tìm</span>
+          <span className="hidden @[620px]:inline">Tìm</span>
         </button>
 
         {/* Bold / Italic + Change Case (Aa ▾) */}
@@ -4889,10 +5366,7 @@ export function ProofreadTab({
                 >
                   {chapters.map((ch) => (
                     <option key={ch.id} value={ch.id}>
-                      {formatChapterDisplayTitle(
-                        ch.chapter_index,
-                        ch.translated_title || ch.title,
-                      )}
+                      {formatChapterDisplayLabel(ch)}
                     </option>
                   ))}
                 </select>
@@ -5434,6 +5908,9 @@ export function ProofreadTab({
             <div
               ref={sharedScrollRef}
               data-proofread-shared-scroll="1"
+              onWheel={markUserInteracted}
+              onTouchMove={markUserInteracted}
+              onPointerDown={markUserInteracted}
               onScroll={handleSharedPaneScroll}
               className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable]"
             >
@@ -5459,6 +5936,9 @@ export function ProofreadTab({
                     <div
                       ref={rawContentRef}
                       onMouseUp={captureRawSelection}
+                      onMouseOver={handleRawContainerMouseOver}
+                      onMouseOut={handleRawContainerMouseOut}
+                      onClick={handleRawContainerClick}
                       style={{
                         fontSize: `${fontSize}px`,
                         lineHeight: 1.75,
@@ -5490,6 +5970,7 @@ export function ProofreadTab({
                         ? `${volumeId ?? 0}:${chapterData.id}`
                         : `empty:${volumeId ?? 0}`
                     }
+                    externalRevision={externalDocRev}
                     value={draftText}
                     fontSize={fontSize}
                     autoHeight
@@ -5503,6 +5984,7 @@ export function ProofreadTab({
                       alignmentActive ? trAlignmentWidgets : undefined
                     }
                     onChange={setDraftText}
+                    onMultiLinePasteNearTop={handleMultiLinePasteNearTop}
                     onSelectionChange={handleEditorSelectionChange}
                     onRequestFind={handleRequestEditorFind}
                     onRequestSave={handleRequestEditorSave}
@@ -5557,6 +6039,8 @@ export function ProofreadTab({
                 <div
                   ref={rawScrollRef}
                   data-proofread-raw-scroll="1"
+                  onWheel={markUserInteracted}
+                  onTouchMove={markUserInteracted}
                   onScroll={handleRawPaneScroll}
                   onMouseUp={captureRawSelection}
                   className="flex-1 overflow-y-auto [scrollbar-gutter:stable]"
@@ -5575,6 +6059,7 @@ export function ProofreadTab({
                       volumeId={selectedVolume.id}
                       fontSize={fontSize}
                       glossaryHighlights={chapterData.glossary_highlights}
+                      compiledMatcher={compiledGlossaryMatcher}
                       diffHighlights={
                         showDiffMarkers && layoutMode === 'split'
                           ? diffAnalysis.rawHighlights
@@ -5596,6 +6081,9 @@ export function ProofreadTab({
                   ) : (
                     <div
                       ref={rawContentRef}
+                      onMouseOver={handleRawContainerMouseOver}
+                      onMouseOut={handleRawContainerMouseOut}
+                      onClick={handleRawContainerClick}
                       style={{
                         fontSize: `${fontSize}px`,
                         lineHeight: 1.75,
@@ -5647,6 +6135,8 @@ export function ProofreadTab({
                 {viewMode === 'preview' ? (
                   <div
                     ref={previewScrollRef}
+                    onWheel={markUserInteracted}
+                    onTouchMove={markUserInteracted}
                     onScroll={(e) => handleTrPaneScroll(e.currentTarget)}
                     className="flex-1 overflow-y-auto [scrollbar-gutter:stable]"
                   >
@@ -5671,6 +6161,7 @@ export function ProofreadTab({
                           ? `${volumeId ?? 0}:${chapterData.id}`
                           : `empty:${volumeId ?? 0}`
                       }
+                      externalRevision={externalDocRev}
                       value={draftText}
                       fontSize={fontSize}
                       autoHeight={false}
@@ -5682,6 +6173,7 @@ export function ProofreadTab({
                       }
                       alignmentWidgets={undefined}
                       onChange={setDraftText}
+                      onMultiLinePasteNearTop={handleMultiLinePasteNearTop}
                       onSelectionChange={handleEditorSelectionChange}
                       onRequestFind={handleRequestEditorFind}
                       onRequestSave={handleRequestEditorSave}
@@ -5712,6 +6204,51 @@ export function ProofreadTab({
               variant="drawer"
               activeChapterId={activeChapterId}
               onClose={() => setImageShelfOpen(false)}
+              onOpenChapter={(imgItem: VolumeImageItem) => {
+                const targetChId =
+                  imgItem.chapter_id ??
+                  chapters.find(
+                    (c) =>
+                      c.chapter_index ===
+                      (imgItem.chapter_index ?? imgItem.used_in_chapters[0]),
+                  )?.id ??
+                  null
+                if (!targetChId) return
+                setImageShelfOpen(false)
+                const preferredSide: 'translated' | 'raw' =
+                  imgItem.side === 'translated' ||
+                  (imgItem.used_in_tr_chapters?.length ?? 0) > 0
+                    ? 'translated'
+                    : 'raw'
+                const nextJump: ProofreadJumpTarget = {
+                  chapterId: targetChId,
+                  side: preferredSide,
+                  lineNumber: 1,
+                  matchStart: 0,
+                  matchEnd: 0,
+                  imageFilename: imgItem.filename,
+                  token: Date.now(),
+                }
+                pendingScrollRestoreRef.current = null
+                explicitChapterSwitchRef.current = false
+                pendingJumpRef.current = nextJump
+                if (preferredSide === 'raw') {
+                  if (rawViewMode !== 'markdown') setRawViewMode('markdown')
+                  if (layoutMode === 'translated') setLayoutMode('split')
+                } else {
+                  if (viewMode !== 'edit') setViewMode('edit')
+                  if (layoutMode === 'raw') setLayoutMode('split')
+                }
+                if (targetChId !== activeChapterId) {
+                  setActiveChapterId(targetChId)
+                  if (volumeId !== null) {
+                    onActiveChapterChange?.(volumeId, targetChId)
+                  }
+                } else {
+                  // Trigger jump effect immediately for same-chapter jump
+                  setLocalJumpNonce((n) => n + 1)
+                }
+              }}
               onInsertMarkdown={(mdTag) => {
                 if (viewMode !== 'edit') setViewMode('edit')
                 editorRef.current?.insertAtCursor(mdTag, { asBlockLine: true })

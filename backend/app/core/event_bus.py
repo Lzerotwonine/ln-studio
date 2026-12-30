@@ -15,6 +15,13 @@ class EventBus:
     def __init__(self) -> None:
         self._lock = threading.RLock()
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+        self._sync_hooks: list[Any] = []
+
+    def register_hook(self, fn: Any) -> None:
+        """Register an in-process synchronous callback invoked on publish(event_type, payload)."""
+        with self._lock:
+            if fn not in self._sync_hooks:
+                self._sync_hooks.append(fn)
 
     def publish(self, event_type: str, payload: dict[str, Any] | None = None) -> None:
         event: dict[str, Any] = {
@@ -22,6 +29,13 @@ class EventBus:
             "ts": datetime.now(timezone.utc).isoformat(),
             **(payload or {}),
         }
+        with self._lock:
+            hooks = list(self._sync_hooks)
+        for hook in hooks:
+            try:
+                hook(event_type, payload or {})
+            except Exception:
+                pass
         with self._lock:
             dead: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
             for loop, q in list(self._subscribers):

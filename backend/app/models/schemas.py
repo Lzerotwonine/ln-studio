@@ -28,6 +28,7 @@ class HybridConfig(BaseModel):
     use_chapter_tone: bool = False
     style_sample: str = ""
     web_drift_reminder: bool = False
+    use_full_master_xml: bool = False
 
 
 # ---------- Series ----------
@@ -999,6 +1000,16 @@ class WebPromptRequest(BaseModel):
     include_drift_reminder: bool = False
 
 
+class WebPromptTokenBreakdown(BaseModel):
+    core_xml_tokens: int = 0
+    reference_tokens: int = 0
+    book_context_tokens: int = 0
+    chapter_tokens: int = 0
+    overhead_tokens: int = 0
+    reference_files_used: list[str] = Field(default_factory=list)
+    core_profile: str = "compact"
+
+
 class WebPromptResponse(BaseModel):
     chapter_id: int
     chapter_index: int
@@ -1014,6 +1025,9 @@ class WebPromptResponse(BaseModel):
     estimated_tokens: int = 0
     split_part: str = ""
     total_paragraphs: int = 0
+    token_breakdown: WebPromptTokenBreakdown = Field(
+        default_factory=WebPromptTokenBreakdown
+    )
 
 
 class WebImportTranslationRequest(BaseModel):
@@ -1193,6 +1207,7 @@ class VolumeSearchChapterGroup(BaseModel):
     chapter_id: int
     chapter_index: int
     title: str
+    translated_title: str = ""
     match_count: int
     truncated: bool = False
     matches: list[VolumeSearchMatchItem] = Field(default_factory=list)
